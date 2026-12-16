@@ -10,7 +10,7 @@ jobs:
 
   api_test:
     name: API Tests (RSpec)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # Ruby 3.4.8 (Gemfile pin) has no prebuilt binary for ubuntu-26.04
     services:
       postgres:
         image: timescale/timescaledb:2.17.2-pg17
@@ -59,7 +59,7 @@ jobs:
 
   api_lint:
     name: API Lint (Rubocop)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # Ruby 3.4.8 (Gemfile pin) has no prebuilt binary for ubuntu-26.04
     steps:
       - uses: actions/checkout@v6
       - uses: ruby/setup-ruby@v1
@@ -73,7 +73,7 @@ jobs:
 
   api_security:
     name: API Security (Brakeman)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # Ruby 3.4.8 (Gemfile pin) has no prebuilt binary for ubuntu-26.04
     steps:
       - uses: actions/checkout@v6
       - uses: ruby/setup-ruby@v1
