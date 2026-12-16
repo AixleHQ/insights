@@ -19,7 +19,8 @@ module ToolEvents
   class Upsert
     MUTABLE_FIELDS = %i[
       tokens_in tokens_out tokens_total cost_usd
-      model duration_ms project_id metadata
+      model duration_ms project_id repository_id metadata
+      cache_read_tokens cache_write_tokens
     ].freeze
 
     # Server-stamped metadata — stripped from incoming payloads so clients
@@ -32,6 +33,13 @@ module ToolEvents
       renormalized_from renormalized_by
       pr_number pr_url pr_state pr_lookup_status
       prompt_text assistant_text
+      source_partner aixle_flow_deployment_id
+    ].freeze
+
+    COLUMN_MIRROR_METADATA_KEYS = %w[
+      ingest_channel cost_source
+      prompt_id aixle.prompt.id prompt.id
+      cache_read_tokens cache_write_tokens cache_creation_tokens
     ].freeze
 
     # Events tagged with these cost_model values store non-real-token metrics in
@@ -49,6 +57,17 @@ module ToolEvents
       "estimated_transcript_text" => { in_key: "tokens_estimated_in", out_key: "tokens_estimated_out", fabricated_cost: true }
     }.freeze
 
+    SCHEMA_VERSION = CanonicalColumns::SCHEMA_VERSION
+
+    # AIX-858. tool_events is a TimescaleDB hypertable that compresses chunks
+    # older than 7 days; the idx_tool_events_session_id expression index is NOT
+    # maintained on compressed chunks. An unbounded session lookup therefore
+    # decompression-scans the full history and exhausts backend memory
+    # (PG::OutOfMemory). Session re-sends only ever target recent data, so we
+    # bound the dedup to the uncompressed window (7 days + slack) — this keeps
+    # the lookup on the live index and never touches a compressed chunk.
+    DEDUP_WINDOW = 8.days
+
     # @return [Hash] { tool_event: ToolEvent, created: Boolean }
     def self.call(attributes)
       new(attributes).call
@@ -62,10 +81,14 @@ module ToolEvents
 
     def call
       strip_reserved_metadata!
+      stamp_ingest_channel!
+      stamp_canonical_columns!
       promote_model_from_metadata!
       normalize_model!
       normalize_cache_inflated_tokens!
+      promote_cache_tokens_from_metadata!
       enrich_cost!
+      strip_column_mirror_metadata!
 
       if @session_id.present?
         upsert_with_lock
@@ -106,10 +129,13 @@ module ToolEvents
     # (tokens_in already == base) is a no-op. This is the write-time twin of the
     # BackfillCacheTokenAccuracy migration, keeping the invariant on fresh ingest.
     def normalize_cache_inflated_tokens!
-      metadata = @attributes[:metadata]
-      return unless metadata.is_a?(Hash)
-
-      base = metadata["base_input_tokens"] || metadata[:base_input_tokens]
+      base_sym = @attributes.delete(:base_input_tokens)
+      base_str = @attributes.delete("base_input_tokens")
+      base = base_sym.presence || base_str.presence
+      if base.blank?
+        metadata = @attributes[:metadata]
+        base = metadata["base_input_tokens"] || metadata[:base_input_tokens] if metadata.is_a?(Hash)
+      end
       return if base.blank?
 
       base = Integer(base, exception: false)
@@ -122,6 +148,21 @@ module ToolEvents
       @attributes[:tokens_total] = base + @attributes[:tokens_out].to_i
     end
 
+    def promote_cache_tokens_from_metadata!
+      metadata = @attributes[:metadata]
+      return unless metadata.is_a?(Hash)
+
+      if @attributes[:cache_read_tokens].blank?
+        value = metadata["cache_read_tokens"] || metadata[:cache_read_tokens]
+        @attributes[:cache_read_tokens] = value.to_i if value.present?
+      end
+
+      if @attributes[:cache_write_tokens].blank?
+        value = metadata["cache_write_tokens"] || metadata[:cache_write_tokens]
+        @attributes[:cache_write_tokens] = value.to_i if value.present?
+      end
+    end
+
     def enrich_cost!
       return if relocate_estimated_metrics!
 
@@ -130,15 +171,11 @@ module ToolEvents
       t_out = @attributes[:tokens_out]
 
       if (cost.nil? || cost.to_f.zero?) && (t_in.present? || t_out.present?)
-        metadata = @attributes[:metadata] || {}
-        cache_read = metadata["cache_read_tokens"] || metadata[:cache_read_tokens]
-        cache_write = metadata["cache_write_tokens"] || metadata[:cache_write_tokens]
-
         result = ModelPricingService.calculate_cost(
           tokens_in:          t_in.to_i,
           tokens_out:         t_out.to_i,
-          cache_read_tokens:  cache_read.to_i,
-          cache_write_tokens: cache_write.to_i,
+          cache_read_tokens:  @attributes[:cache_read_tokens].to_i,
+          cache_write_tokens: @attributes[:cache_write_tokens].to_i,
           model:              @attributes[:model],
           tool:               @attributes[:tool_name],
           organization:       organization
@@ -165,8 +202,8 @@ module ToolEvents
       keys = ESTIMATED_METRICS_KEYS[cost_model]
       return false unless keys
 
+      @attributes[:cost_source] = "client"
       @attributes[:metadata] = (@attributes[:metadata] || {}).merge(
-        "cost_source"  => "client",
         keys[:in_key]  => @attributes[:tokens_in],
         keys[:out_key] => @attributes[:tokens_out]
       )
@@ -177,7 +214,14 @@ module ToolEvents
     end
 
     def set_cost_source(source)
-      @attributes[:metadata] = (@attributes[:metadata] || {}).merge("cost_source" => source)
+      @attributes[:cost_source] = source
+    end
+
+    def strip_column_mirror_metadata!
+      metadata = @attributes[:metadata]
+      return unless metadata.is_a?(Hash)
+
+      @attributes[:metadata] = metadata.except(*COLUMN_MIRROR_METADATA_KEYS, *COLUMN_MIRROR_METADATA_KEYS.map(&:to_sym))
     end
 
     # Clients must not be able to forge server renormalization provenance —
@@ -190,6 +234,34 @@ module ToolEvents
         *RESERVED_METADATA_KEYS,
         *RESERVED_METADATA_KEYS.map(&:to_sym)
       )
+    end
+
+    def stamp_ingest_channel!
+      channel = @attributes.delete(:ingest_channel).to_s.presence
+      @attributes[:ingest_channel] = ToolEvent::INGEST_CHANNELS.include?(channel) ? channel : "other"
+    end
+
+    def stamp_canonical_columns!
+      @attributes[:schema_version]       = SCHEMA_VERSION
+      @attributes[:aggregation_level]    = @session_id.present? ? "conversation" : "raw"
+      @attributes[:principal_resolution] = resolve_principal_resolution
+      @attributes[:prompt_id]            = resolve_prompt_id
+    end
+
+    def resolve_principal_resolution
+      supplied = @attributes[:principal_resolution].to_s
+      return supplied if ToolEvent::PRINCIPAL_RESOLUTIONS.include?(supplied)
+
+      @attributes[:user_id].present? ? "native" : "unresolved"
+    end
+
+    def resolve_prompt_id
+      metadata = @attributes[:metadata]
+      candidates = [ @attributes[:prompt_id] ]
+      if metadata.is_a?(Hash)
+        candidates += [ metadata["prompt_id"], metadata[:prompt_id], metadata["aixle.prompt.id"], metadata["prompt.id"] ]
+      end
+      candidates.map { |value| value.to_s.strip.presence }.compact.first
     end
 
     # Re-tags generic "chat" events into finer types (commit/test/edit) from
@@ -281,12 +353,12 @@ module ToolEvents
 
         existing = ToolEvent
           .where(organization_id: @attributes[:organization_id])
+          .where("occurred_at >= ?", DEDUP_WINDOW.ago)
           .where("metadata->>'session_id' = ?", @session_id)
           .first
 
         if existing
           existing.update!(mutable_attributes)
-          ToolEvents::AutoMembershipService.call(existing)
           { tool_event: existing, created: false }
         else
           normalize_event_type!

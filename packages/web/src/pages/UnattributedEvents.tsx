@@ -3,13 +3,15 @@ import { Link, Navigate } from "react-router-dom";
 import {
   ArrowLeft,
   Check,
+  CheckCircle,
   CheckSquare,
+  X,
   ChevronDown,
   HelpCircle,
+  Link2,
   RefreshCw,
   Search,
   SlidersHorizontal,
-  User,
   UserX,
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -19,6 +21,8 @@ import {
   useOrganizationMembers,
   useAttributeEvent,
   useBulkAttributeEvents,
+  useEventsUnmappedActors,
+  useEventsMapActor,
   useCurrentUser,
   queryKeys,
   type UnattributedEventsParams,
@@ -28,10 +32,10 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { EventTypeBadge } from "@/components/ui/event-type-badge";
 import { CircleProgress } from "@/components/ui/circle-progress";
-import { Checkbox } from "@/components/ui/checkbox";
 import { SortButton, type SortDirection } from "@/components/ui/sort-button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Card, CardContent } from "@/components/ui/card";
+import { AttributionRunControl } from "@/components/events/AttributionRunControl";
 import {
   Table,
   TableBody,
@@ -65,7 +69,7 @@ import {
 } from "@/components/ui/command";
 import { RiskBadge } from "@/components/dashboard";
 import { normalizeRiskLevel } from "@/lib/riskLevel";
-import { formatCost } from "@/lib/formatters";
+import { formatCost, formatCount } from "@/lib/formatters";
 import { AppRoutes } from "@/lib/routes";
 import { humanizeToolName, cn } from "@/lib/utils";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -81,13 +85,41 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { UnattributedEventsIllustration } from "@/components/ui/illustrations";
 import { UserAvatar } from "@/components/ui/user-avatar";
 import { EventTimeCell } from "@/components/events/EventTimeCell";
 
 type UnattributedSortField = "tool_name" | "risk_level" | "cost_usd" | "created_at" | "suggested_user" | "confidence";
 
 const headClassName = "text-muted-foreground type-caption font-medium";
+
+function showAssignedToast(title: string, description: string) {
+  toast.custom((id) => (
+    <div className="relative flex items-center gap-3 rounded-lg border border-[#2a3d2e] bg-[#14201a] px-4 py-3.5 shadow-lg w-[680px] max-w-[90vw]">
+      <Check className="size-4 shrink-0 text-green-500" />
+      <div className="flex-1 min-w-0 pr-8">
+        <p className="text-sm font-semibold text-white leading-snug">{title}</p>
+        <p className="text-sm text-zinc-400 leading-snug whitespace-nowrap overflow-hidden text-ellipsis">{description}</p>
+      </div>
+      <button
+        onClick={() => toast.dismiss(id)}
+        className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300 transition-colors"
+        aria-label="Close"
+      >
+        <X className="size-3.5" />
+      </button>
+    </div>
+  ));
+}
+
+function UserPlusIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
+      <circle cx="6.5" cy="4.5" r="2.5" />
+      <path d="M2 14 L2 11 Q2 8.5 4 8.5 L8 8.5" />
+      <path d="M11 10v4M9 12h4" />
+    </svg>
+  );
+}
 
 const riskLevelOrder: Record<string, number> = {
   critical: 4,
@@ -121,6 +153,7 @@ const TOOL_OPTIONS = [
   "anthropic_api",
   "openai_api",
   "gemini_api",
+  "bedrock_api",
 ];
 
 const MIN_CONFIDENCE_OPTIONS = [
@@ -157,11 +190,6 @@ function memberAssigneeId(m: {
 function EventSkeleton({ showAdminColumns }: { showAdminColumns: boolean }) {
   return (
     <TableRow className="skeleton-block">
-      {showAdminColumns && (
-        <TableCell>
-          <Skeleton className="h-4 w-4" />
-        </TableCell>
-      )}
       <TableCell>
         <Skeleton className="h-4 w-24" />
       </TableCell>
@@ -189,6 +217,48 @@ function EventSkeleton({ showAdminColumns }: { showAdminColumns: boolean }) {
         </TableCell>
       )}
     </TableRow>
+  );
+}
+
+const ATTRIBUTION_LOOKBACK_DAYS = 7;
+
+function AttributionHelpCard() {
+  return (
+    <Card className="border-warning/20 bg-warning/5">
+      <CardContent className="flex items-start gap-4 p-4">
+        <HelpCircle className="size-5 mt-0.5 text-warning shrink-0" />
+        <div className="space-y-1 text-sm">
+          <p className="font-medium text-warning">
+            Why are events not assigned?
+          </p>
+          <p className="text-muted-foreground">
+            Events become unassigned when they can&apos;t be matched to a member account. Common causes:
+          </p>
+          <ul className="list-disc pl-4 space-y-1 text-muted-foreground">
+            <li>
+              <span className="font-medium">Git author email doesn&apos;t match a member.</span>{" "}
+              Align the commit email with the member&apos;s Aixle Insights account, or use a personal address instead of{" "}
+              <code className="text-xs">@users.noreply.github.com</code>.
+            </li>
+            <li>
+              <span className="font-medium">AWS identity isn&apos;t an email.</span>{" "}
+              Bedrock events match on an email-shaped IAM session name. IAM users, EC2/ECS roles, and CI roles don&apos;t carry one — use AWS SSO so the session name is the member&apos;s email.
+            </li>
+            <li>
+              <span className="font-medium">Member isn&apos;t in the organization yet.</span>{" "}
+              Invite them from Settings → Members.
+            </li>
+          </ul>
+          <p className="text-muted-foreground">
+            Automatic matching is retried every hour for events from the last {ATTRIBUTION_LOOKBACK_DAYS} days, so
+            once the cause is fixed they are assigned on the next run. Older events are not retried.
+          </p>
+          <p className="text-muted-foreground">
+            You can also assign events manually using the row actions below.
+          </p>
+        </div>
+      </CardContent>
+    </Card>
   );
 }
 
@@ -233,6 +303,7 @@ export function UnattributedEvents({
   const [assignDialogOpen, setAssignDialogOpen] = useState(false);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
   const [selectedUserId, setSelectedUserId] = useState<string>("");
+  const [memberSearch, setMemberSearch] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [assignError, setAssignError] = useState<string | null>(null);
 
@@ -241,6 +312,8 @@ export function UnattributedEvents({
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [minConfidence, setMinConfidence] = useState("");
+  const [page, setPage] = useState(1);
+  const pageSize = 25;
 
   const resolvedToolFilter = embedded ? (externalToolFilter ?? "") : toolFilter;
   const resolvedStartDate = embedded ? (externalStartDate ?? "") : startDate;
@@ -249,27 +322,75 @@ export function UnattributedEvents({
     ? (externalMinConfidence != null ? String(externalMinConfidence) : "")
     : minConfidence;
 
+  const filterKey = [resolvedToolFilter, resolvedStartDate, resolvedEndDate, resolvedMinConfidence, sortField, sortDirection, search].join("|");
+  const [prevFilterKey, setPrevFilterKey] = useState(filterKey);
+  if (prevFilterKey !== filterKey) {
+    setPrevFilterKey(filterKey);
+    setPage(1);
+  }
+
   const apiParams: UnattributedEventsParams = {
     toolName: resolvedToolFilter || undefined,
     startDate: resolvedStartDate || undefined,
     endDate: resolvedEndDate || undefined,
     minConfidence: resolvedMinConfidence ? parseFloat(resolvedMinConfidence) : undefined,
+    page,
+    per_page: pageSize,
   };
 
   const canFetchUnattributed =
     !!currentOrg?.id &&
     (isOrgOwner || (!isLoadingMe && isPlatformAdmin));
 
-  const { data: events, isLoading, isFetching } = useUnattributedEvents(
+  const { data: response, isLoading, isFetching } = useUnattributedEvents(
     currentOrg?.id || "",
     apiParams,
     { enabled: canFetchUnattributed }
   );
+  const events = useMemo(() => response?.data ?? [], [response]);
+  const meta = response?.meta;
+  const totalCount = meta?.total_count ?? 0;
+  const totalPages = meta?.total_pages ?? 1;
   const { data: members } = useOrganizationMembers(currentOrg?.id || "", {
     enabled: canManageAttribution && !!currentOrg?.id,
   });
   const attributeEvent = useAttributeEvent(currentOrg?.id || "");
   const bulkAttributeEvents = useBulkAttributeEvents(currentOrg?.id || "");
+
+  const { data: unmappedActors } = useEventsUnmappedActors(currentOrg?.id || "", {
+    enabled: canManageAttribution && !!currentOrg?.id && !embedded,
+  });
+  const mapActor = useEventsMapActor(currentOrg?.id || "");
+  const [linkActorDialogOpen, setLinkActorDialogOpen] = useState(false);
+  const [actorToLink, setActorToLink] = useState<{ toolName: string; identifier: string } | null>(null);
+  const [linkUserId, setLinkUserId] = useState<string>("");
+  const [linkError, setLinkError] = useState<string | null>(null);
+
+  const openLinkActorDialog = (toolName: string, identifier: string) => {
+    setActorToLink({ toolName, identifier });
+    setLinkUserId("");
+    setLinkError(null);
+    setLinkActorDialogOpen(true);
+  };
+
+  const handleLinkActor = async () => {
+    if (!actorToLink || !linkUserId) return;
+    setLinkError(null);
+
+    try {
+      await mapActor.mutateAsync({
+        toolName: actorToLink.toolName,
+        identifier: actorToLink.identifier,
+        userId: linkUserId,
+      });
+      setLinkActorDialogOpen(false);
+      setActorToLink(null);
+      setLinkUserId("");
+      toast.success("Linked to member — re-attributing history");
+    } catch (err) {
+      setLinkError(err instanceof Error ? err.message : "Linking failed");
+    }
+  };
 
   const handleSort = (field: UnattributedSortField) => {
     if (sortField === field) {
@@ -334,29 +455,6 @@ export function UnattributedEvents({
 
   const hasActiveFilters = !!(search || resolvedToolFilter || resolvedStartDate || resolvedEndDate || resolvedMinConfidence);
 
-  const allFilteredSelected =
-    filteredEvents.length > 0 && filteredEvents.every((e) => selectedIds.has(e.id));
-
-  const handleSelectAll = () => {
-    if (allFilteredSelected) {
-      setSelectedIds(new Set());
-    } else {
-      setSelectedIds(new Set(filteredEvents.map((e) => e.id)));
-    }
-  };
-
-  const handleToggleSelect = (id: string) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
-      }
-      return next;
-    });
-  };
-
   const handleRefresh = () => {
     queryClient.invalidateQueries({
       queryKey: queryKeys.events.unattributed(currentOrg?.id || ""),
@@ -368,6 +466,7 @@ export function UnattributedEvents({
     setSelectedEventId(eventId);
     setSelectedUserId(preselectedUserId || "");
     setAssignError(null);
+    setMemberSearch("");
     setAssignDialogOpen(true);
   }, []);
 
@@ -389,7 +488,7 @@ export function UnattributedEvents({
     try {
       await attributeEvent.mutateAsync({ eventId, userId });
       queryClient.invalidateQueries({ queryKey: queryKeys.events.unattributed(currentOrg.id) });
-      toast.success(`Assigned to ${userName}`);
+      showAssignedToast("Event assigned", `This event is now assigned to ${userName} and will appear under All.`);
     } catch {
       toast.error("Attribution failed. Please try again.");
     }
@@ -409,6 +508,14 @@ export function UnattributedEvents({
         });
         setSelectedIds(new Set());
       }
+
+      const assignedMember = members?.find((m) => memberAssigneeId(m) === selectedUserId);
+      const assignedName = assignedMember?.user?.name || assignedMember?.user?.email || "the selected user";
+      const count = selectedEventId ? 1 : selectedIds.size;
+      showAssignedToast(
+        count > 1 ? "Events assigned" : "Event assigned",
+        `${count > 1 ? `${count} events are` : "This event is"} now assigned to ${assignedName} and will appear under All.`
+      );
 
       setAssignDialogOpen(false);
       setSelectedEventId(null);
@@ -468,49 +575,72 @@ export function UnattributedEvents({
   return (
     <div className="space-y-6">
       {!embedded && (
-        <>
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
-            <div className="flex items-center gap-4 flex-1">
-              <Button asChild variant="ghost" size="icon">
-                <Link to={AppRoutes.events.root}>
-                  <ArrowLeft className="size-4" />
-                </Link>
-              </Button>
-              <div className="flex-1">
-                <h1 className="type-h3">Not Assigned</h1>
-                <p className="text-sm text-muted-foreground">
-                  Events that couldn&apos;t be automatically attributed to a user
-                </p>
-              </div>
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
+          <div className="flex items-center gap-4 flex-1">
+            <Button asChild variant="ghost" size="icon">
+              <Link to={AppRoutes.events.root}>
+                <ArrowLeft className="size-4" />
+              </Link>
+            </Button>
+            <div className="flex-1">
+              <h1 className="type-h3">Not Assigned</h1>
+              <p className="text-sm text-muted-foreground">
+                Events that couldn&apos;t be automatically attributed to a user
+              </p>
             </div>
+          </div>
+          <div className="flex items-start gap-2 self-start sm:self-auto">
+            {currentOrg?.id && <AttributionRunControl orgId={currentOrg.id} />}
             <Button
               variant="outline"
               size="sm"
               onClick={handleRefresh}
               disabled={isFetching}
-              className="self-start sm:self-auto"
             >
               <RefreshCw className={`mr-2 size-4 ${isFetching ? "animate-spin" : ""}`} />
               Refresh
             </Button>
           </div>
+        </div>
+      )}
 
-          <Card className="border-warning/20 bg-warning/5">
-            <CardContent className="flex items-start gap-4 p-4">
-              <HelpCircle className="size-5 mt-0.5 text-warning shrink-0" />
-              <div className="space-y-1 text-sm">
-                <p className="font-medium text-warning">
-                  Why are events not assigned?
-                </p>
-                <p className="text-muted-foreground">
-                  Events become unassigned when they can&apos;t be matched to a user account.
-                  This usually happens when the user hasn&apos;t linked their tool account in Aixle Insights.
-                  Ask team members to link their accounts in Settings → Tool Accounts.
-                </p>
-              </div>
-            </CardContent>
-          </Card>
-        </>
+      <AttributionHelpCard />
+
+      {!embedded && !!unmappedActors?.length && (
+        <Card>
+          <CardContent className="space-y-3 p-4">
+            <p className="font-medium text-sm">Unlinked connector identities</p>
+            <p className="text-sm text-muted-foreground">
+              These GitHub/Bitbucket/Linear/Jira identities appear on unattributed events
+              but aren&apos;t linked to a member yet. Linking one resolves matching events
+              from the last {ATTRIBUTION_LOOKBACK_DAYS} days; assign older ones manually.
+            </p>
+            <div className="divide-y rounded-md border">
+              {unmappedActors.map((actor) => (
+                <div
+                  key={`${actor.tool_name}:${actor.identifier}`}
+                  className="flex items-center justify-between gap-3 px-3 py-2"
+                >
+                  <div className="min-w-0">
+                    <span className="font-mono text-sm">{actor.identifier}</span>
+                    <span className="ml-2 type-caption text-muted-foreground">
+                      {humanizeToolName(actor.tool_name)} · {actor.event_count} event
+                      {actor.event_count === 1 ? "" : "s"}
+                    </span>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => openLinkActorDialog(actor.tool_name, actor.identifier)}
+                  >
+                    <Link2 className="mr-2 size-3.5" />
+                    Link to member
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
       )}
 
       {/* Server-side filters — only shown in standalone mode */}
@@ -583,7 +713,7 @@ export function UnattributedEvents({
           </div>
           <Badge variant="outline" className="gap-1 self-start sm:self-auto">
             <UserX className="size-3" />
-            {events?.length || 0} not assigned
+            {formatCount(totalCount)} not assigned
           </Badge>
         </div>
       )}
@@ -602,7 +732,7 @@ export function UnattributedEvents({
       {/* Empty state: all events attributed, no active filters */}
       {!isLoading && filteredEvents.length === 0 && !hasActiveFilters && (
         <EmptyState
-          illustration={<UnattributedEventsIllustration />}
+          icon={<CheckCircle className="size-8 text-muted-foreground" />}
           title="All events are attributed"
           description="Every event has been assigned to a team member — great job!"
         />
@@ -638,16 +768,6 @@ export function UnattributedEvents({
           <Table className="min-w-[800px]">
             <TableHeader>
               <TableRow className="border-b border-border/50">
-                {canManageAttribution && (
-                  <TableHead className={cn("w-10", headClassName)}>
-                    <Checkbox
-                      checked={allFilteredSelected}
-                      onCheckedChange={handleSelectAll}
-                      aria-label="Select all"
-                      disabled={filteredEvents.length === 0}
-                    />
-                  </TableHead>
-                )}
                 <TableHead className={cn("w-[180px]", headClassName)}>
                   <SortButton
                     field="tool_name"
@@ -738,15 +858,6 @@ export function UnattributedEvents({
                       )}
                       onClick={() => onEventClick?.(event.id)}
                     >
-                      {canManageAttribution && (
-                        <TableCell onClick={(e) => e.stopPropagation()}>
-                          <Checkbox
-                            checked={selectedIds.has(event.id)}
-                            onCheckedChange={() => handleToggleSelect(event.id)}
-                            aria-label={`Select event ${event.id}`}
-                          />
-                        </TableCell>
-                      )}
                       <TableCell>
                         <div>
                           <p className="type-label font-semibold text-foreground">
@@ -759,13 +870,13 @@ export function UnattributedEvents({
                       </TableCell>
                       <TableCell className="hidden sm:table-cell">
                         {event.eventType ? (
-                          <EventTypeBadge type={event.eventType} />
+                          <EventTypeBadge type={event.eventType} showIcon={false} />
                         ) : (
                           <span className="type-caption text-muted-foreground">—</span>
                         )}
                       </TableCell>
                       <TableCell>
-                        <RiskBadge level={normalizeRiskLevel(event.riskLevel)} />
+                        <RiskBadge level={normalizeRiskLevel(event.riskLevel)} showIcon={false} />
                       </TableCell>
                       <TableCell className="hidden md:table-cell">
                         {suggested ? (
@@ -803,7 +914,7 @@ export function UnattributedEvents({
                       </TableCell>
                       <TableCell className="hidden sm:table-cell text-right">
                         <span className="font-mono-display type-label font-semibold tabular-nums text-foreground">
-                          {formatCost(event.costUsd ?? 0)}
+                          {formatCost(event.costUsd)}
                         </span>
                       </TableCell>
                       {canManageAttribution && (
@@ -829,7 +940,7 @@ export function UnattributedEvents({
                                 </DropdownMenuTrigger>
                                 <DropdownMenuContent align="end" className="w-44">
                                   <DropdownMenuItem onClick={() => openAssignDialog(event.id)}>
-                                    <User className="size-3.5 mr-2" />
+                                    <UserPlusIcon className="size-3.5 mr-2" />
                                     Choose member…
                                   </DropdownMenuItem>
                                 </DropdownMenuContent>
@@ -841,7 +952,7 @@ export function UnattributedEvents({
                                 className="flex items-center gap-2 px-3 h-8 type-label font-medium hover:bg-accent dark:hover:bg-input/50 transition-colors"
                                 onClick={() => openAssignDialog(event.id)}
                               >
-                                <User className="size-3.5 text-muted-foreground" />
+                                <UserPlusIcon className="size-3.5 text-muted-foreground" />
                                 Assign to…
                               </button>
                             </div>
@@ -857,6 +968,30 @@ export function UnattributedEvents({
         </div>
       )}
 
+      {totalPages > 1 && (
+        <div className="flex items-center justify-end gap-2 pt-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => { setPage((p) => Math.max(1, p - 1)); setSelectedIds(new Set()); }}
+            disabled={page === 1}
+          >
+            Previous
+          </Button>
+          <span className="text-xs sm:text-sm">
+            Page {page} of {totalPages}
+          </span>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => { setPage((p) => Math.min(totalPages, p + 1)); setSelectedIds(new Set()); }}
+            disabled={page === totalPages}
+          >
+            Next
+          </Button>
+        </div>
+      )}
+
       <Dialog open={assignDialogOpen} onOpenChange={setAssignDialogOpen}>
         <DialogContent>
           <DialogHeader>
@@ -865,10 +1000,95 @@ export function UnattributedEvents({
                 ? `Assign ${selectedIds.size} Events to User`
                 : "Assign Event to User"}
             </DialogTitle>
+          </DialogHeader>
+          <div className="-mx-6 border-t border-border" />
+          <DialogDescription>
+            {isBulkMode
+              ? `Select a team member to attribute ${selectedIds.size} selected events to.`
+              : "Select a team member to attribute this event to."}
+          </DialogDescription>
+          <div className="relative">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
+            <Input
+              placeholder="Search members..."
+              className="pl-9 pr-16"
+              value={memberSearch}
+              onChange={(e) => setMemberSearch(e.target.value)}
+            />
+            <kbd className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none inline-flex h-5 items-center gap-1 rounded border border-border bg-muted px-1.5 font-mono text-[10px] text-muted-foreground select-none">
+              ⌘K
+            </kbd>
+          </div>
+          <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+            {members
+              ?.filter((member) => {
+                const uid = memberAssigneeId(member);
+                if (!uid) return false;
+                if (!memberSearch) return true;
+                const name = member.user?.name ?? "";
+                const email = member.user?.email ?? "";
+                const q = memberSearch.toLowerCase();
+                return name.toLowerCase().includes(q) || email.toLowerCase().includes(q);
+              })
+              .map((member) => {
+                const uid = memberAssigneeId(member)!;
+                const name = member.user?.name ?? null;
+                const email = member.user?.email ?? uid;
+                const isSelected = selectedUserId === uid;
+                return (
+                  <button
+                    key={member.id}
+                    type="button"
+                    onClick={() => setSelectedUserId(uid)}
+                    className={cn(
+                      "w-full flex items-center gap-3 p-3 rounded-lg border text-left transition-colors hover:bg-muted/30",
+                      isSelected ? "border-foreground" : "border-border"
+                    )}
+                  >
+                    <Check className={cn("size-4 shrink-0", isSelected ? "text-foreground" : "invisible")} />
+                    <UserAvatar name={name} email={email} avatarUrl={member.user?.avatarUrl} showName={false} size="md" />
+                    <div className="flex flex-col min-w-0">
+                      {name && <span className="text-sm font-medium truncate">{name}</span>}
+                      <span className="text-xs text-muted-foreground truncate">{email}</span>
+                    </div>
+                  </button>
+                );
+              })}
+            {members?.filter((m) => memberAssigneeId(m)).length === 0 && (
+              <p className="text-sm text-muted-foreground text-center py-4">No members found.</p>
+            )}
+          </div>
+          {assignError && (
+            <p className="text-sm text-destructive px-1">{assignError}</p>
+          )}
+          <div className="-mx-6 border-t border-border" />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setAssignDialogOpen(false)}>
+              Cancel
+            </Button>
+            <Button onClick={handleAssign} disabled={!selectedUserId || isAssigning} className="bg-white text-black hover:bg-white/90 disabled:bg-white/40 disabled:text-black/50">
+              {isAssigning
+                ? "Assigning..."
+                : isBulkMode
+                  ? `Assign ${selectedIds.size} Events`
+                  : "Assign to…"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={linkActorDialogOpen} onOpenChange={setLinkActorDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Link identity to member</DialogTitle>
             <DialogDescription>
-              {isBulkMode
-                ? `Select a team member to attribute ${selectedIds.size} selected events to.`
-                : "Select a team member to attribute this event to."}
+              {actorToLink && (
+                <>
+                  Bind <span className="font-mono">{actorToLink.identifier}</span> (
+                  {humanizeToolName(actorToLink.toolName)}) to a team member. Every matching
+                  unattributed event — past and future — will be attributed to them.
+                </>
+              )}
             </DialogDescription>
           </DialogHeader>
           <div className="py-2">
@@ -886,7 +1106,7 @@ export function UnattributedEvents({
                       <CommandItem
                         key={member.id}
                         value={name ? `${name} ${email}` : email}
-                        onSelect={() => setSelectedUserId(uid)}
+                        onSelect={() => setLinkUserId(uid)}
                       >
                         <div className="flex items-center gap-2 flex-1">
                           <div className="size-6 rounded-full bg-primary/10 flex items-center justify-center text-[10px] font-semibold text-primary shrink-0">
@@ -897,7 +1117,7 @@ export function UnattributedEvents({
                             <span className="text-xs text-muted-foreground truncate">{email}</span>
                           </div>
                         </div>
-                        {selectedUserId === uid && <Check className="size-4 shrink-0 text-primary" />}
+                        {linkUserId === uid && <Check className="size-4 shrink-0 text-primary" />}
                       </CommandItem>,
                     ];
                   })}
@@ -905,19 +1125,13 @@ export function UnattributedEvents({
               </CommandList>
             </Command>
           </div>
-          {assignError && (
-            <p className="text-sm text-destructive px-1">{assignError}</p>
-          )}
+          {linkError && <p className="text-sm text-destructive px-1">{linkError}</p>}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setAssignDialogOpen(false)}>
+            <Button variant="outline" onClick={() => setLinkActorDialogOpen(false)}>
               Cancel
             </Button>
-            <Button onClick={handleAssign} disabled={!selectedUserId || isAssigning}>
-              {isAssigning
-                ? "Assigning..."
-                : isBulkMode
-                  ? `Assign ${selectedIds.size} Events`
-                  : "Assign to…"}
+            <Button onClick={handleLinkActor} disabled={!linkUserId || mapActor.isPending}>
+              {mapActor.isPending ? "Linking..." : "Link"}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -1,6 +1,6 @@
 # MCP telemetry server (`@aixle/insights`)
 
-End-user package: **`@aixle/insights`** in `packages/tools/aixle-insights/`. It runs as a **stdio MCP server** inside Claude Code and Cursor (and can run standalone via `aixle-insights run`). It reads local Claude Code transcripts and Cursor IDE telemetry, normalizes payloads, and posts tool-usage events to the db90-rails ingest API using credentials obtained through **Keycloak/OIDC device login** (or manual token files for advanced setups).
+End-user package: **`@aixle/insights`** in `packages/tools/aixle-insights/`. It runs as a **stdio MCP server** inside Claude Code and Cursor (and can run standalone via `aixle-insights run`). It reads local Claude Code transcripts and Cursor IDE telemetry, normalizes payloads, and posts tool-usage events to the insights ingest API using credentials obtained through **Keycloak/OIDC device login** (or manual token files for advanced setups).
 
 ## System flow
 

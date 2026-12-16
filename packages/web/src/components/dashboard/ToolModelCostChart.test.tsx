@@ -8,13 +8,28 @@ vi.mock("recharts", () => ({
   ResponsiveContainer: ({ children }: { children: React.ReactNode }) => (
     <div data-testid="chart-container">{children}</div>
   ),
-  BarChart: ({ children }: { children: React.ReactNode }) => (
-    <div data-testid="bar-chart">{children}</div>
+  BarChart: ({
+    children,
+    data,
+  }: {
+    children: React.ReactNode;
+    data?: { name: string }[];
+  }) => (
+    <div data-testid="bar-chart">
+      {data?.map((d, i) => (
+        <span key={i} data-testid="bar-label">
+          {d.name}
+        </span>
+      ))}
+      {children}
+    </div>
   ),
-  Bar: () => <div data-testid="bar" />,
+  Bar: ({ children }: { children?: React.ReactNode }) => <div data-testid="bar">{children}</div>,
+  Cell: ({ fill }: { fill: string }) => <div data-testid="bar-cell" data-fill={fill} />,
   XAxis: () => null,
   YAxis: () => null,
 }));
+// (BarChart mock below surfaces the data labels so tests can assert them)
 
 vi.mock("@/components/ui/chart", () => ({
   ChartContainer: ({ children }: { children: React.ReactNode }) => (
@@ -67,6 +82,34 @@ describe("ToolModelCostChart", () => {
     // Component should render without error even with 15 models
     render(<ToolModelCostChart models={models} isLoading={false} />);
     expect(screen.getByTestId("chart")).toBeInTheDocument();
+  });
+
+  it("colors each bar with its model's shade of the provider hue", () => {
+    const models = [makeModel("claude-opus-4", 3), makeModel("claude-haiku-3-5", 1)];
+    render(<ToolModelCostChart models={models} isLoading={false} />);
+    const fills = screen.getAllByTestId("bar-cell").map((c) => c.getAttribute("data-fill"));
+    expect(fills).toEqual(["var(--color-chart-model-premium)", "var(--color-chart-model-light)"]);
+  });
+
+  it("labels bars with display names for prefixed, dated and unknown IDs", () => {
+    const models = [
+      makeModel("anthropic/claude-sonnet-5", 4),
+      makeModel("claude-sonnet-4-5-20250929", 3),
+      makeModel("unknown", 1),
+    ];
+    render(<ToolModelCostChart models={models} isLoading={false} />);
+    const labels = screen.getAllByTestId("bar-label").map((l) => l.textContent);
+    expect(labels).toEqual(["Claude Sonnet 5", "Claude Sonnet 4.5", "Unknown model"]);
+  });
+
+  it("renders two bars without key warnings when two raw IDs share one label", () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const models = [makeModel("claude-sonnet-4-5", 3), makeModel("claude-sonnet-4-5-20250929", 2)];
+    render(<ToolModelCostChart models={models} isLoading={false} />);
+    expect(screen.getAllByTestId("bar-cell")).toHaveLength(2);
+    const keyWarnings = errorSpy.mock.calls.filter((c) => String(c[0]).includes("same key"));
+    expect(keyWarnings).toHaveLength(0);
+    errorSpy.mockRestore();
   });
 
   it("truncates model names longer than 30 chars", () => {

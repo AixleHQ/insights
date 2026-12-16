@@ -27,6 +27,7 @@
 13. [Claude Code — Proposed sub-tasks](#13-claude-code--proposed-sub-tasks)
 14. [Claude Code — Risk & rollout](#14-claude-code--risk--rollout)
 15. [Cross-tool summary](#15-cross-tool-summary)
+16. [OTLP ingest — builder dispatch order](#16-otlp-ingest--builder-dispatch-order)
 
 ---
 
@@ -551,6 +552,73 @@ Closes the loop between cursor (§1–§7) and claude (§8–§14). One row per 
 | Background-agent / autonomous runs | Not captured — Cursor background-agent runs live in Cursor cloud, no local store (§2) | Partially observable — Agent SDK invocations and `Task` tool dispatches land in the same JSONL or `agent-{agentId}.jsonl` (`DATA-CLAUDE.md` §2.8, §2.11). OTEL `query_source` distinguishes `main` / `subagent` / `auxiliary` but is not consumed. | Cursor: lowest priority sub-task `cursor-2` row 7 (`background_agent_run`), gated on Cursor exposing local data. Claude: `claude-4` (parent / subagent reconciliation) plus the future OTEL spike (`claude-6`) where `query_source` becomes available. |
 | Cost model | `cost_model: "estimated_line_count"` on every cursor event (§1a-c). Misleading on Path C (real tokens, not lines). Cleanup in `cursor-1`/`cursor-2`/`cursor-3`. | `metadata.cost_source` stamped server-side by `Upsert#enrich_cost!` (`upsert.rb:69-73`) — `"client"` when client cost is non-null, `"server_estimated"` when server fills it from `ModelPricingService`. The CLI side does not stamp a parallel `cost_model` value. | Document `cost_source` shape in `claude-9` (server allow-list). On cursor side, deprecate `cost_model: "estimated_line_count"` on Path C in favour of `cost_model: "real_tokens"` (captured as cursor-side follow-up; not in §6 today). Long-run: one canonical `cost_source` / `cost_model` pair on every tool's events. |
 | Hook ingestion path | n/a — Cursor has no hook system | Available — 28 documented hook events (`DATA-CLAUDE.md` §2.6). A `claude-hook` endpoint exists at `telemetry_controller.rb:147` but emits `event_type: "tool_use"` which **Postgres rejects** today (§3a live bug). | **Joint dependency: `cursor-3` (enum-invariant CI check + fix) must land before any hook ingestion can succeed.** Then `claude-6` opens the spike. The hook path is documented as the cleanest long-term route to per-tool granularity but not adopted now. |
+| Partner ingest path (Aixle Flow) | n/a — no partner path | n/a — Claude Code run by Aixle Flow arrives as `claude_code` rows on a separate channel | `POST /partner/v1/aixle_flow/logs` stores Flow's per-call usage as `tool_events` with `ingest_channel: partner`, deduplicated on `aixle_flow.llm_call.id` per organization. Full description: [DATA-AIXLE-FLOW.md](DATA-AIXLE-FLOW.md). |
+
+---
+
+## 16. OTLP ingest — builder dispatch order
+
+`POST /api/v1/otel/logs` accepts records from any OTLP producer, not just the two with
+builders of their own. `OtelEvents::EventBuilder.builder_class` picks the builder for each
+record in the order below — **first match wins**, and every step is registered data, not a
+branch in a growing `if`-chain (AIX-773).
+
+### Order
+
+| # | Signal | Source | Wins when |
+|---|---|---|---|
+| 1 | `UserToolAccount#tool_name` | The ingest token, not the payload | The token names a tool with a registered builder (`claude_code`, `cursor`, `codex`, `gemini_cli`). The payload is not consulted at all — the token is the same trusted discriminator `/api/v1/ingest/events` uses, and nothing in a log record may overrule it. |
+| 2a | resource `service.name` | `resourceLogs[].resource.attributes` | The token is generic (`otel`) and some builder registered that value in `OTEL_SERVICE_NAMES` (`claude-code`, `claude_code`; `cursor`; `codex`, `codex_exec`, `codex_tui`, `codex_mcp`; `gemini-cli`). Strongest hint we get — set by the producer's own SDK config. |
+| 2b | `event.name` | The log record's attributes | No builder matched 2a and one registered the exact name in `OTEL_EVENT_NAMES` (Claude Code's 20 documented event names; `cursor_stop` and friends; Codex's ten `codex.*` names; Gemini CLI's `gemini_cli.*` names plus the two exact-match exceptions that ship without the prefix, `end_session` and `gen_ai.client.inference.operation.details`) or a prefix in `OTEL_EVENT_NAME_PREFIXES` (`claude_code.`, `cursor_`, `cursor.`, `codex.`, `gemini_cli.`). |
+| 2c | `gen_ai.provider.name` / `gen_ai.client.name` | The log record's attributes | Nothing matched 2a/2b and one builder registered that value in `OTEL_PROVIDER_NAMES` (`cursor` only). Last, because plenty of producers set these to the *model vendor* rather than to themselves — which is exactly why Claude Code deliberately does **not** register `anthropic` here, nor Codex `OpenAI`, nor Gemini CLI any value here at all (no evidence it sets these attributes to a Gemini-specific value). |
+| 3 | — | — | Nothing above matched, **or** the token names a tool with no builder yet (`windsurf`, `custom`, any future enum value). `OtelEvents::GenericEventBuilder` handles the record. |
+
+Adding a tool means adding a builder and its `OTEL_*` registrations — step 3 never needs to
+change. Codex (AIX-774, see [`DATA-CODEX.md`](./DATA-CODEX.md)) and Gemini CLI (AIX-775, see
+[`DATA-GEMINI-CLI.md`](./DATA-GEMINI-CLI.md)) both plugged in exactly this way.
+
+### What the default handler stores
+
+| Field | Value |
+|---|---|
+| `tool_name` | The token's own `tool_name` when it is a valid `ToolEvent::TOOL_NAMES` value (a `windsurf` token yields `windsurf` events), else `custom` — `otel` names the transport, not a tool, so it collapses to `custom`. |
+| `event_type` | `other` — there is no `event.name` vocabulary to map for a tool we do not know. |
+| `model` | `gen_ai.request.model`, else `gen_ai.response.model`. |
+| `tokens_in` / `tokens_out` | `gen_ai.usage.input_tokens` / `gen_ai.usage.output_tokens`, falling back to the bare `input_tokens` / `output_tokens` spelling several producers actually emit. |
+| `cost_usd` | None. Guessing an unknown producer's cost field name wrong is worse than letting `ToolEvents::Upsert#enrich_cost!` estimate from tokens. |
+| `occurred_at` | `timeUnixNano`, `Time.current` when absent or zero. |
+| `ingest_channel` | `otlp`, stamped server-side like every other OTLP event. |
+| `metadata` | The flattened attributes, plus `otel_unrecognised: true`, `otel_service_name`, `otel_event_name`. |
+
+Privacy strip: the union of every tool-specific builder's own denylist (`ClaudeCodeEventBuilder`,
+`CursorEventBuilder`, `CodexEventBuilder`, `GeminiCliEventBuilder`),
+plus a suffix guard (`GenericEventBuilder::REJECTED_KEY_PATTERN`) that drops any key whose
+final `.`/`_`-delimited segment is `email`, `command`, `cmd`, `path`, `cwd`, `secret`,
+`password`, `credential`, `api_key` or `apikey` — an unrecognised tool's attribute
+vocabulary is by definition not enumerable, so the explicit list cannot be exhaustive.
+`prompt` / `response` are renamed to `prompt_text` / `assistant_text` exactly as on the
+other builders, leaving the org-level prompt-capture decision downstream where it already
+lives.
+
+### Invariants this preserves
+
+- **Claude on an `otel` token stays `claude_code`.** It is now matched by `service.name`
+  and by its own event names (steps 2a/2b) rather than by being the fallback, so
+  `ToolEvents::PackageOtlpDedupMatcher` (scoped to `claude_code`, §8/`DATA-CLAUDE.md` §2.13)
+  keeps working unchanged.
+- **Generic events never enter dedup.** They are `custom`/`windsurf`/…, never `claude_code`.
+- **Nothing is dropped.** `RawEventStore` is written for every record, including
+  unrecognised ones, so a dedicated builder can be back-filled from raw later. Before
+  AIX-773 an unbuilt tool 422'd the *whole batch* before the raw write — and OTLP
+  exporters treat 4xx as non-retryable, so that data was gone.
+
+### Observability
+
+`POST /api/v1/otel/logs` returns `data.unrecognised` — how many records in the batch hit
+step 3 — alongside `data.count`. When that is non-zero the server emits one
+`[Otel] event=otel.unrecognised_tool` structured log line and one Rollbar occurrence per
+batch, both tagged with the producer's `service.name`, the token's `tool_name` and the
+organization. This is the signal for which tool to write a real builder for next.
 
 ---
 

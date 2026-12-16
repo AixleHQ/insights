@@ -43,10 +43,9 @@ class ProjectMembershipPolicy < ApplicationPolicy
   def can_mutate_membership?
     return true if global_admin?
 
-    project = record.project
-    return project_owner?(project) if project.personal?
-
-    org_owner?(project.organization)
+    # project_owner? covers the personal-project owner, the org owner (implicit)
+    # and a project `owner` row held by a current org member (US 41).
+    project_owner?(record.project)
   end
 
   relation_scope do |scope|

@@ -11,6 +11,11 @@ import type {
   ToolEventTypesResponse,
 } from "@/lib/types";
 
+let mockIsOwner = true;
+vi.mock("@/contexts/OrgContext", () => ({
+  useOrg: () => ({ hasRole: () => mockIsOwner }),
+}));
+
 vi.mock("sonner", () => ({
   toast: { error: vi.fn(), success: vi.fn() },
 }));
@@ -135,6 +140,35 @@ describe("ToolInsightsSection", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockIsOwner = true;
+  });
+
+  describe("connector endpoints are owner-only", () => {
+    const activeConnector = [{ id: "conn-1", connectorType: "cursor", isActive: true, status: "connected" }];
+
+    it("does not enable the connector list or sync status for a non-owner, and renders without error state", () => {
+      mockIsOwner = false;
+      mockUseActiveTools.mockReturnValue(makeActiveTools([{ tool_name: "cursor", total_events: 42 }]) as never);
+      setupDefaults();
+      mockUseConnectors.mockReturnValue({ data: undefined, isLoading: false } as never);
+      render(<ToolInsightsSection {...defaultProps} />);
+
+      expect(screen.getByText("Tool Insights")).toBeInTheDocument();
+      expect(mockUseConnectors).toHaveBeenCalled();
+      for (const call of mockUseConnectors.mock.calls) expect(call[1]).toEqual({ enabled: false });
+      expect(mockUseConnectorSyncStatus).not.toHaveBeenCalled();
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it("enables the connector list and renders sync status for an owner", () => {
+      mockUseActiveTools.mockReturnValue(makeActiveTools([{ tool_name: "cursor", total_events: 42 }]) as never);
+      setupDefaults();
+      mockUseConnectors.mockReturnValue({ data: activeConnector, isLoading: false } as never);
+      render(<ToolInsightsSection {...defaultProps} />);
+
+      for (const call of mockUseConnectors.mock.calls) expect(call[1]).toEqual({ enabled: true });
+      expect(mockUseConnectorSyncStatus).toHaveBeenCalled();
+    });
   });
 
   it("renders nothing while active tools are loading", () => {
@@ -225,8 +259,8 @@ describe("ToolInsightsSection", () => {
     expect(screen.getByText(/No Cursor events in the last 30 days/i)).toBeInTheDocument();
   });
 
-  // QA AIX-114: Tokens In / Out must render even when totals are 0 (e.g. 7d / 30d)
-  it("always shows Tokens In and Tokens Out cards when events exist but token totals are 0", () => {
+  // QA AIX-114: Tokens In/Out combined card must render even when totals are 0 (e.g. 7d / 30d)
+  it("always shows Tokens In/Out card when events exist but token totals are 0", () => {
     mockUseActiveTools.mockReturnValue(makeActiveTools([{ tool_name: "cursor", total_events: 5 }]) as never);
     setupDefaults();
     mockUseToolDaily.mockReturnValue({
@@ -240,12 +274,9 @@ describe("ToolInsightsSection", () => {
       isLoading: false,
     } as never);
     render(<ToolInsightsSection {...defaultProps} />);
-    // Assert StatCard titles (ToolModelTable also has Tokens In/Out column headers)
+    // Combined Tokens In/Out card (AIX-710: merged into single stat card)
     expect(
-      screen.getAllByText("Tokens In").some((el) => el.getAttribute("data-slot") === "card-title")
-    ).toBe(true);
-    expect(
-      screen.getAllByText("Tokens Out").some((el) => el.getAttribute("data-slot") === "card-title")
+      screen.getAllByText("Tokens In/Out").some((el) => el.getAttribute("data-slot") === "card-title")
     ).toBe(true);
     expect(screen.queryByText("Models Used")).not.toBeInTheDocument();
   });

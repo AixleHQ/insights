@@ -9,6 +9,7 @@ import {
   useRemoveProjectMember,
   useUpdateProjectMember,
   useOrganizationMembers,
+  useAssignUnattributedAuthor,
 } from "@/hooks/useApi";
 
 vi.mock("@/hooks/useApi", () => ({
@@ -18,6 +19,7 @@ vi.mock("@/hooks/useApi", () => ({
   useRemoveProjectMember: vi.fn(),
   useUpdateProjectMember: vi.fn(),
   useOrganizationMembers: vi.fn(),
+  useAssignUnattributedAuthor: vi.fn(),
 }));
 
 const mockNavigate = vi.fn();
@@ -32,6 +34,7 @@ vi.mock("react-router-dom", async () => {
 
 const mockRemoveMutate = vi.fn();
 const mockAddMutate = vi.fn();
+const mockAssignMutate = vi.fn();
 
 const mockMembers = [
   { id: "m1", userId: "user-1", email: "alice@example.com", name: "Alice Johnson", avatarUrl: null, role: "owner", joinedAt: "2024-01-01T00:00:00Z", totalEvents: 0, totalCost: 0, lastActiveAt: null, cliConnected: true },
@@ -52,6 +55,7 @@ function setupDefaultMocks() {
   vi.mocked(useRemoveProjectMember).mockReturnValue({ mutate: mockRemoveMutate } as unknown as ReturnType<typeof useRemoveProjectMember>);
   vi.mocked(useUpdateProjectMember).mockReturnValue({ mutate: vi.fn(), isPending: false } as unknown as ReturnType<typeof useUpdateProjectMember>);
   vi.mocked(useOrganizationMembers).mockReturnValue({ data: [] } as ReturnType<typeof useOrganizationMembers>);
+  vi.mocked(useAssignUnattributedAuthor).mockReturnValue({ mutate: mockAssignMutate, isPending: false } as unknown as ReturnType<typeof useAssignUnattributedAuthor>);
 }
 
 describe("ProjectMembersTab", () => {
@@ -129,6 +133,156 @@ describe("ProjectMembersTab", () => {
 
       // Alice has inputTokens=1500 → "1.5K", outputTokens=3000 → "3.0K"
       expect(screen.getByText("1.5K / 3.0K")).toBeInTheDocument();
+    });
+
+    it("renders an Unattributed row when stats include a userId=null fold (AIX-861)", () => {
+      vi.mocked(useProjectMemberStats).mockReturnValue({
+        data: [
+          ...mockStats,
+          {
+            userId: null,
+            email: null,
+            name: "Unattributed",
+            role: null,
+            eventCount: 7,
+            inputTokens: 2000,
+            outputTokens: 4000,
+            costUsd: 1.23,
+            lastEventAt: "2026-03-21T10:00:00Z",
+            primaryTool: null,
+          },
+        ],
+      } as unknown as ReturnType<typeof useProjectMemberStats>);
+
+      render(
+        <ProjectMembersTab
+          projectId="proj-1"
+          orgId="org-1"
+          isProjectOwner={true}
+          canManageMembers={false}
+        />
+      );
+
+      expect(screen.getByText("Unattributed")).toBeInTheDocument();
+      expect(screen.getByText("Could not match the user to the project's members")).toBeInTheDocument();
+      // read-only without member-management rights
+      expect(screen.queryByRole("button", { name: "Assign…" })).not.toBeInTheDocument();
+      // folded usage is visible: 2.0K / 4.0K tokens, 7 events, $1.23
+      expect(screen.getByText("2.0K / 4.0K")).toBeInTheDocument();
+      expect(screen.getByText("$1.23")).toBeInTheDocument();
+    });
+
+    const unattributedWithAuthors = {
+      userId: null, email: null, name: "Unattributed", role: null,
+      eventCount: 5, inputTokens: 100, outputTokens: 200, costUsd: 0.1,
+      lastEventAt: "2026-03-21T10:00:00Z", primaryTool: null,
+      authors: [
+        { userId: "user-9", email: "mobile@example.com", name: "Mobile Test Account", role: "viewer",
+          assignable: true, eventCount: 4, inputTokens: 80, outputTokens: 160, costUsd: 0.08,
+          lastEventAt: "2026-03-21T10:00:00Z", primaryTool: "claude_code" },
+        { userId: "user-8", email: "gone@example.com", name: "Former Dev", role: null,
+          assignable: false, eventCount: 1, inputTokens: 20, outputTokens: 40, costUsd: 0.02,
+          lastEventAt: "2026-03-20T10:00:00Z", primaryTool: null },
+      ],
+    };
+
+    it("lets a manager assign Unattributed events by adding the author as a member", async () => {
+      const user = userEvent.setup();
+      vi.mocked(useProjectMemberStats).mockReturnValue({
+        data: [...mockStats, unattributedWithAuthors],
+      } as unknown as ReturnType<typeof useProjectMemberStats>);
+
+      render(
+        <ProjectMembersTab projectId="proj-1" orgId="org-1" isProjectOwner={true} canManageMembers={true} />
+      );
+
+      await user.click(screen.getByRole("button", { name: "Assign…" }));
+
+      expect(screen.getByText("Assign unattributed events")).toBeInTheDocument();
+      expect(screen.getByText("Mobile Test Account")).toBeInTheDocument();
+      expect(screen.getByText("Not in organization")).toBeInTheDocument();
+
+      const addButtons = screen.getAllByRole("button", { name: "Add as member" });
+      expect(addButtons).toHaveLength(1);
+      await user.click(addButtons[0]);
+
+      expect(mockAssignMutate).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: "user-9", role: "viewer" }),
+        expect.any(Object)
+      );
+    });
+
+    it("hides Assign and member controls when the viewer cannot manage members (US 41)", () => {
+      vi.mocked(useProjectMemberStats).mockReturnValue({
+        data: [...mockStats, unattributedWithAuthors],
+      } as unknown as ReturnType<typeof useProjectMemberStats>);
+
+      render(
+        <ProjectMembersTab projectId="proj-1" orgId="org-1" isProjectOwner={true} canManageMembers={false} />
+      );
+
+      expect(screen.getByText("Unattributed")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Assign…" })).not.toBeInTheDocument();
+      expect(screen.queryByText("Add Member")).not.toBeInTheDocument();
+    });
+
+    it("hides Assign when no author can be added to the project", () => {
+      vi.mocked(useProjectMemberStats).mockReturnValue({
+        data: [
+          ...mockStats,
+          { ...unattributedWithAuthors, authors: [unattributedWithAuthors.authors[1]] },
+        ],
+      } as unknown as ReturnType<typeof useProjectMemberStats>);
+
+      render(
+        <ProjectMembersTab projectId="proj-1" orgId="org-1" isProjectOwner={true} canManageMembers={true} />
+      );
+
+      expect(screen.getByText("Unattributed")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Assign…" })).not.toBeInTheDocument();
+    });
+
+    it("shows an org owner without a membership row under their own name", () => {
+      vi.mocked(useProjectMemberStats).mockReturnValue({
+        data: [
+          ...mockStats,
+          { userId: "user-7", email: "owner@example.com", name: "Olga Owner", role: "owner",
+            eventCount: 3, inputTokens: 10, outputTokens: 20, costUsd: 0.5,
+            lastEventAt: "2026-03-21T10:00:00Z", primaryTool: "cursor" },
+        ],
+      } as unknown as ReturnType<typeof useProjectMemberStats>);
+
+      render(
+        <ProjectMembersTab projectId="proj-1" orgId="org-1" isProjectOwner={true} canManageMembers={false} />
+      );
+
+      expect(screen.getByText("Olga Owner")).toBeInTheDocument();
+      expect(screen.getByText("Org owner")).toBeInTheDocument();
+      expect(screen.getByText("$0.50")).toBeInTheDocument();
+    });
+
+    it("does not render an Unattributed row when the fold has no usage", () => {
+      vi.mocked(useProjectMemberStats).mockReturnValue({
+        data: [
+          ...mockStats,
+          {
+            userId: null, email: null, name: "Unattributed", role: null,
+            eventCount: 0, inputTokens: 0, outputTokens: 0, costUsd: 0,
+            lastEventAt: null, primaryTool: null,
+          },
+        ],
+      } as unknown as ReturnType<typeof useProjectMemberStats>);
+
+      render(
+        <ProjectMembersTab
+          projectId="proj-1"
+          orgId="org-1"
+          isProjectOwner={true}
+          canManageMembers={false}
+        />
+      );
+
+      expect(screen.queryByText("Unattributed")).not.toBeInTheDocument();
     });
 
     it("renders no CLI badge regardless of cliConnected", () => {

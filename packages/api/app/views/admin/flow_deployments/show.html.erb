@@ -1,0 +1,21 @@
+<%= render template: "admin/application/show", locals: { page: page } %>
+
+<div class="flex items-center gap-2 mt-2">
+  <%= button_to "Rotate secret",
+      admin_rotate_secret_flow_deployment_path(page.resource),
+      method: :post,
+      form: { data: { turbo_confirm: "Rotate the secret? The current one stays valid for 24 hours." } },
+      class: "inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-zinc-700 bg-white border border-zinc-200 rounded-md hover:bg-zinc-50 transition-colors" %>
+  <% if page.resource.disabled? %>
+    <%= button_to "Enable",
+        admin_enable_flow_deployment_path(page.resource),
+        method: :post,
+        class: "inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-zinc-700 bg-white border border-zinc-200 rounded-md hover:bg-zinc-50 transition-colors" %>
+  <% else %>
+    <%= button_to "Disable",
+        admin_disable_flow_deployment_path(page.resource),
+        method: :post,
+        form: { data: { turbo_confirm: "Disable this deployment? It will not be able to claim new connections." } },
+        class: "inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-red-600 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 transition-colors" %>
+  <% end %>
+</div>

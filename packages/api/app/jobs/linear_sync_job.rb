@@ -247,7 +247,9 @@ class LinearSyncJob < ApplicationJob
       }
     end
 
-    ToolEvents::BatchConnectorUpsert.call(unique_key: "issue_snapshot_id", records:)
+    ToolEvents::BatchConnectorUpsert.call(
+      unique_key: "issue_snapshot_id", records:, ingest_channel: "webhook", user_resolution: "inferred"
+    )
   end
 
   def create_or_update_issue_snapshot(issue)
@@ -444,6 +446,8 @@ class LinearSyncJob < ApplicationJob
     attributes[:metadata] = metadata.merge(unique_key.to_s => unique_value.to_s)
 
     ToolEvents::ConnectorUpsert.call(
+      ingest_channel:   "webhook",
+      user_resolution: "inferred",
       unique_key: unique_key,
       unique_value: unique_value,
       **attributes

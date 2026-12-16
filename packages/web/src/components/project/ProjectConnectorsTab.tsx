@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { AlertCircle, MoreHorizontal } from "lucide-react";
+import { AlertCircle, BookOpen, MoreHorizontal } from "lucide-react";
 import {
   useProjectConnectors,
   useProjectConnectWithApiKey,
@@ -17,6 +17,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -37,6 +38,7 @@ import { categoryLabels } from "@/lib/providers";
 import type { ConnectorStatus } from "@/lib/types";
 import { ApiKeyConnectSheet } from "@/components/integrations/ApiKeyConnectSheet";
 import { SlackConnectSheet } from "@/components/integrations/SlackConnectSheet";
+import { OtelSetupInstructionsDialog } from "@/components/integrations/OtelSetupInstructionsDialog";
 
 const MULTI_INSTANCE_PROVIDER_IDS = new Set<string>(["slack"]);
 
@@ -95,6 +97,13 @@ interface ProjectConnectorsTabProps {
   projectId: string;
   orgId?: string;
   readOnly?: boolean;
+  /**
+   * Hide the OpenTelemetry (OTLP) setup instructions entry point. Set when the user is a
+   * Viewer in both the org and the project — viewers only observe existing usage and never
+   * send telemetry, so the install command and per-tool configs do not apply to them.
+   * Independent of the org OTLP connector: the personal otel token flow works without it.
+   */
+  hideOtelSetup?: boolean;
 }
 
 function ConnectedCard({
@@ -140,6 +149,67 @@ function ConnectedCard({
   );
 }
 
+function FailedCard({
+  integration,
+  onRemove,
+  onRetry,
+  readOnly = false,
+}: {
+  integration: IntegrationData;
+  onRemove?: (id: string) => void;
+  onRetry?: (providerId: string) => void;
+  readOnly?: boolean;
+}) {
+  const isMulti = MULTI_INSTANCE_PROVIDER_IDS.has(integration.provider);
+
+  return (
+    <div
+      data-testid="failed-connector-card"
+      className="rounded-lg border border-destructive/30 bg-card px-4 py-3.5"
+    >
+      <div className="flex flex-wrap items-center gap-3">
+        <ProviderLogo provider={integration.provider} size="md" showBackground />
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+          <p className="type-label truncate font-semibold text-foreground">{integration.name}</p>
+          <Badge variant="outline" className="border-destructive/30 bg-destructive/10 text-destructive">
+            Not connected
+          </Badge>
+        </div>
+        {!readOnly && (
+          <div className="flex shrink-0 items-center gap-1">
+            {!isMulti && (
+              <Button size="sm" variant="outline" onClick={() => onRetry?.(integration.provider)}>
+                Retry
+              </Button>
+            )}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" size="icon" className="size-7 shrink-0 text-muted-foreground hover:text-foreground">
+                  <MoreHorizontal className="size-4" />
+                  <span className="sr-only">Actions</span>
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem className="text-destructive" onClick={() => onRemove?.(integration.id)}>
+                  {isMulti ? "Remove" : "Disconnect"}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        )}
+      </div>
+      <p className="type-caption mt-2 line-clamp-4 break-words text-destructive">
+        {integration.sync_error || "Connection failed"}
+      </p>
+      {isMulti && !readOnly && (
+        <p className="type-caption mt-1 text-muted-foreground">
+          Add the webhook again with Connect in Available integrations.
+        </p>
+      )}
+    </div>
+  );
+}
+
 function AvailableCard({
   provider,
   onConnect,
@@ -179,7 +249,7 @@ function AvailableCard({
   );
 }
 
-export function ProjectConnectorsTab({ projectId, orgId = "", readOnly = false }: ProjectConnectorsTabProps) {
+export function ProjectConnectorsTab({ projectId, orgId = "", readOnly = false, hideOtelSetup = false }: ProjectConnectorsTabProps) {
   const { data: connectorsData, isLoading } = useProjectConnectors(projectId);
   const { enabledMap } = useOrgProviderSettings(orgId);
   const connectWithApiKey = useProjectConnectWithApiKey();
@@ -188,6 +258,7 @@ export function ProjectConnectorsTab({ projectId, orgId = "", readOnly = false }
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
   const [sheetOpen, setSheetOpen] = useState(false);
   const [slackSheetOpen, setSlackSheetOpen] = useState(false);
+  const [otelInstructionsOpen, setOtelInstructionsOpen] = useState(false);
   const [connectingProvider, setConnectingProvider] = useState<ProviderInfo | null>(null);
   const [disconnectingConnectorId, setDisconnectingConnectorId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -216,6 +287,10 @@ export function ProjectConnectorsTab({ projectId, orgId = "", readOnly = false }
       };
     });
   }, [connectorsData]);
+
+  const connectedIntegrations = useMemo(() => integrations.filter((i) => i.status !== "error"), [integrations]);
+  const failedIntegrations = useMemo(() => integrations.filter((i) => i.status === "error"), [integrations]);
+  const disconnectingFailed = failedIntegrations.some((i) => i.id === disconnectingConnectorId);
 
   const availableProviders = useMemo(() => {
     const connectedSingleIds = new Set(
@@ -273,8 +348,33 @@ export function ProjectConnectorsTab({ projectId, orgId = "", readOnly = false }
       )}
 
       <div className="space-y-6">
+        {/* OpenTelemetry (OTLP) — direct-from-tool telemetry via a personal otel token. Available
+            to owners and members of org projects regardless of the org connector's state; the
+            install command and per-tool configs are pre-filled with this project's id.
+            Hidden for viewers (org + project) via hideOtelSetup. */}
+        {!hideOtelSetup && orgId && (
+          <div className="flex items-center gap-3 rounded-lg border border-border/60 bg-card px-4 py-3.5">
+            <ProviderLogo provider="otel" size="md" showBackground />
+            <div className="min-w-0 flex-1">
+              <p className="type-label font-semibold text-foreground">OpenTelemetry (OTLP)</p>
+              <p className="type-caption text-muted-foreground truncate">
+                Claude Code · Cursor · Codex · Gemini CLI · Kiro · Custom
+              </p>
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              className="shrink-0"
+              onClick={() => setOtelInstructionsOpen(true)}
+            >
+              <BookOpen className="mr-1.5 size-3.5" />
+              Setup instructions
+            </Button>
+          </div>
+        )}
+
         {/* Currently Connected */}
-        {(isLoading || integrations.length > 0) && (
+        {(isLoading || connectedIntegrations.length > 0) && (
           <div className="space-y-3">
             <p className="font-mono-display type-caption font-medium uppercase tracking-wider text-muted-foreground">
               Currently Connected
@@ -287,7 +387,7 @@ export function ProjectConnectorsTab({ projectId, orgId = "", readOnly = false }
               </div>
             ) : (
               <div className="grid gap-3 md:grid-cols-2">
-                {integrations.map((integration) => (
+                {connectedIntegrations.map((integration) => (
                   <ConnectedCard
                     key={integration.id}
                     integration={integration}
@@ -297,6 +397,26 @@ export function ProjectConnectorsTab({ projectId, orgId = "", readOnly = false }
                 ))}
               </div>
             )}
+          </div>
+        )}
+
+        {/* Failed to connect */}
+        {!isLoading && failedIntegrations.length > 0 && (
+          <div className="space-y-3">
+            <p className="font-mono-display type-caption font-medium uppercase tracking-wider text-muted-foreground">
+              Failed to connect
+            </p>
+            <div className="grid gap-3 md:grid-cols-2">
+              {failedIntegrations.map((integration) => (
+                <FailedCard
+                  key={integration.id}
+                  integration={integration}
+                  onRemove={(id) => setDisconnectingConnectorId(id)}
+                  onRetry={handleConnect}
+                  readOnly={readOnly}
+                />
+              ))}
+            </div>
           </div>
         )}
 
@@ -361,20 +481,34 @@ export function ProjectConnectorsTab({ projectId, orgId = "", readOnly = false }
         onSuccess={() => {}}
       />
 
+      <OtelSetupInstructionsDialog
+        open={otelInstructionsOpen}
+        onOpenChange={setOtelInstructionsOpen}
+        projectId={projectId}
+        orgId={orgId || undefined}
+        isViewer={hideOtelSetup}
+      />
+
       <AlertDialog
         open={disconnectingConnectorId !== null}
         onOpenChange={(open) => { if (!open) setDisconnectingConnectorId(null); }}
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Disconnect integration?</AlertDialogTitle>
+            <AlertDialogTitle>
+              {disconnectingFailed ? "Remove failed connection?" : "Disconnect integration?"}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              This will remove the integration from this project. You can reconnect it at any time.
+              {disconnectingFailed
+                ? "This removes the failed connection from this project. You can connect it again at any time."
+                : "This will remove the integration from this project. You can reconnect it at any time."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={handleDisconnectConfirm}>Disconnect</AlertDialogAction>
+            <AlertDialogAction onClick={handleDisconnectConfirm}>
+              {disconnectingFailed ? "Remove" : "Disconnect"}
+            </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

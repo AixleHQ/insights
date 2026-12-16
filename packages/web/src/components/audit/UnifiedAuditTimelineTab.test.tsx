@@ -105,14 +105,15 @@ describe("UnifiedAuditTimelineTab", () => {
     expect(mockExportLogs).toHaveBeenCalledWith({});
   });
 
-  it("resets page to 1 when severity pill is clicked", async () => {
+  it("resets page to 1 when severity select is changed", async () => {
     mockUseUnifiedAuditLogs.mockReturnValue({
       data: { data: [], meta: emptyMeta },
       isLoading: false,
     });
     renderTab();
-    const warningBtn = screen.getByRole("button", { name: /^warning$/i });
-    await userEvent.click(warningBtn);
+    const [severityTrigger] = screen.getAllByRole("combobox");
+    await userEvent.click(severityTrigger);
+    await userEvent.click(screen.getByRole("option", { name: /^warning$/i }));
     await waitFor(() => {
       const [[, filters]] = mockUseUnifiedAuditLogs.mock.calls.slice(-1);
       expect(filters.severity).toBe("warning");
@@ -120,14 +121,15 @@ describe("UnifiedAuditTimelineTab", () => {
     });
   });
 
-  it("resets page to 1 when outcome pill is clicked", async () => {
+  it("resets page to 1 when outcome select is changed", async () => {
     mockUseUnifiedAuditLogs.mockReturnValue({
       data: { data: [], meta: emptyMeta },
       isLoading: false,
     });
     renderTab();
-    const failureBtn = screen.getByRole("button", { name: /^failure$/i });
-    await userEvent.click(failureBtn);
+    const comboboxes = screen.getAllByRole("combobox");
+    await userEvent.click(comboboxes[1]);
+    await userEvent.click(screen.getByRole("option", { name: /^failure$/i }));
     await waitFor(() => {
       const [[, filters]] = mockUseUnifiedAuditLogs.mock.calls.slice(-1);
       expect(filters.outcome).toBe("failure");

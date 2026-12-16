@@ -8,6 +8,9 @@ const mockManager = {
   getUser: vi.fn(),
   signinSilent: vi.fn(),
   signoutRedirect: vi.fn().mockResolvedValue(undefined),
+  storeUser: vi.fn().mockResolvedValue(undefined),
+  signinRedirect: vi.fn().mockResolvedValue(undefined),
+  signinRedirectCallback: vi.fn(),
   events: {
     addAccessTokenExpiring: vi.fn(),
     addAccessTokenExpired: vi.fn(),
@@ -32,7 +35,15 @@ vi.mock("oidc-client-ts", async () => {
 
 vi.mock("./rollbar", () => ({ reportAuthError: vi.fn() }));
 
-import { isDeadSessionError, getAccessToken, logout } from "./auth";
+import {
+  isDeadSessionError,
+  getAccessToken,
+  logout,
+  login,
+  loginWithEmail,
+  purgeLegacyDirectSessionState,
+} from "./auth";
+import { stubWebStorage } from "../test/memoryStorage";
 import { ORG_STORAGE_KEY } from "../contexts/OrgContext";
 
 describe("isDeadSessionError", () => {
@@ -192,5 +203,57 @@ describe("logout", () => {
 
     expect(mockManager.signoutRedirect).toHaveBeenCalled();
     vi.useRealTimers();
+  });
+});
+
+describe("login entry points", () => {
+  beforeEach(() => {
+    mockManager.signinRedirect.mockClear();
+  });
+
+  it("login (Google) sends kc_idp_hint and the return url as state", async () => {
+    await login("/invitations/tok-1");
+    expect(mockManager.signinRedirect).toHaveBeenCalledWith({
+      extraQueryParams: { kc_idp_hint: "google-dbp" },
+      state: "/invitations/tok-1",
+    });
+  });
+
+  it("loginWithEmail redirects to the Keycloak page with no idp hint", async () => {
+    await loginWithEmail("/organizations/1/settings");
+    expect(mockManager.signinRedirect).toHaveBeenCalledOnce();
+    const args = mockManager.signinRedirect.mock.calls[0][0];
+    expect(args.state).toBe("/organizations/1/settings");
+    expect(args.extraQueryParams).toBeUndefined();
+  });
+});
+
+describe("purgeLegacyDirectSessionState", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("removes the legacy #212 keys", () => {
+    stubWebStorage();
+    sessionStorage.setItem("db90.auth.direct", "1");
+    localStorage.setItem("db90.auth.direct-hint", "1");
+    localStorage.setItem("other", "keep");
+
+    purgeLegacyDirectSessionState();
+
+    expect(sessionStorage.getItem("db90.auth.direct")).toBeNull();
+    expect(localStorage.getItem("db90.auth.direct-hint")).toBeNull();
+    expect(localStorage.getItem("other")).toBe("keep");
+  });
+
+  it("does not throw when storage is unavailable", () => {
+    const broken = {
+      removeItem: () => {
+        throw new Error("denied");
+      },
+    };
+    vi.stubGlobal("sessionStorage", broken);
+    vi.stubGlobal("localStorage", broken);
+    expect(() => purgeLegacyDirectSessionState()).not.toThrow();
   });
 });

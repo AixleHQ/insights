@@ -20,9 +20,10 @@ function makelog(overrides: Partial<ProjectAuditLog> = {}): ProjectAuditLog {
     action: "settings.update",
     resourceType: "ProjectSetting",
     resourceId: "resource-abc-12345678",
-    trackedChanges: {},
+    trackedChanges: { name: ["old", "new"] },
     metadata: {},
     ipAddress: "192.168.1.1",
+    userAgent: "TestAgent/1.0",
     createdAt: "2026-03-20T10:30:00Z",
     actor: { id: "user-1", email: "alice@example.com", name: "Alice Smith" },
     ...overrides,
@@ -87,6 +88,57 @@ describe("ProjectSecurityTab", () => {
       expect(screen.getByRole("columnheader", { name: "Action" })).toBeInTheDocument();
       expect(screen.getByRole("columnheader", { name: "Target" })).toBeInTheDocument();
       expect(screen.getByRole("columnheader", { name: "IP" })).toBeInTheDocument();
+      expect(screen.getByRole("columnheader", { name: "User agent" })).toBeInTheDocument();
+      expect(screen.getByRole("columnheader", { name: "Changes" })).toBeInTheDocument();
+    });
+
+    it("shows IP, user agent and changes values to a full-access caller", () => {
+      mockUseProjectAuditLogs.mockReturnValue({
+        data: {
+          data: [
+            makelog({
+              userAgent: "Mozilla/5.0 TestAgent",
+              trackedChanges: { name: ["old", "new"] },
+            }),
+          ],
+          meta: singlePageMeta,
+        },
+        isLoading: false,
+      });
+      renderComponent();
+
+      expect(screen.getByText("192.168.1.1")).toBeInTheDocument();
+      expect(screen.getByText("Mozilla/5.0 TestAgent")).toBeInTheDocument();
+      expect(screen.getByText('{"name":["old","new"]}')).toBeInTheDocument();
+    });
+
+    it("renders a dash for null ip, null user agent and empty changes", () => {
+      mockUseProjectAuditLogs.mockReturnValue({
+        data: {
+          data: [makelog({ ipAddress: null, userAgent: null, trackedChanges: {} })],
+          meta: singlePageMeta,
+        },
+        isLoading: false,
+      });
+      renderComponent();
+
+      expect(screen.getAllByText("—")).toHaveLength(3);
+      expect(screen.queryByText("null")).not.toBeInTheDocument();
+      expect(screen.queryByText("{}")).not.toBeInTheDocument();
+    });
+
+    it("hides the extra columns when the response omits the full-access keys", () => {
+      const { ipAddress: _ip, userAgent: _ua, trackedChanges: _tc, ...limited } = makelog();
+      mockUseProjectAuditLogs.mockReturnValue({
+        data: { data: [limited as ProjectAuditLog], meta: singlePageMeta },
+        isLoading: false,
+      });
+      renderComponent();
+
+      expect(screen.getByRole("columnheader", { name: "Target" })).toBeInTheDocument();
+      expect(screen.queryByRole("columnheader", { name: "IP" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("columnheader", { name: "User agent" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("columnheader", { name: "Changes" })).not.toBeInTheDocument();
     });
 
     it("displays actor name and email", () => {

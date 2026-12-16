@@ -4,7 +4,17 @@ import {
   AUDIT_ACTION_OPTIONS,
   SCOPE_AUDIT_ACTION_KEYS,
   SCOPE_AUDIT_ACTION_OPTIONS,
+  getAuditActionLabel,
 } from "./audit-actions";
+
+const AIXLE_FLOW_LABELS: [string, string][] = [
+  ["aixle_flow_pairing_code_issued", "Aixle Flow Pairing Code Issued"],
+  ["aixle_flow_connected", "Aixle Flow Connected"],
+  ["aixle_flow_reconnected", "Aixle Flow Reconnected"],
+  ["aixle_flow_secret_rotated", "Aixle Flow Secret Rotated"],
+  ["aixle_flow_disconnected_by_partner", "Aixle Flow Disconnected by Partner"],
+  ["aixle_flow_revoked_by_owner", "Aixle Flow Revoked by Owner"],
+];
 
 describe("AUDIT_ACTION_LABELS", () => {
   it("maps every expected action to a human-readable label", () => {
@@ -24,6 +34,7 @@ describe("AUDIT_ACTION_LABELS", () => {
       "member.removed",
       "impersonation.started",
       "impersonation.ended",
+      ...AIXLE_FLOW_LABELS.map(([action]) => action),
     ];
 
     for (const action of expectedActions) {
@@ -50,6 +61,11 @@ describe("SCOPE_AUDIT_ACTION_OPTIONS", () => {
     const values = SCOPE_AUDIT_ACTION_OPTIONS.slice(1).map((o) => o.value);
     expect(values).not.toContain("destroy");
     expect(values).toContain("settings.update");
+  });
+
+  it.each(AIXLE_FLOW_LABELS)("lists %s with label %s", (value, label) => {
+    expect(SCOPE_AUDIT_ACTION_OPTIONS).toContainEqual({ value, label });
+    expect(getAuditActionLabel(value)).toBe(label);
   });
 });
 

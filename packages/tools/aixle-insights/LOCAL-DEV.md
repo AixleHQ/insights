@@ -1,6 +1,6 @@
 # Local MCP setup
 
-Step-by-step guide for running **`@aixle/insights`** against the **db90-rails** Docker stack.
+Step-by-step guide for running **`@aixle/insights`** against the **insights** Docker stack.
 
 > **The package is now published.** This document originally existed because `@aixle/insights` was
 > not on npm and `npx @aixle/insights` returned 404. That is no longer true — see
@@ -45,7 +45,7 @@ verification, troubleshooting) are worth reading on either path.
 
 ## Prerequisites
 
-- Cloned repo: `db90-rails`
+- Cloned repo: `insights`
 - [asdf](https://asdf-vm.com/) with Ruby/Node per `.tool-versions`
 - Docker Desktop (or equivalent)
 - Claude Code installed
@@ -101,7 +101,7 @@ node aixle-insights/dist/cli.js --help
 Typical absolute path on macOS:
 
 ```text
-/Users/<your-user>/db90-rails/packages/tools/aixle-insights/dist/cli.js
+/Users/<your-user>/insights/packages/tools/aixle-insights/dist/cli.js
 ```
 
 ---
@@ -177,7 +177,7 @@ That **fails** until npm publish. Replace it with the local build.
 Set `CLI` to your absolute path:
 
 ```bash
-CLI="/Users/<your-user>/db90-rails/packages/tools/aixle-insights/dist/cli.js"
+CLI="/Users/<your-user>/insights/packages/tools/aixle-insights/dist/cli.js"
 
 cp ~/.claude.json ~/.claude.json.bak && \
 jq --arg cli "$CLI" '.mcpServers["aixle-insights"] = {
@@ -195,7 +195,7 @@ In `~/.claude.json` → `mcpServers["aixle-insights"]`:
 "aixle-insights": {
   "command": "node",
   "args": [
-    "/Users/<your-user>/db90-rails/packages/tools/aixle-insights/dist/cli.js",
+    "/Users/<your-user>/insights/packages/tools/aixle-insights/dist/cli.js",
     "run"
   ],
   "env": {
@@ -211,7 +211,7 @@ In `~/.claude.json` → `mcpServers["aixle-insights"]`:
 ## 5. Restart Claude Code
 
 1. **Fully quit** Claude Code (`/exit` in one session is not enough).
-2. Reopen Claude Code in the `db90-rails` repo.
+2. Reopen Claude Code in the `insights` repo.
 3. In chat: **`/mcp`** → server must be named **`aixle-insights`** (not “telemetry-mcp” or “db90”) and show **connected**.
 
 Available MCP tools:
@@ -287,7 +287,7 @@ If Temporal is down, the API may **fallback to direct insert** (logs: `Temporal 
 | `/mcp` missing `aixle-insights` or **failed** | `npx @aixle/insights` in `~/.claude.json` | Section 4 — patch to `node …/dist/cli.js` |
 | `health` → `authenticated: false` | No credentials / incomplete init | Re-run `init` (section 3) |
 | `sent: N`, UI empty of **new** events | Worker not running | `make worker` |
-| Keycloak device login blank page | Theme CSS | `docker compose restart keycloak`; pull latest `keycloak/themes/db90/` |
+| Keycloak device login blank page | Theme CSS | `docker compose restart keycloak`; pull latest `keycloak/themes/aixle-insights/` |
 | `Device Authorization Grant` disabled | Client `db90-web` | Admin → Clients → `db90-web` → enable OAuth 2.0 Device Authorization Grant |
 | First sync = 500+ sent, UI “nothing new today” | Historical backfill | Expected; filter by tool or recent `occurred_at` |
 | `401` on ingest (Cursor hooks) | Different token than MCP | Hooks use another `UserToolAccount`; reconfigure integrations |
@@ -307,12 +307,12 @@ docker logs db90-worker        # sanitization + persist
 
 ```bash
 # Terminal 1 — stack
-cd ~/db90-rails
+cd ~/insights
 make up
 make worker
 
 # Terminal 2 — build + init (first time or after large pull)
-cd ~/db90-rails/packages/tools
+cd ~/insights/packages/tools
 npm ci
 # SDK is now inlined; only the package itself needs building
 npm run build --workspace=@aixle/insights

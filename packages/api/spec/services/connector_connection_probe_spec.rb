@@ -64,5 +64,18 @@ RSpec.describe ConnectorConnectionProbe do
 
       expect(connector.reload.status).to eq("testing")
     end
+
+    %w[otel].each do |type|
+      it "leaves a connected #{type} connector untouched instead of raising NotImplementedError" do
+        organization.organization_connectors.destroy_all
+        push_based_connector = create(:organization_connector, organization: organization,
+                                       connector_type: type, status: "connected")
+
+        expect(Oauth::BaseProvider).not_to receive(:for)
+        expect { described_class.call(push_based_connector) }.not_to raise_error
+
+        expect(push_based_connector.reload.status).to eq("connected")
+      end
+    end
   end
 end

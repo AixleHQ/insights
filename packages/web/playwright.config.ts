@@ -1,5 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
+const stagingBaseUrl = process.env.E2E_BASE_URL;
+
 /**
  * Playwright configuration for Aixle Insights e2e tests.
  *
@@ -15,12 +17,25 @@ export default defineConfig({
   reporter: "html",
 
   use: {
-    baseURL: "http://localhost:5173",
+    baseURL: stagingBaseUrl ?? "http://localhost:5173",
     trace: "on-first-retry",
     screenshot: "only-on-failure",
   },
 
-  projects: [
+  projects: stagingBaseUrl ? [
+    {
+      name: "staging-setup",
+      testMatch: /smoke\/.*\.setup\.ts/,
+    },
+    {
+      name: "staging",
+      testMatch: /smoke\/.*\.spec\.ts/,
+      use: {
+        ...devices["Desktop Chrome"],
+      },
+      dependencies: ["staging-setup"],
+    },
+  ] : [
     // Setup project to save authentication state (run with --headed for manual OAuth)
     {
       name: "setup",
@@ -49,7 +64,7 @@ export default defineConfig({
   ],
 
   // Run local dev servers before tests
-  webServer: [
+  webServer: stagingBaseUrl ? undefined : [
     {
       command: "cd ../api && bundle exec rails server -p 3000",
       url: "http://localhost:3000/health",

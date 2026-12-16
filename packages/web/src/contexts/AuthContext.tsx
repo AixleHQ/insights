@@ -16,7 +16,8 @@ import {
   getUserProfile,
   silentRenew,
   isDeadSessionError,
-  directLogin as authDirectLogin,
+  loginWithEmail as authLoginWithEmail,
+  purgeLegacyDirectSessionState,
   LOGOUT_BROADCAST_KEY,
   type User,
   type UserProfile,
@@ -35,7 +36,7 @@ interface AuthContextValue extends AuthState {
   login: (returnUrl?: string) => Promise<void>;
   logout: () => Promise<void>;
   getAccessToken: () => Promise<string | null>;
-  directLogin: (username: string, password: string) => Promise<void>;
+  loginWithEmail: (returnUrl?: string) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -106,7 +107,13 @@ export function AuthProvider({ children }: AuthProviderProps) {
     };
 
     const handleSilentRenewError = (error: Error) => {
-      console.error("[AuthContext] Silent renew error:", error);
+      // Benign SSO idle-timeout is expected session end — log at debug (reportAuthError
+      // still records it at info); keep real failures at error (AIX-858).
+      if (isDeadSessionError(error)) {
+        console.debug("[AuthContext] Silent renew ended (session expired):", error);
+      } else {
+        console.error("[AuthContext] Silent renew error:", error);
+      }
       reportAuthError(error, { surface: "automaticSilentRenew" });
       if (isDeadSessionError(error)) {
         // Refresh token / SSO session is genuinely dead — drop to unauthenticated so
@@ -205,6 +212,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       }
     };
 
+    purgeLegacyDirectSessionState();
     initAuth();
 
     return () => {
@@ -249,24 +257,16 @@ export function AuthProvider({ children }: AuthProviderProps) {
     return getAuthAccessToken();
   }, [state.user]);
 
-  const directLogin = useCallback(async (username: string, password: string) => {
+  const loginWithEmail = useCallback(async (returnUrl?: string) => {
     setState((prev) => ({ ...prev, isLoading: true, error: null }));
     try {
-      const user = await authDirectLogin(username, password);
-      setState({
-        isAuthenticated: true,
-        isLoading: false,
-        user,
-        profile: getUserProfile(user),
-        error: null,
-      });
+      await authLoginWithEmail(returnUrl);
     } catch (error) {
       setState((prev) => ({
         ...prev,
         isLoading: false,
-        error: error instanceof Error ? error : new Error("Direct login failed"),
+        error: error instanceof Error ? error : new Error("Login failed"),
       }));
-      throw error;
     }
   }, []);
 
@@ -275,7 +275,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     login,
     logout,
     getAccessToken,
-    directLogin,
+    loginWithEmail,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -22,9 +22,10 @@ class UserToolAccountPolicy < ApplicationPolicy
     (own_account? && can_contribute?) || global_admin?
   end
 
-  # Users can unlink their own tool accounts
+  # Users can unlink their own tool accounts — but only if they can contribute
+  # data to the org. Viewers are untracked: cannot unlink (US 7 / B7).
   def destroy?
-    own_account? || global_admin?
+    (own_account? && can_contribute?) || global_admin?
   end
 
   private

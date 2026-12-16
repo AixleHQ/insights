@@ -78,6 +78,8 @@ function syncResultOk(result: Awaited<ReturnType<typeof syncTelemetryTools>>): b
 // lookup token, and the current repo's git remote. Re-resolve when any of them
 // changes (re-auth, repo cwd change). `source: "none"` is never cached so a
 // transient lookup failure doesn't poison the cache.
+// This is the process-cwd resolution only: Claude/Cursor turns resolve their project
+// per item from their own cwd (AIX-538); this value is only the explicit (flag/config) override.
 let cachedProjectResolution: {
   key: string;
   value: Awaited<ReturnType<typeof resolveProjectId>>;
@@ -253,6 +255,22 @@ export function createAixleInsightsMcpServer(): McpServer {
   return server;
 }
 
+/**
+ * Subscribes `shutdown` to the given stream's "end" and "close" events.
+ * Closing stdin is how the OS signals a stdio-transport MCP server that its
+ * parent process is gone — this fires even when the parent can't deliver a
+ * signal (e.g. it was itself SIGKILL'd, or the OS reparented this process
+ * without ever sending one). Exported standalone so it's testable with a
+ * plain EventEmitter instead of the real process.stdin.
+ */
+export function wireParentExitShutdown(
+  stdin: Pick<NodeJS.ReadStream, "on">,
+  shutdown: () => void
+): void {
+  stdin.on("end", shutdown);
+  stdin.on("close", shutdown);
+}
+
 export async function startServer(): Promise<void> {
   const server = createAixleInsightsMcpServer();
   const transport = new StdioServerTransport();
@@ -273,6 +291,7 @@ export async function startServer(): Promise<void> {
   };
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
+  wireParentExitShutdown(process.stdin, onSignal);
 
   const runBackground = async (source: string) => {
     if (shuttingDown) return;

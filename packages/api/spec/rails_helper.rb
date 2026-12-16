@@ -28,6 +28,9 @@ RSpec.configure do |config|
   # Include time helpers for freeze_time
   config.include ActiveSupport::Testing::TimeHelpers
 
+  # ActionMailbox inbound-email helpers (receive_inbound_email_from_source, etc.)
+  config.include ActionMailbox::TestHelper, type: :mailbox
+
   # Active Storage requires url_options to generate URLs for Disk service
   config.before(:each, type: :request) do
     ActiveStorage::Current.url_options = { host: 'http://www.example.com' }

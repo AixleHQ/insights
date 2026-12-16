@@ -1,10 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, fireEvent } from "@testing-library/react";
 import { MemoryRouter, Routes, Route } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { UserSettings } from "./UserSettings";
 
-const notificationSettings = vi.hoisted<{ value: Record<string, string> }>(() => ({ value: {} }));
 const myToolAccountsState = vi.hoisted<{ value: unknown[] }>(() => ({ value: [] }));
 
 vi.mock("@/contexts/AuthContext", () => ({
@@ -24,6 +23,10 @@ vi.mock("@/contexts/OrgContext", () => ({
       { organization: { id: "test-org-id", name: "Test Org", slug: "test-org" }, role: "owner" },
     ],
     currentRole: "owner",
+    hasRole: (role: string | string[]) => {
+      const roles = Array.isArray(role) ? role : [role];
+      return roles.includes("owner");
+    },
     isLoading: false,
   }),
 }));
@@ -67,6 +70,13 @@ vi.mock("@/hooks/useApi", () => {
     data: myToolAccountsState.value,
     isLoading: false,
     isError: false,
+  }),
+  useMyToolStatus: () => ({ data: [], isPending: false, isError: false }),
+  useProjects: () => ({ data: [] }),
+  useRevealProjectOtelToken: () => ({
+    mutateAsync: vi.fn(),
+    reset: vi.fn(),
+    isPending: false,
   }),
   useMcpIngestExchange: () => ({
     mutateAsync: vi.fn(),
@@ -132,14 +142,17 @@ vi.mock("@/hooks/useApi", () => {
     isLoading: false,
   }),
   useEvent: () => ({ data: null, isLoading: false }),
-  useCurrentUser: () => ({ data: { ...mockUser, settings: notificationSettings.value } }),
+  usePromptInsights: () => ({
+    data: { score: 0, dimensions: { structure: 0, context: 0, specificity: 0 }, callouts: [] },
+    isLoading: false,
+    isError: false,
+  }),
+  useCurrentUser: () => ({ data: { ...mockUser, settings: {} } }),
   useUpdateCurrentUser: () => ({ mutate: vi.fn(), isPending: false }),
   useUploadAvatar: () => ({ mutate: vi.fn(), isPending: false }),
   useDeleteAvatar: () => ({ mutate: vi.fn(), isPending: false }),
   useUserOrganizations: () => ({ data: mockOrgs, isLoading: false }),
   useUpdateUserSetting: () => ({ mutate: vi.fn(), isPending: false }),
-  usePersonalSettings: () => ({ data: undefined, isLoading: false }),
-  useUpdatePersonalSettings: () => ({ mutate: vi.fn(), isPending: false }),
   useRetentionPolicy: () => ({
     data: {
       toolEventsRetention: "90_days",
@@ -174,24 +187,32 @@ function renderAtPath(path: string) {
 describe("UserSettings", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    notificationSettings.value = {};
     myToolAccountsState.value = [];
   });
 
   describe("Header", () => {
     it("renders the page heading", () => {
       renderAtPath("/profile");
-      expect(screen.getByRole("heading", { name: "User Settings" })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "My Profile" })).toBeInTheDocument();
     });
   });
 
+  describe("Personal export (FLOW-60)", () => {
+    it.each(["/profile", "/profile/preferences", "/profile/security", "/profile/tools"])(
+      "renders no export control at %s",
+      (path) => {
+        renderAtPath(path);
+        expect(screen.queryByText(/export my data|export/i)).not.toBeInTheDocument();
+      }
+    );
+  });
+
   describe("Sidebar navigation", () => {
-    it("renders all 5 nav links", () => {
+    it("renders all 4 nav links", () => {
       renderAtPath("/profile");
 
       expect(screen.getByRole("link", { name: /profile/i })).toBeInTheDocument();
       expect(screen.getByRole("link", { name: /preferences/i })).toBeInTheDocument();
-      expect(screen.getByRole("link", { name: /notifications/i })).toBeInTheDocument();
       expect(screen.getByRole("link", { name: /security/i })).toBeInTheDocument();
       expect(screen.getByRole("link", { name: /tools/i })).toBeInTheDocument();
     });
@@ -206,12 +227,6 @@ describe("UserSettings", () => {
       renderAtPath("/profile/settings");
 
       expect(screen.getByRole("link", { name: /preferences/i }).className).toMatch(/text-primary/);
-    });
-
-    it("marks Notifications as active on /profile/settings/notifications", () => {
-      renderAtPath("/profile/settings/notifications");
-
-      expect(screen.getByRole("link", { name: /notifications/i }).className).toMatch(/text-primary/);
     });
 
     it("marks Security as active on /profile/settings/security", () => {
@@ -235,45 +250,12 @@ describe("UserSettings", () => {
       expect(screen.getByText("test@example.com")).toBeInTheDocument();
     });
 
-    it("renders embedded org member activity below the profile card", () => {
-      renderAtPath("/profile");
-
-      expect(screen.getByText("Total Events")).toBeInTheDocument();
-    });
-
     it("renders Preferences section at /profile/settings", () => {
       renderAtPath("/profile/settings");
 
       expect(screen.getByText("Customize your experience in Aixle Insights.")).toBeInTheDocument();
       expect(screen.getByLabelText("Theme")).toBeInTheDocument();
       expect(screen.getByLabelText("Default Organization")).toBeInTheDocument();
-    });
-
-    it("renders Notifications section at /profile/settings/notifications", () => {
-      renderAtPath("/profile/settings/notifications");
-
-      expect(screen.getByText(/Per-type opt-outs/)).toBeInTheDocument();
-      expect(screen.getByLabelText("Cost alerts")).toBeInTheDocument();
-      expect(screen.getByLabelText("Token alerts")).toBeInTheDocument();
-      expect(screen.getByLabelText("In-app risk alerts")).toBeInTheDocument();
-      expect(screen.getByLabelText("Alert emails")).toBeInTheDocument();
-    });
-
-    it("renders notification toggles as enabled by default", () => {
-      renderAtPath("/profile/settings/notifications");
-
-      const switches = screen.getAllByRole("switch");
-      expect(switches.length).toBeGreaterThanOrEqual(8);
-      switches.forEach((sw) => expect(sw).toBeChecked());
-    });
-
-    it('opts out toggles whose setting value is "false"', () => {
-      notificationSettings.value = { notify_risk_alert: "false" };
-
-      renderAtPath("/profile/settings/notifications");
-
-      expect(screen.getByLabelText("Risk alerts")).not.toBeChecked();
-      expect(screen.getByLabelText("Cost alerts")).toBeChecked();
     });
 
     describe("SecuritySection", () => {
@@ -300,13 +282,12 @@ describe("UserSettings", () => {
     it("renders Tools section at /profile/tools", () => {
       renderAtPath("/profile/tools");
 
-      expect(screen.getByText(/ingest tokens/i)).toBeInTheDocument();
-      expect(screen.getByText(/no ingest-linked tools yet/i)).toBeInTheDocument();
-      expect(screen.getAllByText(/npx -y @aixle\/insights init --host .* --keycloak-url .*\/realms\//).length).toBeGreaterThanOrEqual(1);
+      expect(screen.getByText(/connect your tools/i)).toBeInTheDocument();
+      expect(screen.getAllByText(/npx -y @aixle\/insights init .*--host .* --keycloak-url .*\/realms\//).length).toBeGreaterThanOrEqual(1);
       expect(screen.getByRole("tab", { name: /available/i })).toBeInTheDocument();
     });
 
-    it("lists ingest token rows when my tool accounts are present", () => {
+    it("lists ingest token rows under Advanced when my tool accounts are present", async () => {
       myToolAccountsState.value = [
         {
           id: "acc-1",
@@ -320,8 +301,9 @@ describe("UserSettings", () => {
       ];
 
       renderAtPath("/profile/tools");
+      fireEvent.click(screen.getByText(/advanced: ingest tokens/i));
 
-      expect(screen.getByRole("table")).toHaveTextContent("Claude Code");
+      expect(await screen.findByRole("table")).toHaveTextContent("Claude Code");
       expect(screen.getByRole("button", { name: /rotate/i })).toBeInTheDocument();
     });
 

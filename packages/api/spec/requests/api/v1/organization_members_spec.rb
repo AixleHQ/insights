@@ -212,6 +212,106 @@ RSpec.describe 'Api::V1::OrganizationMembers', type: :request do
     end
   end
 
+  describe 'GET /api/v1/organizations/:organization_id/members per-person figures (US 10)' do
+    let(:peer) { create(:user) }
+    let(:stranger) { create(:user) }
+    let(:project) { create(:project, organization: organization, owner: nil) }
+    let(:path) { "/api/v1/organizations/#{organization.id}/members" }
+
+    before do
+      create(:organization_membership, user: peer, organization: organization, role: 'member')
+      create(:organization_membership, user: stranger, organization: organization, role: 'member')
+      [ member, peer, stranger ].each do |u|
+        create(:tool_event, organization: organization, user: u, tokens_in: 10, tokens_out: 5, cost_usd: 1.0)
+      end
+    end
+
+    def row_for(person)
+      json_data.find { |m| m[:user][:email] == person.email }
+    end
+
+    def expect_hidden(row)
+      expect(row).to include(:total_tokens, :total_events, :total_cost)
+      expect([ row[:total_tokens], row[:total_events], row[:total_cost] ]).to all(be_nil)
+    end
+
+    it 'gives an org owner every member total' do
+      authenticated_get path, user: owner, organization: organization
+
+      expect_success
+      [ member, peer, stranger ].each do |person|
+        expect(row_for(person)[:total_tokens]).to eq(15)
+        expect(row_for(person)[:total_events]).to eq(1)
+      end
+    end
+
+    it 'gives a project member (PM) their own row only and nulls the rest' do
+      create(:project_membership, project: project, user: member, role: 'member')
+      create(:project_membership, project: project, user: peer, role: 'member')
+
+      authenticated_get path, user: member, organization: organization
+
+      expect_success
+      expect(json_data.length).to eq(5)
+      expect(row_for(member)[:total_events]).to eq(1)
+      expect_hidden(row_for(peer))
+      expect_hidden(row_for(stranger))
+      expect_hidden(row_for(owner))
+    end
+
+    it 'gives a project viewer their own row only and nulls the rest' do
+      create(:project_membership, project: project, user: member, role: 'viewer')
+      create(:project_membership, project: project, user: peer, role: 'member')
+
+      authenticated_get path, user: member, organization: organization
+
+      expect_success
+      expect(row_for(member)[:total_events]).to eq(1)
+      expect_hidden(row_for(peer))
+    end
+
+    it 'gives a project owner totals for members of owned projects only' do
+      create(:project_membership, project: project, user: member, role: 'owner')
+      create(:project_membership, project: project, user: peer, role: 'member')
+
+      authenticated_get path, user: member, organization: organization
+
+      expect_success
+      expect(row_for(member)[:total_events]).to eq(1)
+      expect(row_for(peer)[:total_events]).to eq(1)
+      expect_hidden(row_for(stranger))
+    end
+
+    it 'grants nothing for a project owned in another organization' do
+      other_org = create(:organization)
+      other_project = create(:project, organization: other_org, owner: nil)
+      create(:organization_membership, user: member, organization: other_org, role: 'member')
+      create(:organization_membership, user: peer, organization: other_org, role: 'member')
+      create(:project_membership, project: other_project, user: member, role: 'owner')
+      create(:project_membership, project: other_project, user: peer, role: 'member')
+
+      authenticated_get path, user: member, organization: organization
+
+      expect_success
+      expect_hidden(row_for(peer))
+    end
+
+    it 'keeps the role filter narrowing rows while values stay null for non-owners' do
+      authenticated_get path, user: member, organization: organization, params: { role: 'member' }
+
+      expect_success
+      expect(json_data.map { |m| m[:user][:email] }).to contain_exactly(member.email, peer.email, stranger.email)
+      expect_hidden(row_for(peer))
+    end
+
+    it 'still returns last_active_at and cli_connected keys for non-owners' do
+      authenticated_get path, user: member, organization: organization
+
+      expect_success
+      expect(row_for(peer)).to include(:last_active_at, :cli_connected)
+    end
+  end
+
   describe 'GET /api/v1/organizations/:organization_id/members/:id' do
     it 'returns the membership by membership id' do
       authenticated_get "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}",
@@ -578,6 +678,31 @@ RSpec.describe 'Api::V1::OrganizationMembers', type: :request do
         expect(json_response[:daily_activity].sum { |d| d[:count] }).to eq(3)
       end
     end
+
+    it 'lists membership projects and event projects, not every org project (AIX-823)' do
+      member_project = create(:project, organization: organization, name: "Aixle Insights")
+      event_project = create(:project, organization: organization, name: "Test Project")
+      create(:project, organization: organization, name: "Unrelated")
+      create(:project_membership, user: member, project: member_project)
+      # Ingest never adds the author to the project (AIX-861), so the event-only
+      # project stays outside project_memberships and exercises from_events.
+      create(:tool_event,
+             organization: organization,
+             user: member,
+             project: event_project,
+             occurred_at: Time.current)
+
+      authenticated_get "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}/stats?all_time=true",
+                        user: member,
+                        organization: organization
+
+      expect_success
+      names = json_response[:projects].map { |p| p[:name] }
+      expect(names).to include("Aixle Insights", "Test Project")
+      expect(names).not_to include("Unrelated")
+      event_row = json_response[:projects].find { |p| p[:name] == "Test Project" }
+      expect(event_row[:from_events]).to be true
+    end
   end
 
   describe 'GET /api/v1/organizations/:organization_id/members/:id/events' do
@@ -622,6 +747,35 @@ RSpec.describe 'Api::V1::OrganizationMembers', type: :request do
     end
   end
 
+  describe 'GET /api/v1/organizations/:organization_id/members/:id/events recency' do
+    it 'orders by occurred_at desc so recency matches GET /events' do
+      stale_row = create(
+        :tool_event,
+        organization: organization,
+        user: member,
+        occurred_at: 2.weeks.ago,
+        created_at: 1.hour.ago
+      )
+      recent_activity = create(
+        :tool_event,
+        organization: organization,
+        user: member,
+        occurred_at: 5.hours.ago,
+        created_at: 2.weeks.ago
+      )
+
+      authenticated_get "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}/events",
+                        user: owner,
+                        organization: organization,
+                        params: { per_page: 10 }
+
+      expect_success
+      ids = json_data.map { |row| row[:id] }
+      expect(ids.first).to eq(recent_activity.id)
+      expect(ids.index(recent_activity.id)).to be < ids.index(stale_row.id)
+    end
+  end
+
   describe 'GET /api/v1/organizations/:organization_id/members/:id/dashboard_stats' do
     before do
       create(:tool_event,
@@ -653,11 +807,32 @@ RSpec.describe 'Api::V1::OrganizationMembers', type: :request do
       expect(json_response[:total_cost_usd]).to be_a(Numeric)
       expect(json_response[:total_tokens_in]).to be_a(Integer)
       expect(json_response[:total_tokens_out]).to be_a(Integer)
+      expect(json_response[:total_cache_read_tokens]).to be_a(Integer)
+      expect(json_response[:total_cache_write_tokens]).to be_a(Integer)
       expect(json_response[:events_change_percent]).to be_a(Numeric)
       expect(json_response[:cost_change_percent]).to be_a(Numeric)
       expect(json_response[:tokens_change_percent]).to be_a(Numeric)
       expect(json_response[:tool_breakdown]).to be_an(Array)
       expect(json_response[:model_breakdown]).to be_an(Array)
+    end
+
+    it 'returns cache read/write totals for the current period (AIX-752 QA bug #3)' do
+      create(:tool_event,
+             organization: organization,
+             user: member,
+             tool_name: 'claude_code',
+             tokens_in: 300,
+             cache_read_tokens: 5_000,
+             cache_write_tokens: 200,
+             occurred_at: 5.days.ago)
+
+      authenticated_get "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}/dashboard_stats",
+                        user: owner,
+                        organization: organization
+
+      expect_success
+      expect(json_response[:total_cache_read_tokens]).to eq(5_000)
+      expect(json_response[:total_cache_write_tokens]).to eq(200)
     end
 
     it 'returns tool_breakdown with correct field names' do
@@ -671,6 +846,8 @@ RSpec.describe 'Api::V1::OrganizationMembers', type: :request do
       expect(tool).to have_key(:event_count)
       expect(tool).to have_key(:tokens_in)
       expect(tool).to have_key(:tokens_out)
+      expect(tool).to have_key(:cache_read_tokens)
+      expect(tool).to have_key(:cache_write_tokens)
       expect(tool).to have_key(:cost_usd)
     end
 
@@ -692,7 +869,7 @@ RSpec.describe 'Api::V1::OrganizationMembers', type: :request do
       expect_success
       expect(json_response[:model_breakdown]).to be_an(Array)
       model = json_response[:model_breakdown].first
-      expect(model).to include(:model, :event_count, :tokens_in, :tokens_out, :cost_usd)
+      expect(model).to include(:model, :event_count, :tokens_in, :tokens_out, :cache_read_tokens, :cache_write_tokens, :cost_usd)
     end
 
     it 'filters by explicit period param' do
@@ -777,6 +954,259 @@ RSpec.describe 'Api::V1::OrganizationMembers', type: :request do
       create(:organization_membership, user: other_member, organization: organization, role: 'member')
 
       authenticated_get "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}/dashboard_stats",
+                        user: other_member,
+                        organization: organization
+
+      expect(response).to have_http_status(:forbidden)
+    end
+
+    it 'aggregates full history and returns null change percents for period=all_time' do
+      create(:tool_event,
+             organization: organization,
+             user: member,
+             tool_name: 'claude_code',
+             tokens_in: 10,
+             tokens_out: 20,
+             cost_usd: 0.01,
+             occurred_at: 200.days.ago)
+
+      authenticated_get "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}/dashboard_stats",
+                        user: owner,
+                        organization: organization,
+                        params: { period: 'all_time' }
+
+      expect_success
+      # before-block (2) + this example (1)
+      expect(json_response[:total_events]).to eq(3)
+      expect(json_response[:events_change_percent]).to be_nil
+      expect(json_response[:cost_change_percent]).to be_nil
+      expect(json_response[:tokens_change_percent]).to be_nil
+      expect(json_response[:tool_breakdown]).to be_an(Array)
+      expect(json_response[:tool_breakdown].size).to be >= 1
+    end
+
+    context 'billed cost (spec §3.1)' do
+      it 'includes billed_cost_usd and a null seat placeholder' do
+        create(:billing_line_item, :usage, organization: organization, user: member,
+                                            cost_source: 'billed', cost_usd: 8.5,
+                                            period_start: 5.days.ago.to_date, period_end: 5.days.ago.to_date)
+
+        authenticated_get "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}/dashboard_stats",
+                          user: owner,
+                          organization: organization
+
+        expect_success
+        expect(json_response[:billed_cost_usd]).to be_within(0.0001).of(8.5)
+        expect(json_response).to have_key(:seat_cost_usd)
+        expect(json_response[:seat_cost_usd]).to be_nil
+      end
+
+      it 'equals the member row in SpendQuery#by_user for the same window (invariant §5#10)' do
+        create(:billing_line_item, :usage, organization: organization, user: member,
+                                            model: 'claude-sonnet-4', cost_source: 'billed', cost_usd: 3.25,
+                                            period_start: 2.days.ago.to_date, period_end: 2.days.ago.to_date)
+        create(:billing_line_item, :usage, organization: organization, user: member,
+                                            model: 'claude-opus-4', cost_source: 'derived', cost_usd: 4.0,
+                                            period_start: 2.days.ago.to_date, period_end: 2.days.ago.to_date)
+
+        authenticated_get "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}/dashboard_stats",
+                          user: owner,
+                          organization: organization
+
+        expect_success
+        by_user_row = Billing::SpendQuery.new(
+          organization: organization, start_date: 30.days.ago.to_date, end_date: Date.current
+        ).by_user.find { |r| r[:user_id] == member.id }
+
+        expect(json_response[:billed_cost_usd]).to be_within(0.0001).of(by_user_row[:billed_cost_usd])
+      end
+    end
+    context 'commit count (spec §3.1)' do
+      it 'returns the member commit count over the current window' do
+        create(:tool_event, :commit, organization: organization, user: member,
+                                     tool_name: 'github', occurred_at: 3.days.ago)
+        create(:tool_event, :commit, organization: organization, user: member,
+                                     tool_name: 'gitlab', occurred_at: 5.days.ago)
+        # A commit by another member must not count toward this member.
+        other = create(:user)
+        create(:organization_membership, user: other, organization: organization, role: 'member')
+        create(:tool_event, :commit, organization: organization, user: other,
+                                     tool_name: 'github', occurred_at: 3.days.ago)
+
+        authenticated_get "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}/dashboard_stats",
+                          user: owner,
+                          organization: organization
+
+        expect_success
+        expect(json_response[:commit_count]).to eq(2)
+      end
+
+      it 'returns 0 when the member has no commits in the window' do
+        authenticated_get "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}/dashboard_stats",
+                          user: owner,
+                          organization: organization
+
+        expect_success
+        expect(json_response[:commit_count]).to eq(0)
+      end
+    end
+
+    context 'risk_alerts (AIX-851)' do
+      it 'returns risk_alerts: 0 when member has no risky events in period' do
+        create(:tool_event, organization: organization, user: member, occurred_at: 5.days.ago)
+
+        authenticated_get "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}/dashboard_stats",
+                          user: owner, organization: organization
+
+        expect_success
+        expect(json_response[:risk_alerts]).to eq(0)
+      end
+
+      it 'returns risk_alerts count matching member own risky events in period' do
+        risky_event = create(:tool_event, organization: organization, user: member, occurred_at: 5.days.ago)
+        create(:audit_log, tool_event: risky_event, organization: organization, risk_level: 'high')
+
+        authenticated_get "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}/dashboard_stats",
+                          user: owner, organization: organization
+
+        expect_success
+        expect(json_response[:risk_alerts]).to eq(1)
+      end
+
+      it 'does not include other members risky events in risk_alerts' do
+        other_member = create(:user)
+        create(:organization_membership, organization: organization, user: other_member)
+        risky = create(:tool_event, organization: organization, user: other_member, occurred_at: 5.days.ago)
+        create(:audit_log, tool_event: risky, organization: organization, risk_level: 'high')
+
+        authenticated_get "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}/dashboard_stats",
+                          user: owner, organization: organization
+
+        expect_success
+        expect(json_response[:risk_alerts]).to eq(0)
+      end
+
+      it 'returns risk_alerts for all_time period (AIX-851 — all_time branch coverage)' do
+        risky_event = create(:tool_event, organization: organization, user: member, occurred_at: 180.days.ago)
+        create(:audit_log, tool_event: risky_event, organization: organization, risk_level: 'high')
+
+        authenticated_get "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}/dashboard_stats",
+                          user: owner, organization: organization,
+                          params: { period: 'all_time' }
+
+        expect_success
+        expect(json_response[:risk_alerts]).to eq(1)
+      end
+
+      it 'counts events flagged via metadata risk_level when no audit_log exists' do
+        create(:tool_event, organization: organization, user: member, occurred_at: 5.days.ago,
+                            metadata: { 'risk_level' => 'high' })
+
+        authenticated_get "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}/dashboard_stats",
+                          user: owner, organization: organization
+
+        expect_success
+        expect(json_response[:risk_alerts]).to eq(1)
+      end
+    end
+  end
+
+  describe 'GET /api/v1/organizations/:organization_id/members/:id/cost_profile' do
+    it 'returns the three metrics each with a value, and nil medians below the privacy cohort' do
+      create(:billing_line_item, :usage, organization: organization, user: member,
+                                          model: 'claude-opus-4', cost_usd: 10.0,
+                                          tokens_in: 1_000_000, tokens_out: 0,
+                                          period_start: 3.days.ago.to_date, period_end: 3.days.ago.to_date)
+
+      authenticated_get "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}/cost_profile",
+                        user: member,
+                        organization: organization
+
+      expect_success
+      %i[blended_cost_per_mtok premium_model_share cache_hit_rate].each do |metric|
+        expect(json_response[metric]).to have_key(:value)
+        expect(json_response[metric]).to have_key(:team_median)
+      end
+      # The member's own value is still returned (Opus = 100% premium)...
+      expect(json_response[:premium_model_share][:value]).to eq(100.0)
+      # ...but a single active member is below MIN_COHORT_FOR_MEDIAN, so medians are suppressed.
+      expect(json_response[:premium_model_share][:team_median]).to be_nil
+      expect(json_response[:blended_cost_per_mtok][:team_median]).to be_nil
+      expect(json_response[:cache_hit_rate][:team_median]).to be_nil
+    end
+
+    it 'computes the team median over active members, excluding a zero-activity member' do
+      # Five active members (the privacy floor) with varying blended rates, plus one
+      # zero-activity member that must be excluded from the median.
+      rates = { member => 1.0, create(:user) => 2.0, create(:user) => 3.0,
+                create(:user) => 4.0, create(:user) => 5.0 }
+      rates.each do |user, cost|
+        create(:organization_membership, user: user, organization: organization, role: 'member') unless user == member
+        create(:billing_line_item, :usage, organization: organization, user: user,
+                                            model: 'claude-sonnet-4', cost_usd: cost,
+                                            tokens_in: 1_000_000, tokens_out: 0,
+                                            period_start: 3.days.ago.to_date, period_end: 3.days.ago.to_date)
+      end
+      zero = create(:user)
+      create(:organization_membership, user: zero, organization: organization, role: 'member')
+      # zero-activity member: a billed row with no tokens → excluded from the median.
+      create(:billing_line_item, :seat, organization: organization, user: zero,
+                                         cost_usd: 30.0,
+                                         period_start: 3.days.ago.to_date, period_end: 3.days.ago.to_date)
+
+      authenticated_get "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}/cost_profile",
+                        user: owner,
+                        organization: organization
+
+      expect_success
+      # rates 1..5 → median = 3.0. zero excluded (0 tokens).
+      expect(json_response[:blended_cost_per_mtok][:value]).to eq(1.0)
+      expect(json_response[:blended_cost_per_mtok][:team_median]).to eq(3.0)
+    end
+
+    it 'allows a member to view their own cost profile' do
+      authenticated_get "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}/cost_profile",
+                        user: member,
+                        organization: organization
+
+      expect_success
+    end
+
+    it 'denies a member from viewing another member cost profile' do
+      other_member = create(:user)
+      create(:organization_membership, user: other_member, organization: organization, role: 'member')
+
+      authenticated_get "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}/cost_profile",
+                        user: other_member,
+                        organization: organization
+
+      expect(response).to have_http_status(:forbidden)
+    end
+  end
+
+  describe 'GET /api/v1/organizations/:organization_id/members/:id/connected_principals' do
+    it 'derives billing and runtime principals from existing signals' do
+      create(:user_tool_account, organization_membership: member_membership,
+                                 tool_name: 'anthropic_api', external_user_id: 'sk-ant-key-1',
+                                 connection_state: 'active')
+
+      authenticated_get "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}/connected_principals",
+                        user: member,
+                        organization: organization
+
+      expect_success
+      billing = json_data.find { |p| p[:source_type] == 'anthropic_api' }
+      expect(billing).to include(identifier: 'sk-ant-key-1', klass: 'billing')
+
+      otel = json_data.find { |p| p[:source_type] == 'otel' }
+      expect(otel).to include(identifier: member.email, klass: 'runtime')
+    end
+
+    it 'denies a member from viewing another member principals' do
+      other_member = create(:user)
+      create(:organization_membership, user: other_member, organization: organization, role: 'member')
+
+      authenticated_get "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}/connected_principals",
                         user: other_member,
                         organization: organization
 
@@ -900,6 +1330,144 @@ RSpec.describe 'Api::V1::OrganizationMembers', type: :request do
       authenticated_get "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}/stats/heatmap",
                         user: other_member,
                         organization: organization
+
+      expect(response).to have_http_status(:forbidden)
+    end
+  end
+
+  describe 'GET /api/v1/organizations/:organization_id/members/:id/stats/daily_by_tool' do
+    before do
+      create(:tool_event, organization: organization, user: member,
+                          tool_name: 'claude_code', occurred_at: 3.days.ago)
+      create(:tool_event, organization: organization, user: member,
+                          tool_name: 'cursor', occurred_at: 5.days.ago)
+      # Another member's event must not leak into this member's series.
+      other = create(:user)
+      create(:organization_membership, user: other, organization: organization, role: 'member')
+      create(:tool_event, organization: organization, user: other,
+                          tool_name: 'claude_code', occurred_at: 3.days.ago)
+    end
+
+    it 'returns the daily_by_tool shape scoped to the member' do
+      authenticated_get "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}/stats/daily_by_tool",
+                        user: owner,
+                        organization: organization
+
+      expect_success
+      expect(json_response[:data]).to be_an(Array)
+      expect(json_response[:tools]).to include('Other')
+      expect(json_response[:period]).to eq('day')
+      total = json_response[:data].sum do |bucket|
+        bucket.except(:date).values.sum
+      end
+      expect(total).to eq(2)
+    end
+
+    it 'buckets by week when period=week' do
+      authenticated_get "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}/stats/daily_by_tool",
+                        user: owner,
+                        organization: organization,
+                        params: { period: 'week' }
+
+      expect_success
+      expect(json_response[:period]).to eq('week')
+    end
+
+    it 'allows a member to view their own usage-by-tool' do
+      authenticated_get "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}/stats/daily_by_tool",
+                        user: member,
+                        organization: organization
+
+      expect_success
+    end
+
+    it 'denies a member from viewing another member usage-by-tool' do
+      other_member = create(:user)
+      create(:organization_membership, user: other_member, organization: organization, role: 'member')
+
+      authenticated_get "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}/stats/daily_by_tool",
+                        user: other_member,
+                        organization: organization
+
+      expect(response).to have_http_status(:forbidden)
+    end
+
+    it 'scopes to a project when project_id is given' do
+      project = create(:project, organization: organization)
+      create(:tool_event, organization: organization, user: member, project: project,
+                          tool_name: 'claude_code', occurred_at: 2.days.ago)
+
+      authenticated_get "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}/stats/daily_by_tool",
+                        user: owner,
+                        organization: organization,
+                        params: { project_id: project.id }
+
+      expect_success
+      total = json_response[:data].sum { |bucket| bucket.except(:date).values.sum }
+      expect(total).to eq(1)
+    end
+  end
+
+  describe 'GET /api/v1/organizations/:organization_id/members/:id/stats/daily_by_model' do
+    let(:path) { "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}/stats/daily_by_model" }
+
+    before do
+      create(:tool_event, organization: organization, user: member,
+                          model: 'claude-sonnet-4-5', occurred_at: 3.days.ago)
+      create(:tool_event, organization: organization, user: member,
+                          model: 'gpt-5', occurred_at: 5.days.ago)
+      # No model → not part of any model series.
+      create(:tool_event, organization: organization, user: member,
+                          model: nil, occurred_at: 4.days.ago)
+      # Another member's event must not leak into this member's series.
+      other = create(:user)
+      create(:organization_membership, user: other, organization: organization, role: 'member')
+      create(:tool_event, organization: organization, user: other,
+                          model: 'claude-sonnet-4-5', occurred_at: 3.days.ago)
+    end
+
+    it 'returns the daily_by_model shape scoped to the member, skipping events without a model' do
+      authenticated_get path, user: owner, organization: organization
+
+      expect_success
+      expect(json_response[:models]).to contain_exactly('claude-sonnet-4-5', 'gpt-5', 'Other')
+      expect(json_response[:period]).to eq('day')
+      total = json_response[:data].sum { |bucket| bucket.except(:date).values.sum }
+      expect(total).to eq(2)
+    end
+
+    it 'folds models past the top three into Other' do
+      %w[m-a m-a m-a m-a m-b m-b m-b m-c m-c m-d].each do |model|
+        create(:tool_event, organization: organization, user: member, model: model, occurred_at: 2.days.ago)
+      end
+
+      authenticated_get path, user: owner, organization: organization
+
+      expect_success
+      expect(json_response[:models]).to eq(%w[m-a m-b m-c Other])
+      other_total = json_response[:data].sum { |bucket| bucket[:Other].to_i }
+      expect(other_total).to eq(3)
+    end
+
+    it 'buckets by month over all time' do
+      authenticated_get path, user: owner, organization: organization,
+                              params: { all_time: true, period: 'month' }
+
+      expect_success
+      expect(json_response[:period]).to eq('month')
+    end
+
+    it 'allows a member to view their own usage-by-model' do
+      authenticated_get path, user: member, organization: organization
+
+      expect_success
+    end
+
+    it 'denies a member from viewing another member usage-by-model' do
+      other_member = create(:user)
+      create(:organization_membership, user: other_member, organization: organization, role: 'member')
+
+      authenticated_get path, user: other_member, organization: organization
 
       expect(response).to have_http_status(:forbidden)
     end
@@ -1085,6 +1653,75 @@ RSpec.describe 'Api::V1::OrganizationMembers', type: :request do
       expect_success
       expect(json_response[:score]).to eq(0)
       expect(json_response[:callouts]).to be_empty
+    end
+
+    it 'accepts period=all_time and includes events outside the default 30d window' do
+      create(:tool_event,
+             organization: organization,
+             user: member,
+             tool_name: 'claude_code',
+             event_type: 'chat',
+             occurred_at: 200.days.ago)
+
+      authenticated_get "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}/prompt_insights",
+                        user: owner,
+                        organization: organization,
+                        params: { period: 'all_time' }
+
+      expect_success
+      expect(json_response).to include(:score, :dimensions, :callouts)
+      expect(json_response[:score]).to be_a(Numeric)
+    end
+  end
+
+  describe 'project owner access to personal dashboard endpoints (FLOW-45)' do
+    let(:project) { create(:project, organization: organization, owner: nil) }
+    let(:po) { create(:user) }
+    let(:peer) { create(:user) }
+    let(:other_project_owner) { create(:user) }
+
+    let(:paths) do
+      base = "/api/v1/organizations/#{organization.id}/members/#{member_membership.id}"
+      %w[dashboard_stats cost_profile stats/heatmap stats/daily_by_tool prompt_insights connected_principals]
+        .map { |suffix| "#{base}/#{suffix}" }
+    end
+
+    before do
+      [ po, peer, other_project_owner ].each do |u|
+        create(:organization_membership, user: u, organization: organization, role: 'member')
+      end
+      create(:project_membership, user: po, project: project, role: 'owner')
+      create(:project_membership, user: member, project: project, role: 'member')
+      create(:project_membership, user: peer, project: project, role: 'member')
+      other_project = create(:project, organization: organization, owner: nil)
+      create(:project_membership, user: other_project_owner, project: other_project, role: 'owner')
+    end
+
+    it 'does not forbid a project owner on any personal endpoint of a member of the owned project' do
+      paths.each do |path|
+        authenticated_get path, user: po, organization: organization
+        expect(response).not_to have_http_status(:forbidden), "expected #{path} to be allowed for a project owner"
+        expect(response).not_to have_http_status(:unauthorized)
+      end
+    end
+
+    it 'returns 200 on dashboard_stats for a project owner' do
+      authenticated_get paths.first, user: po, organization: organization
+      expect_success
+    end
+
+    it 'returns 403 for a project member peer on every personal endpoint' do
+      paths.each do |path|
+        authenticated_get path, user: peer, organization: organization
+        expect(response).to have_http_status(:forbidden), "expected #{path} to be forbidden for a peer"
+      end
+    end
+
+    it 'returns 403 for a project owner of an unrelated project on every personal endpoint' do
+      paths.each do |path|
+        authenticated_get path, user: other_project_owner, organization: organization
+        expect(response).to have_http_status(:forbidden), "expected #{path} to be forbidden"
+      end
     end
   end
 end

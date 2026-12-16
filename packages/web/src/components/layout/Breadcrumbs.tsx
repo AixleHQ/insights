@@ -1,6 +1,6 @@
 import { Fragment } from "react";
-import { Link, useLocation, useParams } from "react-router-dom";
-import { ChevronRight, Home } from "lucide-react";
+import { Link, useLocation } from "react-router-dom";
+import { ChevronRight } from "lucide-react";
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -9,7 +9,8 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
-import { AppRoutes } from "@/lib/routes";
+import { useOrg } from "@/contexts/OrgContext";
+import { useMember, useMemberStats } from "@/hooks/useApi";
 
 interface BreadcrumbConfig {
   label: string;
@@ -25,35 +26,45 @@ const routeLabels: Record<string, string> = {
   settings: "Settings",
   new: "New",
   invite: "Invite",
-  policies: "Policies",
   alerts: "Alerts",
 };
 
+function isResourceId(segment: string): boolean {
+  return /^[0-9a-f-]{36}$/i.test(segment) || /^\d+$/.test(segment);
+}
+
 function useBreadcrumbs(): BreadcrumbConfig[] {
   const location = useLocation();
-  // Note: params available for future use with dynamic breadcrumb labels
-  useParams();
-
+  const { currentOrg } = useOrg();
   const pathSegments = location.pathname.split("/").filter(Boolean);
+
+  const memberId =
+    pathSegments[0] === "members" && pathSegments[1] && isResourceId(pathSegments[1])
+      ? pathSegments[1]
+      : undefined;
+  const { data: member } = useMember(currentOrg?.id || "", memberId || "");
+  // GET /members/:id answers 200 for any org member, so the name is shown only once the
+  // viewer is allowed to see the profile (the stats call shares the page's policy rule and
+  // query key, so it costs no extra request). A forbidden profile keeps the generic label.
+  const { isSuccess: canViewProfile } = useMemberStats(currentOrg?.id || "", memberId || "", "all");
+  const memberLabel = canViewProfile
+    ? member?.user?.name || member?.user?.email?.split("@")[0] || "Detail"
+    : "Detail";
 
   if (pathSegments.length === 0) {
     return [{ label: "Dashboard" }];
   }
 
-  const crumbs: BreadcrumbConfig[] = [{ label: "Dashboard", href: AppRoutes.dashboard }];
+  const crumbs: BreadcrumbConfig[] = [];
 
   let currentPath = "";
   pathSegments.forEach((segment, index) => {
     currentPath += `/${segment}`;
     const isLast = index === pathSegments.length - 1;
 
-    // Check if this is an ID parameter (UUID format or numeric)
-    const isId = /^[0-9a-f-]{36}$/.test(segment) || /^\d+$/.test(segment);
-
-    if (isId) {
-      // For IDs, we'll show a generic label or could fetch the actual name
+    if (isResourceId(segment)) {
       crumbs.push({
-        label: "Detail",
+        label: memberId && segment === memberId ? memberLabel : "Detail",
         href: isLast ? undefined : currentPath,
       });
     } else {
@@ -70,7 +81,7 @@ function useBreadcrumbs(): BreadcrumbConfig[] {
 export function Breadcrumbs() {
   const crumbs = useBreadcrumbs();
 
-  if (crumbs.length <= 1) {
+  if (crumbs.length === 0) {
     return null;
   }
 
@@ -92,16 +103,7 @@ export function Breadcrumbs() {
                   <BreadcrumbPage>{crumb.label}</BreadcrumbPage>
                 ) : (
                   <BreadcrumbLink asChild>
-                    <Link to={crumb.href || "/"}>
-                      {index === 0 ? (
-                        <span className="flex items-center gap-1.5">
-                          <Home className="size-3.5" />
-                          <span className="sr-only md:not-sr-only">{crumb.label}</span>
-                        </span>
-                      ) : (
-                        crumb.label
-                      )}
-                    </Link>
+                    <Link to={crumb.href || "/"}>{crumb.label}</Link>
                   </BreadcrumbLink>
                 )}
               </BreadcrumbItem>

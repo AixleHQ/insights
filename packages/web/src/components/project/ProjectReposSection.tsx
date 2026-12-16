@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { GitBranch, Github, ExternalLink, Plus, Unlink } from "lucide-react";
+import { GitBranch, Github, ExternalLink, Plus, Unlink, HardDrive } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -35,7 +35,7 @@ function getProviderIcon(provider: string) {
 }
 
 export function ProjectReposSection({ repositories, isLoading, className, onConnectRepo, onDisconnect }: ProjectReposSectionProps) {
-  const [disconnectTarget, setDisconnectTarget] = useState<{ id: string; name: string } | null>(null);
+  const [disconnectTarget, setDisconnectTarget] = useState<{ id: string; name: string; isPrimary: boolean } | null>(null);
 
   if (isLoading) {
     return (
@@ -83,44 +83,81 @@ export function ProjectReposSection({ repositories, isLoading, className, onConn
         {repoCount > 0 ? (
           <div className="space-y-2">
             {repositories?.map((repo) => {
-              const ProviderIcon = getProviderIcon(repo.provider);
+              const isLocal = repo.provider.toLowerCase() === "local";
+              const ProviderIcon = isLocal ? HardDrive : getProviderIcon(repo.provider);
+              const label = repo.fullName || repo.name || repo.gitRemoteUrl || "Unknown repository";
+              const secondaryText = isLocal
+                ? repo.gitRemoteUrl
+                : repo.lastSyncAt
+                  ? `Synced ${formatDistanceToNow(repo.lastSyncAt)}`
+                  : null;
+
+              const inner = (
+                <>
+                  <div className="flex size-8 items-center justify-center rounded bg-muted shrink-0">
+                    <ProviderIcon className="size-4 text-muted-foreground" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium group-hover:underline">
+                      {label}
+                    </p>
+                    {secondaryText && (
+                      <p className="truncate text-xs text-muted-foreground">{secondaryText}</p>
+                    )}
+                  </div>
+                </>
+              );
+
               return (
                 <div
                   key={repo.id}
                   className="group flex items-center justify-between rounded-lg border p-3 transition-colors hover:bg-muted/50"
                 >
-                  <a
-                    href={repo.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex items-center gap-3 min-w-0 flex-1"
-                  >
-                    <div className="flex size-8 items-center justify-center rounded bg-muted shrink-0">
-                      <ProviderIcon className="size-4 text-muted-foreground" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium group-hover:underline">
-                        {repo.fullName || repo.name}
-                      </p>
-                      {repo.lastSyncAt && (
-                        <p className="text-xs text-muted-foreground">
-                          Synced {formatDistanceToNow(repo.lastSyncAt)}
-                        </p>
-                      )}
-                    </div>
-                  </a>
+                  {repo.url ? (
+                    <a
+                      href={repo.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center gap-3 min-w-0 flex-1"
+                    >
+                      {inner}
+                    </a>
+                  ) : (
+                    <div className="flex items-center gap-3 min-w-0 flex-1">{inner}</div>
+                  )}
                   <div className="flex items-center gap-2 shrink-0 ml-2">
-                    <Badge variant={repo.isActive ? "default" : "secondary"} className="text-xs">
-                      {repo.isActive ? "Active" : "Inactive"}
-                    </Badge>
-                    <ExternalLink className="size-4 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
+                    {!repo.isPrimary && (
+                      <Badge variant="outline" className="text-xs">
+                        Linked
+                      </Badge>
+                    )}
+                    {isLocal ? (
+                      <Badge variant="secondary" className="text-xs gap-1">
+                        <HardDrive className="size-3" /> Local
+                      </Badge>
+                    ) : (
+                      <Badge variant={repo.isActive ? "default" : "secondary"} className="text-xs">
+                        {repo.isActive ? "Active" : "Inactive"}
+                      </Badge>
+                    )}
+                    {repo.url && (
+                      <a
+                        href={repo.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label={`Open ${label} in ${repo.provider}`}
+                        className="text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+                      >
+                        <ExternalLink className="size-4" />
+                      </a>
+                    )}
                     {onDisconnect && (
                       <Button
                         size="icon"
                         variant="ghost"
                         className="size-7 opacity-0 transition-opacity group-hover:opacity-100 text-muted-foreground hover:text-destructive"
-                        aria-label={`Disconnect ${repo.fullName || repo.name}`}
-                        onClick={() => setDisconnectTarget({ id: repo.id, name: repo.fullName || repo.name })}
+                        aria-label={`${repo.isPrimary ? "Disconnect" : "Remove"} ${label}${repo.isPrimary ? "" : " from project"}`}
+                        onClick={() => setDisconnectTarget({ id: repo.id, name: label, isPrimary: repo.isPrimary })}
                       >
                         <Unlink className="size-3.5" />
                       </Button>
@@ -139,9 +176,19 @@ export function ProjectReposSection({ repositories, isLoading, className, onConn
     <AlertDialog open={disconnectTarget !== null} onOpenChange={(open) => !open && setDisconnectTarget(null)}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Disconnect repository?</AlertDialogTitle>
+          <AlertDialogTitle>
+            {disconnectTarget?.isPrimary ? "Disconnect repository?" : "Remove from project?"}
+          </AlertDialogTitle>
           <AlertDialogDescription>
-            <strong>{disconnectTarget?.name}</strong> will be unlinked from this project. Existing commit history will be preserved.
+            {disconnectTarget?.isPrimary ? (
+              <>
+                <strong>{disconnectTarget?.name}</strong> will be unlinked from this project. Existing commit history will be preserved.
+              </>
+            ) : (
+              <>
+                <strong>{disconnectTarget?.name}</strong> will be removed from this project. It stays linked to its primary project and its usage history is untouched.
+              </>
+            )}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -153,7 +200,7 @@ export function ProjectReposSection({ repositories, isLoading, className, onConn
               setDisconnectTarget(null);
             }}
           >
-            Disconnect
+            {disconnectTarget?.isPrimary ? "Disconnect" : "Remove"}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

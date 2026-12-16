@@ -54,6 +54,36 @@ FactoryBot.define do
       status { "connected" }
     end
 
+    trait :email_invoice do
+      connector_type { "email_invoice" }
+      status { "connected" }
+    end
+
+    trait :bedrock do
+      connector_type { "bedrock" }
+      config { { "log_group_name" => "bedrock-invocation-logs", "region" => "us-east-1" } }
+      status { "connected" }
+    end
+
+    trait :otel do
+      connector_type { "otel" }
+      status { "connected" }
+    end
+
+    trait :aixle_flow do
+      connector_type { "aixle_flow" }
+      external_org_id { nil }
+      external_org_name { nil }
+      status { "connected" }
+      config do
+        {
+          "flow_deployment_id" => SecureRandom.uuid,
+          "flow_company_id" => "company-#{SecureRandom.hex(4)}",
+          "flow_company_name" => "Acme Flow"
+        }
+      end
+    end
+
     trait :with_tokens do
       access_token { SecureRandom.hex(32) }
       refresh_token { SecureRandom.hex(32) }

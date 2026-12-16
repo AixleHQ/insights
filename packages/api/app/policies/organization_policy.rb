@@ -16,9 +16,9 @@ class OrganizationPolicy < ApplicationPolicy
     org_owner?(record) || global_admin?
   end
 
-  # Anyone can create an organization
+  # Only Super Admins can create an organization; everyone else joins by invitation
   def create?
-    user.present?
+    global_admin?
   end
 
   # Members can view the organization list (their own orgs)
@@ -51,9 +51,9 @@ class OrganizationPolicy < ApplicationPolicy
     org_owner?(record) || global_admin?
   end
 
-  # Members can create events (telemetry ingestion)
+  # Owners and members create events (telemetry ingestion); viewers are read-only (PRD US 7)
   def create_event?
-    org_member?(record) || global_admin?
+    (org_member?(record) && org_role(record) != "viewer") || global_admin?
   end
 
   def list_unattributed?
@@ -64,8 +64,34 @@ class OrganizationPolicy < ApplicationPolicy
     org_owner?(record) || global_admin?
   end
 
+  def map_actor?
+    org_owner?(record) || global_admin?
+  end
+
+  def run_attribution?
+    org_owner?(record) || global_admin?
+  end
+
   # Only owners can export aggregated reports
   def export_report?
+    org_owner?(record) || global_admin?
+  end
+
+  # Only org owners may export org-level events
+  def export_events?
+    org_owner?(record) || global_admin?
+  end
+
+  # Org-wide analytics (Team dashboard stats) are Owner-only. Members see only their
+  # own per-member stats, never org-aggregate data (insights-dashboard spec §4).
+  # post-AIX-201 there is no distinct org "admin" role — admin == owner.
+  def org_stats?
+    org_owner?(record) || global_admin?
+  end
+
+  # Org-wide billing/spend (Team spend) is Owner-only for the same reason as org_stats?.
+  # Per-user self billing (a member viewing their own spend) is gated elsewhere.
+  def org_billing?
     org_owner?(record) || global_admin?
   end
 

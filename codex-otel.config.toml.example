@@ -1,0 +1,24 @@
+# Codex CLI OTLP telemetry for this repo only (AIX-774).
+#
+# Activated as a Codex *profile*, not as global config: the file is symlinked into
+# $CODEX_HOME and layered on top of ~/.codex/config.toml, which keeps your model,
+# trust levels, plugins and login untouched.
+#
+# IMPORTANT: this file must NOT live under a directory named `.codex/` — Codex
+# treats any config resolving to <cwd>/.codex/... as "project-local config" and
+# silently strips the `otel` key from it ("Ignored unsupported project-local
+# config keys: otel"), regardless of how the file is reached (profile symlink or
+# otherwise). Confirmed live with codex-cli 0.154.0, AIX-774. That is why this
+# file sits at the repo root with a plain dotted name, not inside .codex/.
+#
+#   cp codex-otel.config.toml.example codex-otel.config.toml
+#   ln -sfn "$PWD/codex-otel.config.toml" ~/.codex/db90.config.toml
+#   # paste your personal OTEL ingest token below, then run:
+#   codex -p db90 ...
+#
+# Nesting [otel] under [projects."<path>"] does NOT work either — Codex rejects
+# it as an unknown field under --strict-config. A profile is the only route.
+[otel]
+environment = "db90-local"
+log_user_prompt = false
+exporter = { otlp-http = { endpoint = "http://localhost:4318/v1/logs", protocol = "json", headers = { Authorization = "Bearer <YOUR_OTEL_INGEST_TOKEN>", "X-Aixle-Insights-Project-Id" = "00000000-0000-0000-0000-000000000000" } } }

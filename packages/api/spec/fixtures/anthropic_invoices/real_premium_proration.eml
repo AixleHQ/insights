@@ -1,0 +1,23 @@
+From: invoice+statements@mail.anthropic.com
+To: billing@example.test
+Subject: Your receipt from Anthropic, PBC #1000-0000-0001
+Date: Thu, 28 Aug 2026 09:00:00 +0000
+Message-ID: <real-premium-proration@example.test>
+Authentication-Results: mx.example.test; dkim=pass header.i=@mail.anthropic.com; spf=pass; dmarc=pass
+Content-Type: text/plain; charset=UTF-8
+
+Receipt from Anthropic, PBC $99.78 Paid August 27, 2026
+
+invoice illustration Download invoice Download receipt
+
+Receipt number 1000-0000-0001
+Invoice number EXAMPLE1-0127
+Payment method Mastercard - 4242
+
+Receipt #1000-0000-0001 Aug 27–Sep 21, 2026
+
+Remaining time on 9 × Team plan - Premium after 27 Aug 2026 Qty 9 $2,893.51
+Unused time on 8 × Team plan - Premium after 27 Aug 2026 Qty 8 -$2,793.73
+
+Total $99.78
+Amount paid $99.78

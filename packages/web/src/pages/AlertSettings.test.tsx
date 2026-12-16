@@ -1,7 +1,14 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, beforeEach } from "vitest";
 import { render, screen, waitFor } from "@/test/utils";
 import userEvent from "@testing-library/user-event";
 import { AlertSettings } from "./Settings";
+
+beforeAll(() => {
+  window.Element.prototype.hasPointerCapture = vi.fn(() => false);
+  window.Element.prototype.setPointerCapture = vi.fn();
+  window.Element.prototype.releasePointerCapture = vi.fn();
+  window.Element.prototype.scrollIntoView = vi.fn();
+});
 
 vi.mock("@/contexts/OrgContext", () => ({
   useOrg: () => ({
@@ -19,6 +26,8 @@ let mockRetentionData: {
   tokenThreshold: number | null;
   alertEnabled: boolean;
 } | undefined = undefined;
+
+let mockAlertsData: Array<{ id: string; severity: string; title: string; message: string; is_read: boolean; created_at: string }> = [];
 
 vi.mock("@/hooks/useApi", () => ({
   useOrganizationSettings: () => ({
@@ -38,6 +47,10 @@ vi.mock("@/hooks/useApi", () => ({
     isPending: false,
     isError: false,
   }),
+  useAlerts: () => ({
+    data: mockAlertsData,
+    isLoading: false,
+  }),
 }));
 
 function renderAlertSettings() {
@@ -50,6 +63,7 @@ describe("AlertSettings", () => {
     mockMutateAsync.mockResolvedValue({});
     mockSettingsData = undefined;
     mockRetentionData = undefined;
+    mockAlertsData = [];
   });
 
   // ── Cost & Token Thresholds ────────────────────────────────────────────────
@@ -130,8 +144,14 @@ describe("AlertSettings", () => {
       expect(screen.getByRole("switch", { name: /critical risk events/i })).toBeChecked();
     });
 
-    it("critical risk toggle is unchecked when setting is false", () => {
+    it("critical risk toggle is unchecked when setting is false (string)", () => {
       mockSettingsData = { data: [{ key: "alert_risk_critical", value: "false" }] };
+      renderAlertSettings();
+      expect(screen.getByRole("switch", { name: /critical risk events/i })).not.toBeChecked();
+    });
+
+    it("critical risk toggle is unchecked when setting is boolean false (jsonb)", () => {
+      mockSettingsData = { data: [{ key: "alert_risk_critical", value: false }] };
       renderAlertSettings();
       expect(screen.getByRole("switch", { name: /critical risk events/i })).not.toBeChecked();
     });
@@ -148,6 +168,68 @@ describe("AlertSettings", () => {
           expect.objectContaining({ key: "alert_risk_critical" })
         );
       });
+    });
+  });
+
+  // ── Alert History ─────────────────────────────────────────────────────────
+
+  describe("Alert History section", () => {
+    it("renders Alert History heading", () => {
+      renderAlertSettings();
+      expect(screen.getByText("Alert History")).toBeInTheDocument();
+    });
+
+    it("renders All types and All statuses filter dropdowns", () => {
+      renderAlertSettings();
+      expect(screen.getByText("All types")).toBeInTheDocument();
+      expect(screen.getByText("All statuses")).toBeInTheDocument();
+    });
+
+    it("shows empty state when no alerts", () => {
+      mockAlertsData = [];
+      renderAlertSettings();
+      expect(screen.getByText("No alerts fired yet")).toBeInTheDocument();
+      expect(
+        screen.getByText(/alerts will appear here when your configured thresholds are triggered/i)
+      ).toBeInTheDocument();
+    });
+
+    it("shows alert rows in table when alerts exist", () => {
+      mockAlertsData = [
+        {
+          id: "alert-1",
+          severity: "critical",
+          title: "Cost threshold exceeded",
+          message: "Your organization exceeded the cost threshold",
+          is_read: false,
+          created_at: "2026-10-10T10:00:00Z",
+        },
+      ];
+      renderAlertSettings();
+      expect(screen.getByText("Cost threshold exceeded")).toBeInTheDocument();
+      expect(screen.getByText("critical")).toBeInTheDocument();
+    });
+
+    it("shows filter-specific empty state when alerts exist but none match the active filter", async () => {
+      mockAlertsData = [
+        {
+          id: "alert-1",
+          severity: "info",
+          title: "Info alert",
+          message: "Some info",
+          is_read: false,
+          created_at: "2026-10-10T10:00:00Z",
+        },
+      ];
+      const user = userEvent.setup();
+      renderAlertSettings();
+
+      // Open the type filter Select (first combobox), then click the option
+      await user.click(screen.getAllByRole("combobox")[0]);
+      await user.click(screen.getByRole("option", { name: /^critical$/i }));
+
+      expect(screen.getByText("No alerts match the current filters")).toBeInTheDocument();
+      expect(screen.queryByText("No alerts fired yet")).not.toBeInTheDocument();
     });
   });
 });

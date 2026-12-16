@@ -53,29 +53,26 @@ RSpec.describe "Api::V1::ProjectAuditLogs", type: :request do
         expect(log[:actor]).to include(id: admin_user.id, email: admin_user.email)
       end
 
-      it "omits ip_address (restricted for non-org-admin)" do
+      it "includes ip_address (project owner has full access)" do
         authenticated_get "/api/v1/projects/#{project.id}/audit_logs", user: owner_user
 
         expect_success
-        json_data.each do |log|
-          expect(log).not_to have_key(:ipAddress)
-        end
+        log = json_data.find { |l| l[:action] == "connector.create" }
+        expect(log[:ipAddress]).to eq("10.0.0.1")
       end
 
-      it "omits tracked_changes (restricted for non-org-admin)" do
+      it "includes tracked_changes (project owner has full access)" do
         authenticated_get "/api/v1/projects/#{project.id}/audit_logs", user: owner_user
 
         expect_success
-        json_data.each do |log|
-          expect(log).not_to have_key(:trackedChanges)
-        end
+        json_data.each { |log| expect(log).to have_key(:trackedChanges) }
       end
 
-      it "omits user_agent (restricted for non-org-admin)" do
+      it "includes user_agent (project owner has full access)" do
         authenticated_get "/api/v1/projects/#{project.id}/audit_logs", user: owner_user
 
         expect_success
-        json_data.each { |log| expect(log).not_to have_key(:userAgent) }
+        json_data.each { |log| expect(log).to have_key(:userAgent) }
       end
 
       it "includes severity and outcome" do
@@ -96,33 +93,26 @@ RSpec.describe "Api::V1::ProjectAuditLogs", type: :request do
       end
     end
 
-    context "when authenticated as project admin (non-org-admin)" do
-      it "returns audit logs" do
-        authenticated_get "/api/v1/projects/#{project.id}/audit_logs", user: admin_user
+    context "when a project owner requests a project they do not own" do
+      it "gets no data for a project they do not own and are not a member of" do
+        other_project = create(:project, organization: organization)
+        create(:project_audit_log, project: other_project)
 
-        expect_success
-        expect(json_data.length).to eq(3)
+        authenticated_get "/api/v1/projects/#{other_project.id}/audit_logs", user: admin_user
+
+        expect(response).to have_http_status(:not_found)
+        expect(response.body).not_to include("ipAddress")
       end
 
-      it "omits ip_address" do
-        authenticated_get "/api/v1/projects/#{project.id}/audit_logs", user: admin_user
+      it "is forbidden on a project where they are only a member" do
+        other_project = create(:project, organization: organization)
+        create(:project_membership, user: admin_user, project: other_project, role: "member")
+        create(:project_audit_log, project: other_project)
 
-        expect_success
-        json_data.each { |log| expect(log).not_to have_key(:ipAddress) }
-      end
+        authenticated_get "/api/v1/projects/#{other_project.id}/audit_logs", user: admin_user
 
-      it "omits tracked_changes" do
-        authenticated_get "/api/v1/projects/#{project.id}/audit_logs", user: admin_user
-
-        expect_success
-        json_data.each { |log| expect(log).not_to have_key(:trackedChanges) }
-      end
-
-      it "omits user_agent" do
-        authenticated_get "/api/v1/projects/#{project.id}/audit_logs", user: admin_user
-
-        expect_success
-        json_data.each { |log| expect(log).not_to have_key(:userAgent) }
+        expect(response).to have_http_status(:forbidden)
+        expect(response.body).not_to include("ipAddress")
       end
     end
 

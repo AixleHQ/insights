@@ -1,8 +1,12 @@
 # frozen_string_literal: true
 
 class ProjectMembership < ApplicationRecord
-  # post-AIX-202: admin removed as project role; only org owners can manage memberships
+  # post-AIX-202: admin removed as project role; org owners and project owners can manage memberships
   ROLES = %w[owner member viewer].freeze
+  # Roles that count as a project contributor (can edit / contribute). Viewers
+  # are excluded. Single source of truth for #can_edit? and the read-time
+  # contributor set (Projects::ContributorUserIds, AIX-861).
+  EDIT_ROLES = %w[owner member].freeze
 
   belongs_to :user
   belongs_to :project
@@ -27,7 +31,7 @@ class ProjectMembership < ApplicationRecord
   end
 
   def can_edit?
-    role.in?(%w[owner member])
+    role.in?(EDIT_ROLES)
   end
 
   private

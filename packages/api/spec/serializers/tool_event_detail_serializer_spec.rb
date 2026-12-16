@@ -11,6 +11,17 @@ RSpec.describe ToolEventDetailSerializer, type: :serializer do
     create(:event_text, tool_event_id: event.id, occurred_at: event.occurred_at, **attrs)
   end
 
+  describe "cache token fields (AIX-752)" do
+    it "exposes cacheReadTokens and cacheWriteTokens" do
+      cache_event = create(:tool_event, organization: organization, user: user,
+                                         cache_read_tokens: 500, cache_write_tokens: 200)
+      data = described_class.new(cache_event).serialize
+
+      expect(data["cacheReadTokens"]).to eq(500)
+      expect(data["cacheWriteTokens"]).to eq(200)
+    end
+  end
+
   describe "eventText field gate" do
     it "omits eventText entirely when show_event_text is falsey (member)" do
       seed_event_text
@@ -51,6 +62,42 @@ RSpec.describe ToolEventDetailSerializer, type: :serializer do
 
       expect(data).to have_key("eventText")
       expect(data["eventText"]).to be_nil
+    end
+  end
+
+  describe "repository display sources" do
+    let(:project) { create(:project, organization: organization) }
+    let(:event) { create(:tool_event, organization: organization, user: user, project: project) }
+
+    it "includes the linked repository when present" do
+      connector = create(:organization_connector, organization: organization)
+      repo = create(:repository,
+                    project: project,
+                    organization_connector: connector,
+                    full_name: "acme/widget",
+                    url: "https://github.com/acme/widget")
+      event.update!(repository: repo)
+
+      data = described_class.new(event.reload).serialize
+
+      expect(data["repository"]).to include(
+        id: repo.id,
+        name: repo.name,
+        fullName: "acme/widget",
+        url: "https://github.com/acme/widget"
+      )
+    end
+
+    it "exposes project.gitRemoteUrl and not repositoryUrl as the worktree remote" do
+      event.project.update!(git_remote_url: "https://github.com/acme/from-worktree", repository_url: "https://github.com/acme/settings")
+
+      data = described_class.new(event.reload).serialize
+
+      expect(data["project"]).to include(
+        gitRemoteUrl: "https://github.com/acme/from-worktree"
+      )
+      expect(data["project"]).not_to have_key(:repositoryUrl)
+      expect(data["project"]).not_to have_key("repositoryUrl")
     end
   end
 end

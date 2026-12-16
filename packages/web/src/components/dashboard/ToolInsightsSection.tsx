@@ -20,8 +20,9 @@ import {
 import type { ChartConfig } from "@/components/ui/chart";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Activity, DollarSign, Coins, Users, RefreshCw } from "lucide-react";
-import { formatCost, formatTokens, formatCount } from "@/lib/formatters";
+import { RefreshCw } from "lucide-react";
+import { formatCost, formatTokens, formatCount, formatDateTime } from "@/lib/formatters";
+import { formatBucketDate } from "@/lib/display-timezone";
 import {
   useActiveTools,
   useToolModels,
@@ -33,6 +34,7 @@ import {
   useSyncConnector,
   useProjects,
 } from "@/hooks/useApi";
+import { useOrg } from "@/contexts/OrgContext";
 import { ToolModelTable } from "./ToolModelTable";
 import { ToolUsersTable } from "./ToolUsersTable";
 import { ToolEventTypesTable } from "./ToolEventTypesTable";
@@ -61,6 +63,7 @@ const TOOL_LABELS: Record<string, string> = {
   anthropic_api: "Anthropic API",
   openai_api: "OpenAI API",
   gemini_api: "Gemini API",
+  bedrock_api: "Amazon Bedrock",
 };
 
 const TOOL_CONNECTOR: Record<string, string> = {
@@ -70,6 +73,7 @@ const TOOL_CONNECTOR: Record<string, string> = {
   anthropic_api: "anthropic",
   openai_api: "openai",
   gemini_api: "gemini",
+  bedrock_api: "bedrock",
 };
 
 const TOOLS_WITH_EVENT_TYPES = new Set(["claude_code", "cursor", "windsurf", "github_copilot"]);
@@ -104,53 +108,38 @@ function humanizeDays(days: number): string {
   return `${days} days`;
 }
 
-function chartTitleForPeriod(period: "day" | "week" | "month"): string {
-  if (period === "month") return "Monthly Cost Trend";
-  if (period === "week") return "Weekly Cost Trend";
-  return "Daily Cost Trend";
-}
-
 const trendChartConfig = {
+  // Event-derived cost is the AI-usage estimate: yellow, always dashed (Chart Color System).
   costUsd: {
     label: "Cost",
-    color: "var(--chart-1)",
+    color: "var(--color-chart-money-estimate)",
   },
 } satisfies ChartConfig;
 
 function formatSyncTime(dateStr: string | null): string {
   if (!dateStr) return "Never";
-  const d = new Date(dateStr);
-  return d.toLocaleString("en-US", {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
+  return formatDateTime(dateStr);
 }
 
 function formatDate(dateStr: string): string {
-  const d = new Date(dateStr);
-  return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  return formatBucketDate(dateStr, { month: "short", day: "numeric" });
 }
 
 function StatCard({
   title,
   value,
   sub,
-  icon: Icon,
   isLoading,
 }: {
   title: string;
   value: string;
   sub?: string;
-  icon: typeof Activity;
   isLoading: boolean;
 }) {
   return (
     <Card>
-      <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-        <CardTitle className="type-label text-muted-foreground">{title}</CardTitle>
-        <Icon className="size-4 text-muted-foreground" />
+      <CardHeader className="pb-2">
+        <CardTitle className="type-caption uppercase tracking-wider text-muted-foreground">{title}</CardTitle>
       </CardHeader>
       <CardContent>
         {isLoading ? (
@@ -230,7 +219,9 @@ function ToolTabContent({
   const showCostChart = TOOLS_WITH_COST_CHART.has(toolSlug);
   const label = toolLabel(toolSlug);
 
-  const { data: connectorsResp } = useConnectors(orgId);
+  const { hasRole } = useOrg();
+  const isOwner = hasRole("owner");
+  const { data: connectorsResp } = useConnectors(orgId, { enabled: isOwner });
   const { data: dailyResp, isLoading: isLoadingDaily, isError: isErrorDaily, refetch: refetchDaily } = useToolDaily(orgId, toolSlug, days, period === "month" ? undefined : period, projectId);
   const { data: modelsResp, isLoading: isLoadingModels, isError: isErrorModels, refetch: refetchModels } = useToolModels(orgId, toolSlug, days, projectId);
   const { data: usersResp, isLoading: isLoadingUsers, isError: isErrorUsers, refetch: refetchUsers } = useToolUsers(orgId, toolSlug, days, projectId);
@@ -283,21 +274,24 @@ function ToolTabContent({
 
   return (
     <div className="space-y-6 mt-4">
-      {activeConnector && (
+      {isOwner && activeConnector && (
         <SyncStatusSubsection orgId={orgId} connectorId={activeConnector.id} />
       )}
 
-      <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 lg:grid-cols-5">
-        <StatCard title="Total Events" value={formatCount(totalEvents)} icon={Activity} isLoading={isLoadingDaily} />
-        <StatCard title="Total Cost" value={formatCost(totalCost)} icon={DollarSign} isLoading={isLoadingDaily} />
-        <StatCard title="Tokens In" value={formatTokens(totalTokensIn)} icon={Coins} isLoading={isLoadingDaily} />
-        <StatCard title="Tokens Out" value={formatTokens(totalTokensOut)} icon={Coins} isLoading={isLoadingDaily} />
-        <StatCard title="Active Users" value={String(activeUsers)} icon={Users} isLoading={isLoadingUsers} />
+      <div className="grid gap-3 grid-cols-2 lg:grid-cols-4">
+        <StatCard title="Total Events" value={formatCount(totalEvents)} isLoading={isLoadingDaily} />
+        <StatCard title="Total Costs" value={formatCost(totalCost)} isLoading={isLoadingDaily} />
+        <StatCard
+          title="Tokens In/Out"
+          value={`${formatTokens(totalTokensIn)} / ${formatTokens(totalTokensOut)}`}
+          isLoading={isLoadingDaily}
+        />
+        <StatCard title="Active Members" value={String(activeUsers)} isLoading={isLoadingUsers} />
       </div>
 
       <Card>
         <CardHeader className="pb-2">
-          <CardTitle className="type-body-lg font-medium">{chartTitleForPeriod(period)}</CardTitle>
+          <CardTitle className="type-body-lg font-medium">Cost Trend</CardTitle>
         </CardHeader>
         <CardContent>
           {isLoadingDaily ? (
@@ -310,24 +304,24 @@ function ToolTabContent({
                 <AreaChart data={chartData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
                   <defs>
                     <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="var(--chart-1)" stopOpacity={0.3} />
-                      <stop offset="95%" stopColor="var(--chart-1)" stopOpacity={0} />
+                      <stop offset="5%" stopColor="var(--color-chart-money-estimate)" stopOpacity={0.15} />
+                      <stop offset="95%" stopColor="var(--color-chart-money-estimate)" stopOpacity={0} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid strokeDasharray="3 3" className="stroke-muted" vertical={false} />
+                  <CartesianGrid strokeDasharray="3 3" className="stroke-chart-grid" vertical={false} />
                   <XAxis
                     dataKey="date"
                     tickLine={false}
                     axisLine={false}
                     tickMargin={8}
-                    tick={{ fill: "currentColor", fontSize: 11 }}
+                    tick={{ fill: "var(--color-chart-axis)", fontSize: 11 }}
                     interval="preserveStartEnd"
                   />
                   <YAxis
                     tickLine={false}
                     axisLine={false}
                     tickFormatter={(v) => `$${v}`}
-                    tick={{ fill: "currentColor", fontSize: 11 }}
+                    tick={{ fill: "var(--color-chart-axis)", fontSize: 11 }}
                     width={45}
                   />
                   <ChartTooltip
@@ -340,8 +334,9 @@ function ToolTabContent({
                   <Area
                     type="monotone"
                     dataKey="costUsd"
-                    stroke="var(--chart-1)"
+                    stroke="var(--color-chart-money-estimate)"
                     strokeWidth={2}
+                    strokeDasharray="5 4"
                     fill={`url(#${gradientId})`}
                   />
                 </AreaChart>
@@ -355,27 +350,26 @@ function ToolTabContent({
         <ToolModelCostChart models={models} isLoading={isLoadingModels} isError={isErrorModels} onRetry={() => refetchModels()} />
       )}
 
-      {showEventTypes && eventTypes.length > 0 ? (
-        <div className="grid gap-4 grid-cols-1 lg:grid-cols-2">
-          <div className="space-y-2">
-            <h4 className="type-label text-muted-foreground">Model Breakdown</h4>
-            <ToolModelTable models={models} isLoading={isLoadingModels} isError={isErrorModels} onRetry={() => refetchModels()} />
-          </div>
-          <div className="space-y-2">
-            <h4 className="type-label text-muted-foreground">Event Types</h4>
-            <ToolEventTypesTable eventTypes={eventTypes} isLoading={isLoadingEventTypes} isError={isErrorEventTypes} onRetry={() => refetchEventTypes()} />
-          </div>
-        </div>
-      ) : (
+      <div className="space-y-2">
+        <h4 className="type-label text-muted-foreground">Model Breakdown</h4>
+        <ToolModelTable models={models} isLoading={isLoadingModels} isError={isErrorModels} onRetry={() => refetchModels()} />
+      </div>
+
+      {showEventTypes && eventTypes.length > 0 && (
         <div className="space-y-2">
-          <h4 className="type-label text-muted-foreground">Model Breakdown</h4>
-          <ToolModelTable models={models} isLoading={isLoadingModels} isError={isErrorModels} onRetry={() => refetchModels()} />
+          <h4 className="type-label text-muted-foreground">Event Types</h4>
+          <ToolEventTypesTable eventTypes={eventTypes} isLoading={isLoadingEventTypes} isError={isErrorEventTypes} onRetry={() => refetchEventTypes()} />
         </div>
       )}
 
       <div className="space-y-2">
         <h4 className="type-label text-muted-foreground">Top Users</h4>
-        <ToolUsersTable users={users} isLoading={isLoadingUsers} isError={isErrorUsers} onRetry={() => refetchUsers()} />
+        <ToolUsersTable
+          users={users}
+          isLoading={isLoadingUsers}
+          isError={isErrorUsers}
+          onRetry={() => refetchUsers()}
+        />
       </div>
     </div>
   );
@@ -384,7 +378,8 @@ function ToolTabContent({
 export function ToolInsightsSection({ orgId, days, onDaysChange, projectId }: ToolInsightsSectionProps) {
   const queryClient = useQueryClient();
   const { data: activeToolsResp, isLoading } = useActiveTools(orgId);
-  const { data: connectors } = useConnectors(orgId);
+  const { hasRole } = useOrg();
+  const { data: connectors } = useConnectors(orgId, { enabled: hasRole("owner") });
   const { data: projects } = useProjects(orgId);
   const { mutateAsync: syncConnector } = useSyncConnector();
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -392,7 +387,8 @@ export function ToolInsightsSection({ orgId, days, onDaysChange, projectId }: To
 
   const toolsWithData = activeToolsResp?.tools ?? [];
   const resolvedTab = activeTab ?? toolsWithData[0]?.tool_name ?? "";
-  const subtitle = `${projectScopeLabel(projectId, projects, "Insights")} · Last ${humanizeDays(days)}`;
+  const scopePart = projectScopeLabel(projectId, projects, "Insights") ?? "Insights across your organization";
+  const subtitle = `${scopePart} · Last ${humanizeDays(days)}`;
 
   async function handleRefreshNow() {
     const connectorType = TOOL_CONNECTOR[resolvedTab];
@@ -431,21 +427,22 @@ export function ToolInsightsSection({ orgId, days, onDaysChange, projectId }: To
 
   return (
     <Card>
-      <CardHeader className="flex flex-row items-center justify-between space-y-0">
+      <CardHeader className="flex flex-row items-start justify-between space-y-0">
         <div>
           <CardTitle className="type-h4">Tool Insights</CardTitle>
-          <CardDescription className="text-xs">{subtitle}</CardDescription>
+          <CardDescription className="type-caption mt-0.5">{subtitle}</CardDescription>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <Button
-            variant="outline"
-            size="sm"
-            className="h-7 gap-1.5 text-xs"
+            variant="ghost"
+            size="icon"
+            className="size-8"
             onClick={handleRefreshNow}
             disabled={isRefreshing}
+            title="Refresh Now"
+            aria-label="Refresh Now"
           >
-            <RefreshCw className={`size-3 ${isRefreshing ? "animate-spin" : ""}`} />
-            {isRefreshing ? "Syncing..." : "Refresh Now"}
+            <RefreshCw className={`size-4 ${isRefreshing ? "animate-spin" : ""}`} />
           </Button>
           <RangeSegmentedControl
             value={String(days)}
@@ -457,7 +454,7 @@ export function ToolInsightsSection({ orgId, days, onDaysChange, projectId }: To
       </CardHeader>
       <CardContent>
         <Tabs value={resolvedTab} onValueChange={setActiveTab}>
-          <TabsList>
+          <TabsList variant="line">
             {toolsWithData.map((tool) => (
               <TabsTrigger key={tool.tool_name} value={tool.tool_name}>
                 {toolLabel(tool.tool_name)}

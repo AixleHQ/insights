@@ -187,6 +187,13 @@ export class ApiError extends Error {
   }
 }
 
+function formatFieldError(field: string, msg: string): string {
+  if (field === "base") return msg;
+  const label = field.replace(/_/g, " ");
+  if (new RegExp(`^${label}\\b`, "i").test(msg.trim())) return msg;
+  return `${label} ${msg}`;
+}
+
 /**
  * Extracts a human-readable message from an ApiError's response body
  * (`{ errors: { field: ["msg"] } }` or `{ message }` / `{ error }`), falling
@@ -202,7 +209,7 @@ export function getApiErrorMessage(error: unknown, fallback: string): string {
       const data = error.data as { errors?: Record<string, string[]>; message?: string; error?: string };
       if (data.errors) {
         const messages = Object.entries(data.errors).flatMap(([field, msgs]) =>
-          (msgs ?? []).map((msg) => (field === "base" ? msg : `${field} ${msg}`))
+          (msgs ?? []).map((msg) => formatFieldError(field, msg))
         );
         if (messages.length > 0) return messages.join(". ");
       }
@@ -268,6 +275,45 @@ export async function downloadBlob(
   a.click();
   URL.revokeObjectURL(objectUrl);
   return { queued: false };
+}
+
+const EXPORT_POLL_INTERVAL_MS = 2_000;
+const EXPORT_POLL_TIMEOUT_MS = 10 * 60_000;
+
+export class EventExportTimeoutError extends Error {
+  constructor() {
+    super("Export timed out");
+    this.name = "EventExportTimeoutError";
+  }
+}
+
+export type EventExportJobStatus = "pending" | "complete" | "failed" | "not_found";
+
+/**
+ * Waits for a queued events export to finish, then downloads the CSV.
+ * Throws if the job fails, expires, or does not finish within the timeout.
+ */
+export async function downloadQueuedEventExport(
+  organizationId: string,
+  jobId: string,
+  filename: string,
+  { intervalMs = EXPORT_POLL_INTERVAL_MS, timeoutMs = EXPORT_POLL_TIMEOUT_MS } = {}
+): Promise<void> {
+  const jobPath = `/organizations/${organizationId}/event_export_jobs/${jobId}`;
+  const deadline = Date.now() + timeoutMs;
+
+  while (Date.now() < deadline) {
+    const { status } = await api.get<{ job_id: string; status: EventExportJobStatus }>(jobPath);
+    if (status === "complete") {
+      await downloadBlob(`${jobPath}/download`, filename, "text/csv", organizationId);
+      return;
+    }
+    if (status === "failed" || status === "not_found") {
+      throw new Error(`Export ${status === "failed" ? "failed" : "expired"}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  throw new EventExportTimeoutError();
 }
 
 // Convenience methods

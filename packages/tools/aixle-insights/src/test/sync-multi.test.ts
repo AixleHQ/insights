@@ -1366,8 +1366,10 @@ describe("syncTelemetryTools", () => {
     expect(result.validationFailed).toBe(true);
   });
 
-  it("scopeDir: only syncs Claude turns whose cwd matches and uses pre-resolved projectId", async () => {
+  it("scopeDir: only syncs Claude turns whose cwd matches and resolves the project per turn (not the pre-resolved one)", async () => {
     const token = "aixle_scoped_token";
+    mockExecFileSync.mockImplementation(() => "git@github.com:org/test-repo.git\n");
+    mocks.lookupProjectByRemote.mockResolvedValue({ project_id: "project-of-turn-cwd", name: "T" });
     mocks.findTranscriptFiles.mockReturnValue(["/transcripts/a.jsonl"]);
     mocks.parseTranscriptFile.mockResolvedValueOnce([
       {
@@ -1393,7 +1395,7 @@ describe("syncTelemetryTools", () => {
         turnId: "sess-b:1",
         filePath: "/transcripts/a.jsonl",
         fileSize: 100,
-        cwd: "/repos/db90-rails",
+        cwd: "/repos/insights",
         model: "claude-sonnet-4",
         tokensIn: 8,
         tokensOut: 3,
@@ -1443,12 +1445,253 @@ describe("syncTelemetryTools", () => {
 
     expect(mocks.postEvent).toHaveBeenCalledTimes(1);
     expect(mocks.postEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ project_id: "scoped-project-id" }),
+      expect.objectContaining({ project_id: "project-of-turn-cwd" }),
       host,
       token,
       expect.any(Object)
     );
-    expect(mockExecFileSync).not.toHaveBeenCalled();
+    expect(mockExecFileSync).toHaveBeenCalledTimes(1);
+  });
+
+  describe("per-item project resolution (AIX-538)", () => {
+    const token = "aixle_per_item_token";
+    const turn = (id: string, cwd: string | undefined, contentHash = "h1") => ({
+      sessionId: "sess-1",
+      turnId: id,
+      filePath: "/transcripts/a.jsonl",
+      fileSize: 100,
+      cwd,
+      contentHash,
+      model: "claude-sonnet-4",
+      tokensIn: 10,
+      tokensOut: 5,
+      cacheWriteTokens: 0,
+      cacheReadTokens: 0,
+      occurredAt: "2026-05-19T10:00:00.000Z",
+      promptText: "p",
+      assistantText: "a",
+      riskLevel: "low",
+      riskScore: 0,
+      riskCategories: [],
+    });
+    const run = (extra: Record<string, unknown> = {}) =>
+      syncTelemetryTools({
+        credentials: { host, accounts: { claude_code: token } },
+        dryRun: false,
+        verbose: false,
+        projectId: "proj-A",
+        projectIdSource: "auto-detect",
+        pricing: DEFAULT_PRICING,
+        appDir,
+        tools: ["claude_code"],
+        scopeDir: "/repos/a",
+        ...extra,
+      } as never);
+    const posted = () =>
+      mocks.postEvent.mock.calls.map((c) => ({
+        turn: (c[0] as { metadata: { session_id: string } }).metadata.session_id,
+        project: (c[0] as { project_id?: string }).project_id,
+      }));
+    const remotes: Record<string, string | Error> = {
+      "/repos/a": "git@github.com:org/a.git\n",
+      "/repos/a/vendor/b": "git@github.com:org/b.git\n",
+    };
+    const projects: Record<string, string> = { "org/a": "proj-A", "org/b": "proj-B" };
+
+    beforeEach(() => {
+      mocks.findTranscriptFiles.mockReturnValue(["/transcripts/a.jsonl"]);
+      mocks.mapClaudeTranscriptTurn.mockImplementation((t, options) => [
+        {
+          tool_name: "claude_code",
+          event_type: "chat",
+          occurred_at: "2026-05-19T10:00:00.000Z",
+          cost_usd: null,
+          project_id: options?.projectId ?? undefined,
+          metadata: {
+            session_id: t.turnId,
+            claude_session_id: t.sessionId,
+            transcript_source: "claude_jsonl",
+            model: null,
+            base_input_tokens: 0,
+            output_tokens: 0,
+            cache_write_tokens: 0,
+            cache_read_tokens: 0,
+            risk_level: "low",
+            risk_categories: [],
+            risk_score: 0,
+            scannable: true as const,
+          },
+        },
+      ]);
+      mockExecFileSync.mockImplementation((cmd: unknown, args?: readonly unknown[]) => {
+        const path = Array.isArray(args) ? String(args[1]) : "";
+        const r = cmd === "git" ? remotes[path] : undefined;
+        if (typeof r === "string") return r;
+        throw new Error("no origin");
+      });
+      mocks.lookupProjectByRemote.mockImplementation(async (remote: string) => {
+        const key = Object.keys(projects).find((k) => String(remote).includes(k));
+        return key ? { project_id: projects[key], name: key } : null;
+      });
+    });
+
+    it("one session spanning two repos sends each turn with its own project", async () => {
+      mocks.parseTranscriptFile.mockResolvedValueOnce([
+        turn("sess-1:1", "/repos/a"),
+        turn("sess-1:2", "/repos/a/vendor/b"),
+      ]);
+      await run();
+      expect(posted()).toEqual([
+        { turn: "sess-1:1", project: "proj-A" },
+        { turn: "sess-1:2", project: "proj-B" },
+      ]);
+    });
+
+    it("explicit flag/config project wins for every item with no lookups", async () => {
+      mocks.parseTranscriptFile.mockResolvedValueOnce([
+        turn("sess-1:1", "/repos/a"),
+        turn("sess-1:2", "/repos/a/vendor/b"),
+      ]);
+      await run({ projectId: "proj-FLAG", projectIdSource: "flag" });
+      expect(posted().map((p) => p.project)).toEqual(["proj-FLAG", "proj-FLAG"]);
+      expect(mocks.lookupProjectByRemote).not.toHaveBeenCalled();
+    });
+
+    it("a nested cwd with no origin or an unknown remote is unattributed, not the scope project", async () => {
+      remotes["/repos/a/no-origin"] = new Error("x");
+      remotes["/repos/a/unknown"] = "git@github.com:org/unknown.git\n";
+      try {
+        mocks.parseTranscriptFile.mockResolvedValueOnce([
+          turn("sess-1:1", "/repos/a/no-origin"),
+          turn("sess-1:2", "/repos/a/unknown"),
+        ]);
+        await run();
+        expect(posted()).toEqual([
+          { turn: "sess-1:1", project: undefined },
+          { turn: "sess-1:2", project: undefined },
+        ]);
+      } finally {
+        delete remotes["/repos/a/no-origin"];
+        delete remotes["/repos/a/unknown"];
+      }
+    });
+
+    it("a lookup failure for one cwd leaves other items alone and is retried on the next sync", async () => {
+      let failB = true;
+      mocks.lookupProjectByRemote.mockImplementation(async (remote: string) => {
+        if (String(remote).includes("org/b")) {
+          if (failB) throw new Error("503");
+          return { project_id: "proj-B", name: "b" };
+        }
+        return { project_id: "proj-A", name: "a" };
+      });
+      mocks.parseTranscriptFile.mockResolvedValue([
+        turn("sess-1:1", "/repos/a"),
+        turn("sess-1:2", "/repos/a/vendor/b"),
+      ]);
+      await run();
+      expect(posted()[0]).toEqual({ turn: "sess-1:1", project: "proj-A" });
+      expect(posted()[1]?.project).toBeUndefined();
+
+      failB = false;
+      mocks.postEvent.mockClear();
+      mocks.parseTranscriptFile.mockResolvedValue([turn("sess-1:2", "/repos/a/vendor/b", "h2")]);
+      await run();
+      expect(posted()).toEqual([{ turn: "sess-1:2", project: "proj-B" }]);
+    });
+
+    it("a re-emitted turn (changed content hash) re-resolves from its own cwd", async () => {
+      mocks.parseTranscriptFile.mockResolvedValue([turn("sess-1:2", "/repos/a/vendor/b", "h1")]);
+      await run();
+      mocks.postEvent.mockClear();
+      mocks.parseTranscriptFile.mockResolvedValue([turn("sess-1:2", "/repos/a/vendor/b", "h2")]);
+      await run();
+      expect(posted()).toEqual([{ turn: "sess-1:2", project: "proj-B" }]);
+    });
+
+    it("a turn without a usable cwd is skipped by the scope check (no foreign attribution)", async () => {
+      mocks.parseTranscriptFile.mockResolvedValueOnce([turn("sess-1:1", undefined)]);
+      await run();
+      expect(mocks.postEvent).not.toHaveBeenCalled();
+    });
+
+    describe("Cursor payloads under scopeDir", () => {
+      const cursorSession = (id: string, workspacePath: string) => ({
+        sessionId: id,
+        turnId: `${id}:1`,
+        filePath: `/tmp/${id}.jsonl`,
+        fileSize: 200,
+        workspacePath,
+        composerName: "c",
+        occurredAt: "2026-05-20T09:10:00.000Z",
+        promptText: "p",
+        assistantText: "a",
+        tokensIn: 5,
+        tokensOut: 3,
+        riskLevel: "low",
+        riskScore: 0,
+        riskCategories: [],
+      });
+      const runCursor = (extra: Record<string, unknown> = {}) =>
+        syncTelemetryTools({
+          credentials: { host, accounts: { cursor: token } },
+          dryRun: false,
+          verbose: false,
+          projectId: "proj-A",
+          projectIdSource: "auto-detect",
+          pricing: DEFAULT_PRICING,
+          appDir,
+          tools: ["cursor"],
+          scopeDir: "/repos/a",
+          ...extra,
+        } as never);
+      const postedCursor = () =>
+        mocks.postEvent.mock.calls.map((c) => ({
+          turn: (c[0] as { metadata: { session_id: string } }).metadata.session_id,
+          project: (c[0] as { project_id?: string }).project_id,
+        }));
+
+      beforeEach(() => {
+        mocks.readCursorTranscriptSessions.mockResolvedValue([
+          cursorSession("cur-1", "/repos/a"),
+          cursorSession("cur-2", "/repos/a/vendor/b"),
+        ]);
+        mocks.mapCursorTranscriptTurn.mockImplementation((t: { turnId: string; workspacePath: string }) => ({
+          tool_name: "cursor",
+          event_type: "chat",
+          model: "unknown",
+          tokens_in: 5,
+          tokens_out: 3,
+          cost_usd: 0.05,
+          occurred_at: "2026-05-20T09:10:00.000Z",
+          // Simulates a payload pre-stamped with the scope project; per-item resolution must override it.
+          project_id: "proj-A",
+          metadata: {
+            session_id: t.turnId,
+            cursor_session_id: t.turnId.split(":")[0],
+            workspace: t.workspacePath,
+            cost_model: "estimated_transcript_text",
+            scannable: true,
+            risk_level: "low",
+            transcript_source: "agent_transcript",
+          },
+        }));
+      });
+
+      it("resolves each payload from its own workspace, not the pre-resolved scope project", async () => {
+        await runCursor();
+        expect(postedCursor()).toEqual([
+          { turn: "cur-1:1", project: "proj-A" },
+          { turn: "cur-2:1", project: "proj-B" },
+        ]);
+      });
+
+      it("explicit flag/config project wins for every payload with no lookups", async () => {
+        await runCursor({ projectId: "proj-FLAG", projectIdSource: "flag" });
+        expect(postedCursor().map((p) => p.project)).toEqual(["proj-FLAG", "proj-FLAG"]);
+        expect(mocks.lookupProjectByRemote).not.toHaveBeenCalled();
+      });
+    });
   });
 
   it("scopeDir + null projectId: falls back to per-turn cwd lookup for Claude turns", async () => {

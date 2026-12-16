@@ -11,6 +11,7 @@
     "test": "vitest",
     "test:run": "vitest run",
     "test:e2e": "node --env-file=.env ./node_modules/.bin/playwright test --project=chromium-no-setup",
+    "test:e2e:staging": "playwright test --project=staging",
     "test:e2e:ui": "node --env-file=.env ./node_modules/.bin/playwright test --ui",
     "test:e2e:headed": "node --env-file=.env ./node_modules/.bin/playwright test --headed",
     "test:e2e:setup": "node --env-file=.env ./node_modules/.bin/playwright test --project=setup --headed",
@@ -75,6 +76,6 @@
     "typescript-eslint": "^8.46.4",
     "vite": "^8.0.0",
     "vite-plugin-pwa": "^1.3.0",
-    "vitest": "4.1.9"
+    "vitest": "4.1.12"
   }
 }

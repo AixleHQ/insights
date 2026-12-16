@@ -18,6 +18,14 @@ module Api
       def create
         authorize! current_organization, to: :create?, with: ExportRecordPolicy
 
+        date_range = params.dig(:export_record, :date_range).presence
+        if date_range && !ExportRecord::DATE_RANGES.key?(date_range)
+          render json: { error: "Unprocessable Entity",
+                         errors: { date_range: [ "is not a valid range" ] } },
+                 status: :unprocessable_content
+          return
+        end
+
         record = current_organization.export_records.new(
           export_params.merge(created_by: current_user)
         )
@@ -30,7 +38,9 @@ module Api
         end
 
         record.save!
-        GenerateExportJob.perform_async(record.id)
+        # date_range is not persisted; resolve it to a `from` timestamp handed to the job now.
+        from = ExportRecord.date_range_from(date_range)&.iso8601
+        GenerateExportJob.perform_async(record.id, from)
 
         render json: { data: ExportRecordSerializer.new(record).serializable_hash },
                status: :accepted

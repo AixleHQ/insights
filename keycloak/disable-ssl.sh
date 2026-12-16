@@ -9,3 +9,6 @@ echo "Disabling SSL requirement on master realm..."
 /opt/keycloak/bin/kcadm.sh update realms/master -s sslRequired=NONE
 
 echo "SSL requirement disabled on master realm"
+
+# Dev-only e2e users (not part of the realm import / deployed image).
+[ -f /opt/keycloak/dev-e2e-users.sh ] && /bin/bash /opt/keycloak/dev-e2e-users.sh

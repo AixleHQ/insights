@@ -154,4 +154,78 @@ RSpec.describe ToolEventFilterable, type: :model do
       end
     end
   end
+
+  describe "repository_id filter" do
+    let(:project) { create(:project, organization: org) }
+    let(:repo_a)  { create(:repository, :local, organization: org, project: project) }
+    let(:repo_b)  { create(:repository, :local, organization: org, project: project) }
+    let!(:ev_a)    { create(:tool_event, organization: org, project: project, repository: repo_a) }
+    let!(:ev_b)    { create(:tool_event, organization: org, project: project, repository: repo_b) }
+    let!(:ev_null) { create(:tool_event, organization: org, project: project, repository: nil) }
+    let!(:ev_null_no_project) { create(:tool_event, organization: org, project: nil, repository: nil) }
+
+    def filter(value, extra = {})
+      host.apply_tool_event_filters(ToolEvent.where(organization_id: org.id), { "repository_id" => value }.merge(extra))
+    end
+
+    it "matches a single repository UUID" do
+      expect(filter(repo_a.id)).to contain_exactly(ev_a)
+    end
+
+    it "matches a comma-separated list of UUIDs" do
+      expect(filter("#{repo_a.id},#{repo_b.id}")).to contain_exactly(ev_a, ev_b)
+    end
+
+    it "returns only null-repository events for none" do
+      expect(filter("none")).to include(ev_null, ev_null_no_project, event_midnight_utc, event_noon_utc)
+      expect(filter("none")).not_to include(ev_a, ev_b)
+    end
+
+    it "tolerates whitespace around none" do
+      expect(filter(" none ")).to include(ev_null)
+      expect(filter(" none ")).not_to include(ev_a)
+    end
+
+    it "combines none with project_id" do
+      expect(filter("none", "project_id" => project.id)).to contain_exactly(ev_null)
+    end
+
+    it "returns the union for none plus UUIDs (comma form)" do
+      expect(filter("none,#{repo_a.id}")).to include(ev_a, ev_null)
+      expect(filter("none,#{repo_a.id}")).not_to include(ev_b)
+    end
+
+    it "returns the union for the array form" do
+      result = filter([ "none", repo_a.id ])
+      expect(result).to include(ev_a, ev_null)
+      expect(result).not_to include(ev_b)
+    end
+
+    it "keeps the union inside the rest of the scope" do
+      result = filter("none,#{repo_a.id}", "project_id" => project.id)
+      expect(result).to contain_exactly(ev_a, ev_null)
+    end
+
+    it "returns nothing for a malformed value instead of the null-repository events" do
+      expect(filter("garbage")).to be_empty
+      expect(filter("123")).to be_empty
+    end
+
+    it "drops a malformed token next to none and still applies none" do
+      result = filter("garbage,none")
+      expect(result).to include(ev_null)
+      expect(result).not_to include(ev_a, ev_b)
+    end
+
+    it "ignores a blank value" do
+      expect(filter("")).to include(ev_a, ev_b, ev_null)
+      expect(filter([ "" ])).to include(ev_a, ev_b, ev_null)
+    end
+
+    it "returns nothing for a repository UUID from another organization or unknown" do
+      other_repo = create(:repository, :local, organization: create(:organization))
+      expect(filter(other_repo.id)).to be_empty
+      expect(filter(SecureRandom.uuid)).to be_empty
+    end
+  end
 end

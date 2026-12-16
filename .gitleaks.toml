@@ -41,4 +41,8 @@ regexes = [
   # Historical hardcoded placeholder in EventDetailPage.tsx (removed in tree):
   # `secret = 'sk-1234567890abcdef...'  # TODO: remove hardcoded key`
   '''secret\s*=\s*'sk-1234567890abcdef''',
+  # install.sh test fixtures: dummy tokens built from a counting sequence
+  '''aixle_(otel_)?0123456789''',
+  # docker/otel-collector/config.yaml: local compose endpoints, not credentials
+  '''_endpoint:\s*http://api:3000/''',
 ]

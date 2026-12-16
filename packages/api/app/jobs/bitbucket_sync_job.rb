@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 class BitbucketSyncJob < ApplicationJob
+  include ConnectorActivityFanout
+
   queue_as :connectors
   SYNC_WINDOW = 30.days
 
@@ -22,9 +24,9 @@ class BitbucketSyncJob < ApplicationJob
     when "sync"
       @sync_started_at = Time.current
       @connector.update_column(:activity_sync_started_at, @sync_started_at)
-      fanout = sync_repositories
-      # When fan-out is active, mark_synced! is deferred to the last child job.
-      return if fanout
+      fanned_out = sync_repositories
+      # When child jobs were enqueued, mark_synced! is deferred to the last one.
+      return if fanned_out
     when "webhook"
       process_webhook
     else
@@ -50,11 +52,11 @@ class BitbucketSyncJob < ApplicationJob
 
   private
 
-  # Returns true when fan-out mode is active (BITBUCKET_FANOUT=true env var).
-  # In fan-out mode, one BitbucketRepositoryActivitySyncJob is enqueued per repo;
-  # mark_synced! is deferred to the last child via a counter on the connector.
+  # Fans out one BitbucketRepositoryActivitySyncJob per repo onto the capped
+  # :repo_activity queue; mark_synced! is deferred to the last child via a
+  # counter on the connector. Returns true when child jobs were enqueued.
   def sync_repositories
-    return unless @connector.sync_repositories?
+    return false unless @connector.sync_repositories?
 
     provider = Oauth::BaseProvider.for(@connector)
     repos = provider.fetch_repositories(all_pages: true)
@@ -63,31 +65,11 @@ class BitbucketSyncJob < ApplicationJob
       sync_repository(repo_data)
     end
 
-    if fanout_enabled?
-      enqueue_activity_jobs
-      return true
-    end
-
-    sync_recent_activity(provider)
-    false
+    enqueue_activity_jobs(@connector)
   end
 
-  def fanout_enabled?
-    ENV["BITBUCKET_FANOUT"].to_s.downcase == "true"
-  end
-
-  # Sets the pending counter and enqueues one child job per repository.
-  # The counter is set atomically before any child starts so no race is possible.
-  def enqueue_activity_jobs
-    repo_ids = @connector.repositories.pluck(:id)
-    return if repo_ids.empty?
-
-    @connector.update_column(:pending_activity_jobs, repo_ids.size)
-    Rails.logger.info("[BitbucketSyncJob] Fan-out: enqueuing #{repo_ids.size} activity jobs for connector #{@connector.id}")
-
-    repo_ids.each do |repo_id|
-      BitbucketRepositoryActivitySyncJob.perform_later(@connector.id, repo_id)
-    end
+  def activity_job_class
+    BitbucketRepositoryActivitySyncJob
   end
 
   def sync_repository(repo_data)
@@ -106,59 +88,6 @@ class BitbucketSyncJob < ApplicationJob
       is_private:     repo_data[:is_private],
       description:    repo_data[:description]
     )
-  end
-
-  def sync_recent_activity(provider)
-    # Warm the token once before iterating so per-repo parallel futures don't race on refresh.
-    provider.send(:ensure_fresh_token!)
-    @connector.reload
-
-    @connector.repositories.find_each do |repository|
-      sync_repository_activity(repository)
-      repository.mark_synced!
-    end
-  end
-
-  # Fetches commits, PRs, and pipelines for a single repository in parallel.
-  # Each fetch spawns its own BitbucketProvider instance to avoid sharing the
-  # memoized Faraday connection across threads.
-  def sync_repository_activity(repository)
-    workspace, repo_slug = repository_coordinates(repository)
-    return if workspace.blank? || repo_slug.blank?
-
-    commits_future = Concurrent::Promises.future do
-      Oauth::BitbucketProvider.new(@connector).fetch_commits(
-        workspace,
-        repo_slug,
-        branch: repository.default_branch.presence || "main",
-        since:  SYNC_WINDOW.ago
-      )
-    end
-
-    prs_future = Concurrent::Promises.future do
-      Oauth::BitbucketProvider.new(@connector).fetch_pull_requests(
-        workspace,
-        repo_slug,
-        updated_after: SYNC_WINDOW.ago
-      )
-    end
-
-    pipelines_future = Concurrent::Promises.future do
-      Oauth::BitbucketProvider.new(@connector).fetch_pipelines(
-        workspace,
-        repo_slug,
-        updated_after: SYNC_WINDOW.ago
-      )
-    end
-
-    commits   = commits_future.value!
-    prs       = prs_future.value!
-    pipelines = pipelines_future.value!
-
-    member_by_email = load_member_by_email
-    commits.each { |commit| create_commit_event(repository, commit, member_by_email) }
-    sync_pull_requests_data(repository, prs)
-    sync_pipelines_data(repository, pipelines)
   end
 
   def process_webhook
@@ -197,24 +126,38 @@ class BitbucketSyncJob < ApplicationJob
 
     pr     = payload["pullrequest"]
     action = event_type.split(":").last
+    normalized = Oauth::BitbucketProvider.normalize_pull_request(pr)
+    authors = Scm::AuthorResolver.build(
+      organization_id: @connector.organization_id, tool_name: "bitbucket", member_by_email: load_member_by_email
+    )
+    # A webhook has no commits, so it cannot reach the commit path the repository sync uses.
+    # user_id is only written when it resolves here: a nil would wipe the attribution the sync
+    # already stored (ConnectorUpsert treats user_id as mutable).
+    author_id = authors.resolve(normalized[:author_account_id], normalized[:author_uuid], normalized[:author_username])&.id
 
-    ToolEvents::ConnectorUpsert.call(
+    Scm::PullRequestUpsert.call(
+      repository:      repository,
+      ingest_channel:   "webhook",
+      user_resolution: "inferred",
       unique_key:      "pullrequest_id",
-      unique_value:    pr["id"],
+      number:          pr["id"],
       organization_id: @connector.organization_id,
-      repository_id:   repository.id,
+      **(author_id ? { user_id: author_id } : {}),
       project_id:      repository.project_id,
       tool_name:       "bitbucket",
       event_type:      "review",
-      occurred_at:     Time.parse(pr["updated_on"] || Time.current.iso8601),
+      occurred_at:     Scm::PullRequestUpsert.occurred_at(created_at: normalized[:created_at], updated_at: normalized[:updated_at]),
       metadata: {
         action:          action,
         pullrequest_id:  pr["id"],
         pr_title:        pr["title"],
         pr_state:        pr["state"],
         repository_id:   repository.id,
-        author:          pr.dig("author", "display_name"),
-        url:             pr.dig("links", "html", "href")
+        author:          normalized[:author_username],
+        url:             pr.dig("links", "html", "href"),
+        created_at:      normalized[:created_at],
+        merged_at:       normalized[:merged_at],
+        closed_at:       normalized[:closed_at]
       }
     )
   end
@@ -229,6 +172,8 @@ class BitbucketSyncJob < ApplicationJob
     pipeline_id = pipeline["uuid"] || pipeline["build_number"]
 
     ToolEvents::ConnectorUpsert.call(
+      ingest_channel:   "webhook",
+      user_resolution: "inferred",
       unique_key:      "pipeline_id",
       unique_value:    pipeline_id,
       organization_id: @connector.organization_id,
@@ -261,6 +206,8 @@ class BitbucketSyncJob < ApplicationJob
     user = member_by_email[author_email] if author_email
 
     ToolEvents::ConnectorUpsert.call(
+      ingest_channel:   "webhook",
+      user_resolution: "inferred",
       unique_key:      "sha",
       unique_value:    commit["hash"] || commit["id"],
       organization_id: @connector.organization_id,
@@ -271,67 +218,13 @@ class BitbucketSyncJob < ApplicationJob
       event_type:      "commit",
       occurred_at:     Time.parse(commit["date"] || commit["timestamp"] || Time.current.iso8601),
       metadata: {
-        sha:              commit["hash"] || commit["id"],
-        message:          commit["message"],
-        author_name:      commit.dig("author", "user", "display_name") || commit.dig("author", "name"),
-        git_author_email: author_email
+        sha:                          commit["hash"] || commit["id"],
+        message:                      commit["message"],
+        author_name:                  commit.dig("author", "user", "display_name") || commit.dig("author", "name"),
+        git_author_email:             author_email,
+        bitbucket_author_account_id: commit.dig("author", "user", "account_id") || commit.dig("author", "account_id"),
+        bitbucket_author_uuid:        commit.dig("author", "user", "uuid") || commit.dig("author", "uuid")
       }
     )
-  end
-
-  def sync_pull_requests_data(repository, pull_requests)
-    return if pull_requests.empty? || !@connector.sync_pull_requests?
-
-    records = pull_requests.map do |pull_request|
-      {
-        unique_value:    pull_request[:id].to_s,
-        organization_id: @connector.organization_id,
-        repository_id:   repository.id,
-        project_id:      repository.project_id,
-        tool_name:       "bitbucket",
-        event_type:      "review",
-        occurred_at:     Time.parse(pull_request[:updated_at] || Time.current.iso8601),
-        metadata: {
-          pullrequest_id: pull_request[:id],
-          pr_title:       pull_request[:title],
-          pr_state:       pull_request[:state],
-          repository_id:  repository.id,
-          author:         pull_request[:author_username],
-          url:            pull_request[:web_url]
-        }
-      }
-    end
-
-    ToolEvents::BatchConnectorUpsert.call(unique_key: "pullrequest_id", records:)
-  end
-
-  def sync_pipelines_data(repository, pipelines)
-    return if pipelines.empty?
-
-    records = pipelines.map do |pipeline|
-      {
-        unique_value:    pipeline[:id].to_s,
-        organization_id: @connector.organization_id,
-        repository_id:   repository.id,
-        project_id:      repository.project_id,
-        tool_name:       "bitbucket",
-        event_type:      "other",
-        occurred_at:     Time.parse(pipeline[:updated_at] || Time.current.iso8601),
-        metadata: {
-          pipeline_id:   pipeline[:id],
-          status:        pipeline[:status],
-          ref:           pipeline[:ref],
-          repository_id: repository.id,
-          sha:           pipeline[:sha],
-          url:           pipeline[:web_url]
-        }
-      }
-    end
-
-    ToolEvents::BatchConnectorUpsert.call(unique_key: "pipeline_id", records:)
-  end
-
-  def repository_coordinates(repository)
-    repository.full_name.to_s.split("/", 2)
   end
 end

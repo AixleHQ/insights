@@ -1,0 +1,49 @@
+{
+  "_fixture": {
+    "provider": "openai",
+    "call": "GET /v1/organization/costs",
+    "request": {
+      "query": {
+        "start_time": 1744070400,
+        "end_time": 1744156800,
+        "bucket_width": "1d",
+        "limit": 31,
+        "group_by[0]": "line_item",
+        "group_by[1]": "user_id",
+        "group_by[2]": "project_id"
+      },
+      "headers": { "Authorization": "Bearer sk-admin-REDACTED" }
+    },
+    "credential_type": "Org Admin API key (sk-admin-…)",
+    "derived_from": "code (Oauth::OpenaiProvider#fetch_costs), not a captured live payload",
+    "redaction": "Synthetic. amount.value is a representative figure, NOT a real invoice total. Units kept as returned.",
+    "shape_notes": [
+      "costs groups by line_item (finer than model): one model yields several sub-items (input / output / cached input / cache writes). The adapter normalizes line_item/model to the bare model and sums sub-items back to a per-model cost.",
+      "Older responses used a bare model-<name>; the adapter strips the model- prefix and splits on ','.",
+      "amount is an object { value, currency }; value is in DOLLARS (not cents) and currency MUST be usd — the adapter skips any non-usd row.",
+      "Rows are keyed [model, user_id, project_id, date] to join with the usage side."
+    ]
+  },
+  "data": [
+    {
+      "start_time": 1744070400,
+      "end_time": 1744156800,
+      "results": [
+        {
+          "line_item": "gpt-4o, input",
+          "user_id": "user_FAKE_A",
+          "project_id": "proj_FAKE_X",
+          "amount": { "value": 0.05, "currency": "usd" }
+        },
+        {
+          "line_item": "gpt-4o, output",
+          "user_id": "user_FAKE_A",
+          "project_id": "proj_FAKE_X",
+          "amount": { "value": 0.02, "currency": "usd" }
+        }
+      ]
+    }
+  ],
+  "has_more": false,
+  "next_page": null
+}

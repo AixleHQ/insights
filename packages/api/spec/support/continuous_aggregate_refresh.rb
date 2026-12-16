@@ -32,7 +32,7 @@ module ContinuousAggregateRefresh
     conn = ActiveRecord::Base.connection
     ensure_tool_events_hypertable!(conn)
     drop_stale_aggregate_artifacts!(conn)
-    load_migration("20260125224628_create_continuous_aggregates.rb").new.up
+    load_migration("20260831130100_recreate_continuous_aggregates_with_cache_tokens.rb").new.up
   end
 
   private
@@ -42,7 +42,14 @@ module ContinuousAggregateRefresh
       "SELECT view_name FROM timescaledb_information.continuous_aggregates " \
       "WHERE view_name IN ('hourly_token_usage', 'daily_token_usage')"
     )
-    rows.sort == %w[daily_token_usage hourly_token_usage]
+    return false unless rows.sort == %w[daily_token_usage hourly_token_usage]
+
+    cache_columns = ActiveRecord::Base.connection.select_values(
+      "SELECT table_name FROM information_schema.columns " \
+      "WHERE table_schema = 'timeseries' AND table_name IN ('hourly_token_usage', 'daily_token_usage') " \
+      "AND column_name = 'total_cache_read_tokens'"
+    )
+    cache_columns.sort == %w[daily_token_usage hourly_token_usage]
   end
 
   def ensure_tool_events_hypertable!(conn)
@@ -63,10 +70,12 @@ module ContinuousAggregateRefresh
       drop_relation!(conn, "timeseries", view)
     end
 
-    %w[
-      _direct_view_3 _direct_view_4 _partial_view_3 _partial_view_4
-      _materialized_hypertable_3 _materialized_hypertable_4
-    ].each do |name|
+    conn.select_values(
+      "SELECT c.relname FROM pg_catalog.pg_class c " \
+      "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace " \
+      "WHERE n.nspname = '_timescaledb_internal' " \
+      "AND c.relname ~ '^_(direct_view|partial_view|materialized_hypertable)_[0-9]+$'"
+    ).each do |name|
       drop_relation!(conn, "_timescaledb_internal", name)
     end
   end

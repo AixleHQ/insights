@@ -190,12 +190,14 @@ export function OpenrouterWebhookSheet({
                   </p>
                 </div>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  Create any secret string, then add it to OpenRouter's{" "}
-                  <strong>Headers</strong> field as{" "}
+                  Create any secret string and save it below. Requests must then carry the header{" "}
                   <code className="rounded bg-muted px-1 py-0.5 font-mono">
-                    {"{"}"X-Webhook-Secret": "your-secret"{"}"}
+                    X-Openrouter-Signature
                   </code>
-                  . Aixle Insights will reject requests where this header is missing or wrong.
+                  : the hex HMAC-SHA256 of the raw request body, keyed with your secret (an optional{" "}
+                  <code className="rounded bg-muted px-1 py-0.5 font-mono">sha256=</code> prefix is
+                  accepted). Requests with a missing or wrong signature are rejected with 401. Without a
+                  saved secret, the URL token is the only protection.
                 </p>
                 {isSecretSet && !secretSaved && (
                   <div className="mt-2 flex items-center gap-1.5 text-xs text-success">

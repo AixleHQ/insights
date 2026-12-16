@@ -129,16 +129,15 @@ RSpec.describe ProjectConnector, type: :model do
   end
 
   describe '#mark_connected!' do
-    it 'sets status to connected, clears last_error, and updates last_sync_at' do
-      connector = create(:project_connector, :with_error)
+    # last_sync_at is the usage-sync watermark (AIX-885); a key check must not advance it.
+    it 'sets status to connected and clears last_error without touching last_sync_at' do
+      connector = create(:project_connector, :with_error, last_sync_at: nil)
 
-      freeze_time do
-        connector.mark_connected!
-        expect(connector.status).to eq('connected')
-        expect(connector.last_error).to be_nil
-        expect(connector.last_sync_at).to eq(Time.current)
-        expect(connector.is_active).to be true
-      end
+      connector.mark_connected!
+      expect(connector.status).to eq('connected')
+      expect(connector.last_error).to be_nil
+      expect(connector.last_sync_at).to be_nil
+      expect(connector.is_active).to be true
     end
   end
 

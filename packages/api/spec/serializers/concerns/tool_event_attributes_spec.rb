@@ -14,11 +14,19 @@ RSpec.describe ToolEventAttributes, type: :serializer do
       expect(data["attribution"]).to eq("user")
     end
 
-    it 'returns "organization" for reconciled events without a user' do
-      event = create(:tool_event, organization: organization, user: nil, metadata: { "reconciled" => true })
+    it 'returns "organization" for reconciled events that carry an external key identity but no user' do
+      event = create(:tool_event, organization: organization, user: nil,
+        metadata: { "reconciled" => true, "external_user_id" => "apikey_xyz789" })
       data = ToolEventSerializer.new(event).serialize
 
       expect(data["attribution"]).to eq("organization")
+    end
+
+    it 'returns "pooled" for reconciled events with no user and no external key identity' do
+      event = create(:tool_event, organization: organization, user: nil, metadata: { "reconciled" => true })
+      data = ToolEventSerializer.new(event).serialize
+
+      expect(data["attribution"]).to eq("pooled")
     end
 
     it 'returns "unknown" for events with no user and no reconciled flag' do
@@ -33,6 +41,43 @@ RSpec.describe ToolEventAttributes, type: :serializer do
       data = ToolEventSerializer.new(event).serialize
 
       expect(data["attribution"]).to eq("unknown")
+    end
+  end
+
+  describe "Aixle Flow (partner) rows" do
+    def flow_event(basis: "reported", cost: 0.5, user: nil)
+      create(:tool_event, organization: organization, user: user, ingest_channel: "partner", cost_usd: cost,
+             metadata: { "aixle_flow_cost_basis" => basis })
+    end
+
+    it 'returns "untracked" for a partner row with no person' do
+      expect(ToolEventSerializer.new(flow_event).serialize["attribution"]).to eq("untracked")
+    end
+
+    it 'keeps "user" for a matched partner row and "unknown" for a non-partner row without a user' do
+      expect(ToolEventSerializer.new(flow_event(user: user)).serialize["attribution"]).to eq("user")
+      expect(ToolEventSerializer.new(create(:tool_event, organization: organization, user: nil)).serialize["attribution"])
+        .to eq("unknown")
+    end
+
+    it 'still masks a non-contributor as "unattributed" in a project view (AIX-861)' do
+      event = flow_event(user: user)
+      data = ToolEventSerializer.new(event, params: { project_contributor_ids: [ SecureRandom.uuid ] }).serialize
+
+      expect(data["attribution"]).to eq("unattributed")
+    end
+
+    it "labels the cost basis: reported, priced and unknown as estimated, credits as credit_based" do
+      {
+        "reported" => "reported", "priced" => "estimated", "unknown" => "estimated", "credits" => "credit_based"
+      }.each do |basis, expected|
+        expect(ToolEventSerializer.new(flow_event(basis: basis)).serialize["costBasis"]).to eq(expected)
+      end
+    end
+
+    it "has no cost basis when the cost is NULL or the row is not a partner row" do
+      expect(ToolEventSerializer.new(flow_event(cost: nil)).serialize["costBasis"]).to be_nil
+      expect(ToolEventSerializer.new(create(:tool_event, organization: organization, user: user)).serialize["costBasis"]).to be_nil
     end
   end
 
@@ -143,6 +188,29 @@ RSpec.describe ToolEventAttributes, type: :serializer do
 
       expect(detail_data["jiraTicket"]).to eq("AIX-1")
       expect(detail_data["prNumber"]).to eq(7)
+    end
+  end
+
+  describe "ingest_channel" do
+    def serialized(event) = ToolEventSerializer.new(event).serialize
+
+    it "exposes the ingest_channel column" do
+      event = create(:tool_event, organization: organization, user: user, ingest_channel: "package")
+
+      expect(serialized(event)["ingestChannel"]).to eq("package")
+    end
+
+    it "reports other when the channel is unknown" do
+      event = create(:tool_event, :legacy, organization: organization, user: user)
+
+      expect(serialized(event)["ingestChannel"]).to eq("other")
+    end
+
+    it "trusts the column over metadata" do
+      event = create(:tool_event, organization: organization, user: user, ingest_channel: "package",
+                                  metadata: { "ingest_channel" => "otlp" })
+
+      expect(serialized(event)["ingestChannel"]).to eq("package")
     end
   end
 

@@ -15,7 +15,7 @@ const SESSION_END_FIXTURE: HookLogEvent = {
   conversation_id: "cmp_abc123def",
   generation_id: "gen_001",
   model: "claude-sonnet-4-20250514",
-  workspace_roots: ["~/db90-rails"],
+  workspace_roots: ["~/insights"],
   reason: "completed",
   cursor_version: "1.7.4",
 };
@@ -29,7 +29,7 @@ const POST_TOOL_USE_FIXTURE: HookLogEvent = {
   tool_name: "atlassian.searchJiraIssuesUsingJql",
   tool_input: "[redacted, 120 chars]",
   duration_ms: 842,
-  workspace_roots: ["~/db90-rails"],
+  workspace_roots: ["~/insights"],
   cursor_version: "1.7.4",
 };
 
@@ -99,7 +99,7 @@ describe("mapHookEventToPayload", () => {
     const payload = mapHookEventToPayload(SESSION_END_FIXTURE);
     const meta = payload.metadata;
     expect(meta.cursor_session_id).toBe("cmp_abc123def");
-    expect(meta.workspace).toBe("~/db90-rails");
+    expect(meta.workspace).toBe("~/insights");
     expect(meta.workspace_scope).toBe("global");
     expect(meta.cost_model).toBe(HOOK_COST_MODEL);
     expect(meta.scannable).toBe(false);

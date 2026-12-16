@@ -12,15 +12,13 @@ const TEST_PASSWORD = process.env.E2E_TEST_PASSWORD ?? "password123";
 // Keycloak configuration (must match frontend config)
 const KEYCLOAK_URL = "http://localhost:8080";
 const KEYCLOAK_REALM = "db90";
-const KEYCLOAK_CLIENT_ID = "db90-web";
 
 /**
  * Authentication setup for e2e tests.
  *
- * This setup handles login via Keycloak's token endpoint directly,
- * bypassing the UI for automated testing.
+ * Logs in through the Keycloak-hosted login page (email + password form).
  */
-setup("authenticate", async ({ page, request }) => {
+setup("authenticate", async ({ page }) => {
   // Check if auth file already exists and was modified recently (within 30 mins)
   const authPath = path.resolve(authFile);
   if (fs.existsSync(authPath)) {
@@ -44,71 +42,16 @@ setup("authenticate", async ({ page, request }) => {
   // Set timeout
   setup.setTimeout(60000);
 
-  // Get tokens directly from Keycloak using Resource Owner Password Grant
-  console.log("Authenticating via Keycloak token endpoint...");
+  // Log in through the Keycloak-hosted login page (the password grant is disabled for
+  // the SPA client). The SSO cookie lands in the browser context's cookies.
+  console.log("Authenticating via the Keycloak login page...");
 
-  const tokenUrl = `${KEYCLOAK_URL}/realms/${KEYCLOAK_REALM}/protocol/openid-connect/token`;
-
-  const tokenResponse = await request.post(tokenUrl, {
-    form: {
-      grant_type: "password",
-      client_id: KEYCLOAK_CLIENT_ID,
-      username: TEST_EMAIL,
-      password: TEST_PASSWORD,
-      scope: "openid profile email",
-    },
-  });
-
-  if (!tokenResponse.ok()) {
-    const errorData = await tokenResponse.json().catch(() => ({}));
-    console.error("Token request failed:", errorData);
-    throw new Error(`Authentication failed: ${errorData.error_description || errorData.error || "Unknown error"}`);
-  }
-
-  const tokens = await tokenResponse.json();
-  console.log("Got tokens from Keycloak");
-
-  // Parse the ID token to get user info
-  const idTokenParts = tokens.id_token.split(".");
-  const idTokenPayload = JSON.parse(Buffer.from(idTokenParts[1], "base64").toString());
-
-  // Build the OIDC user object that oidc-client-ts expects
-  const authority = `${KEYCLOAK_URL}/realms/${KEYCLOAK_REALM}`;
-  const storageKey = `oidc.user:${authority}:${KEYCLOAK_CLIENT_ID}`;
-
-  const oidcUser = {
-    access_token: tokens.access_token,
-    token_type: tokens.token_type || "Bearer",
-    id_token: tokens.id_token,
-    refresh_token: tokens.refresh_token,
-    profile: {
-      sub: idTokenPayload.sub,
-      iss: idTokenPayload.iss,
-      aud: idTokenPayload.aud,
-      exp: idTokenPayload.exp,
-      iat: idTokenPayload.iat,
-      email: idTokenPayload.email,
-      name: idTokenPayload.name,
-      preferred_username: idTokenPayload.preferred_username,
-      email_verified: idTokenPayload.email_verified,
-    },
-    expires_at: Math.floor(Date.now() / 1000) + tokens.expires_in,
-    scope: tokens.scope,
-    session_state: tokens.session_state,
-  };
-
-  // Navigate to the app and inject the auth state
-  await page.goto("/");
-
-  // Store the OIDC user in sessionStorage (where oidc-client-ts stores it)
-  await page.evaluate(({ key, value }) => {
-    sessionStorage.setItem(key, JSON.stringify(value));
-  }, { key: storageKey, value: oidcUser });
-
-  console.log("Injected auth tokens into sessionStorage");
-
-  // Reload to pick up the auth state
-  await page.reload();
+  await page.goto("/login");
+  await page.getByRole("button", { name: /continue with email/i }).click();
+  await page.waitForURL(`${KEYCLOAK_URL}/realms/${KEYCLOAK_REALM}/**`, { timeout: 30000 });
+  await page.locator("#username").fill(TEST_EMAIL);
+  await page.locator("#password").fill(TEST_PASSWORD);
+  await page.locator("#kc-login").click();
 
   // Wait for dashboard to load
   await expect(page.getByRole("heading", { name: /dashboard/i })).toBeVisible({ timeout: 15000 });

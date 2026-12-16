@@ -79,9 +79,13 @@ module Oauth
           iid: mr["iid"],
           title: mr["title"],
           state: mr["state"],
+          created_at: mr["created_at"],
           updated_at: mr["updated_at"],
+          merged_at: mr["merged_at"],
+          closed_at: mr["closed_at"],
           web_url: mr["web_url"],
-          author_username: mr.dig("author", "username")
+          author_username: mr.dig("author", "username"),
+          author_id: mr.dig("author", "id")&.to_s
         }
       end
     end
@@ -113,6 +117,7 @@ module Oauth
     # GitLab uses the project's default branch when `ref_name` is omitted; we only send it when present.
     # `all=true` widens results to commits reachable across refs (not just the single-branch history of
     # `ref_name`). Deliberate tradeoff for connector sync; tighten here if we ever need strict default-branch-only slices.
+    # `with_stats=true` makes GitLab return per-commit additions/deletions inline (no extra call).
     def fetch_commits(project_id, ref_name:, since:, per_page: 100)
       ensure_fresh_token!
       rows = gitlab_json_pages(per_page) do |page|
@@ -122,10 +127,12 @@ module Oauth
           req.params["ref_name"] = ref_name if ref_name.present?
           req.params["since"] = since.iso8601
           req.params["all"] = true
+          req.params["with_stats"] = true
         end
       end
 
       rows.map do |commit|
+        stats = commit["stats"]
         {
           "id" => commit["id"],
           "message" => commit["message"],
@@ -134,9 +141,36 @@ module Oauth
           "author" => {
             "name" => commit["author_name"],
             "email" => commit["author_email"]
-          }
+          },
+          # Nil when GitLab omitted stats → caller marks the commit lines_partial, never a fake 0.
+          "additions" => stats&.fetch("additions", nil),
+          "deletions" => stats&.fetch("deletions", nil),
+          "changed_files" => nil,
+          "parent_count" => commit["parent_ids"]&.size
         }
       end
+    end
+
+    # Single-commit stats for the backfill job (the list endpoint's with_stats is per-list, not
+    # retroactive). Returns additions/deletions; raises Oauth::GitlabApiError on failure so the
+    # caller can keep the commit lines_partial — never a fake 0.
+    def fetch_commit_stats(project_id, sha)
+      ensure_fresh_token!
+      raise ArgumentError, "malformed commit sha: #{sha.inspect}" if sha.to_s.strip.empty?
+
+      response = http_client.get("#{API_URL}/projects/#{project_id}/repository/commits/#{sha}") do |req|
+        req.params["stats"] = true
+      end
+      unless response.success?
+        raise Oauth::GitlabApiError, "GitLab commit stats failed (#{response.status}) for #{project_id}@#{sha}"
+      end
+
+      stats = JSON.parse(response.body)["stats"] || {}
+      {
+        additions: stats["additions"].to_i,
+        deletions: stats["deletions"].to_i,
+        changed_files: nil
+      }
     end
 
     private

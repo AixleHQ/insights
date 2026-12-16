@@ -34,6 +34,16 @@ RSpec.describe JwtAuth do
         expect(status).to eq(200)
       end
 
+      it 'skips auth for the inbound-email ingress route' do
+        # The mail provider authenticates with the Action Mailbox ingress password
+        # (HTTP Basic), never a Bearer JWT — this middleware must let it through or
+        # no invoice email can ever be delivered (AIX-821).
+        env = Rack::MockRequest.env_for('/rails/action_mailbox/relay/inbound_emails')
+        status, _headers, _body = middleware.call(env)
+
+        expect(status).to eq(200)
+      end
+
       it 'skips auth for the generic webhook receive route' do
         env = Rack::MockRequest.env_for('/api/v1/webhooks/github/some-connector-id')
         status, _headers, _body = middleware.call(env)

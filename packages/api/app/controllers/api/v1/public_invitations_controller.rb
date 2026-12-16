@@ -26,10 +26,13 @@ module Api
 
         # Check if invitation is still valid
         unless @invitation.active?
-          status = @invitation.revoked? ? "revoked" : "expired"
+          status = if @invitation.accepted? then "already been accepted"
+          elsif @invitation.revoked? then "been revoked"
+          else "expired"
+          end
           return render json: {
             error: "Unprocessable Entity",
-            message: "This invitation has been #{status}"
+            message: "This invitation has #{status}"
           }, status: :unprocessable_content
         end
 

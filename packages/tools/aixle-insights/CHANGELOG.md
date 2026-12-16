@@ -2,6 +2,51 @@
 
 All notable changes to `@aixle/insights` will be documented in this file.
 
+## Unreleased
+
+### Fixed
+
+- **Mid-session project mis-attribution (AIX-538).** Claude and Cursor items are now attributed per item from their own `cwd` remote, so a session that moves between repos (nested repo, worktree, submodule) no longer keeps the first project. An explicit `--project-id` / config `project_id` still wins; an item whose repo has no `origin` or an unknown remote is sent unattributed.
+
+## 1.3.0 — 2026-09-09
+
+Published to the `latest` dist-tag.
+
+**Version realignment, not 130 releases of work.** `@aixle/insights` now carries the
+same version number as the Aixle app release it ships with (`v1.3.0`), replacing the
+package's previously independent `0.x` counter. `0.2.1` → `1.3.0` is a renumbering,
+not a semver-major API break: no exported API, CLI flag, MCP tool name, or config key
+was removed or changed incompatibly in this release. From here on, every final
+production app release publishes a matching npm stable version automatically
+(AIX-756); `-staging` builds keep their own nightly counter.
+
+### Changed
+
+- **User-facing copy is now "Aixle Insights", not "Aixle Insights".** Help text, status and error
+  messages, and the README no longer surface the old internal name. Environment
+  variables are renamed to `AIXLE_INSIGHTS_*`; the `DB90_*` names still work as
+  **deprecated aliases** — if both are set the new name wins, and using a deprecated
+  name prints a warning to stderr. Nothing breaks on upgrade, but migrate your env at
+  your convenience. Validation errors for a missing Keycloak issuer or an invalid
+  `--organization-id` now name only the current variable. (AIX-624)
+- **License corrected to Apache-2.0.** The package was published as MIT by mistake;
+  `LICENSE`, `package.json#license`, and the README license section now all say
+  Apache-2.0. This is a metadata correction to match the intended license — check it
+  against your own dependency policy if you track licenses. (AIX-701)
+
+### Security
+
+- **A local-Keycloak development default can no longer be applied against a production
+  host.** When `AIXLE_INSIGHTS_MCP_USE_LOCAL_KEYCLOAK_DEFAULT` (or `NODE_ENV=development`)
+  would have selected a localhost issuer while the configured ingest host is a real,
+  non-loopback deployment, the local default is now suppressed and a warning naming the
+  responsible variable is emitted. Precedence is explicit issuer > production-host guard
+  > local default, so an intentional `AIXLE_INSIGHTS_KEYCLOAK_ISSUER` still wins.
+  (AIX-337)
+- **Dependency refresh** patching outstanding advisories (`fast-uri`, `qs`, and a
+  transitive `hono` bump). Lockfile-only — no dependency range changed, and no source
+  change was required. (AIX-370, plus a Dependabot `hono` 4.13.0 -> 4.13.7 bump)
+
 ## 0.2.1 — 2026-08-11
 
 Published to the `latest` dist-tag.
@@ -92,6 +137,10 @@ production/staging channel split.
 - **Cursor SQLite readers are hardened against path escapes.** Stores are opened through a single read-only helper that resolves and validates the real path, keeping reads inside the expected root; audit paths are validated before `stat`. (AIX-338)
 - **Dependency CVEs resolved** ahead of the open-source release — full lockfile refresh for the package tree. (AIX-361)
 - README has a new **Security** section (developer guide for the TLS gate model) and a **Troubleshooting** section covering common local-tracking failure modes (401 ingest, fetch-failed, npm-link vs published-version confusion, missing Temporal worker).
+
+### Fixed
+
+- `aixle-insights run` no longer runs forever as an orphan after its parent editor session ends. The MCP server now exits when its stdin stream closes (`"end"`/`"close"`) — the OS-guaranteed signal that the parent process is gone — in addition to the existing `SIGINT`/`SIGTERM` handling, which a parent can't always deliver (e.g. if it was itself killed with `SIGKILL`). (AIX-557)
 
 ### Internal
 

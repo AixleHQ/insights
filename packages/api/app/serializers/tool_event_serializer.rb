@@ -12,7 +12,7 @@ class ToolEventSerializer < BaseSerializer
 
   # Include user association
   attribute :user do |event|
-    if event.user
+    if event.user && !ToolEventAttributes.unattributed_in_project_view?(event, params)
       {
         id: event.user.id,
         email: event.user.email,
@@ -32,6 +32,17 @@ class ToolEventSerializer < BaseSerializer
       }
     elsif event.metadata&.dig("workspace_name").present?
       { name: event.metadata["workspace_name"] }
+    end
+  end
+
+  # Source repository the event was attributed to (a project may have several).
+  attribute :repository do |event|
+    if event.repository
+      {
+        id: event.repository.id,
+        name: event.repository.name,
+        fullName: event.repository.full_name
+      }
     end
   end
 end

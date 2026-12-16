@@ -26,6 +26,11 @@ class UserPolicy < ApplicationPolicy
     same_user?(record) || global_admin?
   end
 
+  # Anyone can acknowledge the welcome screen for their own membership
+  def acknowledge_organization_welcome?
+    same_user?(record) || global_admin?
+  end
+
   # Users can view their own settings
   def settings?
     same_user?(record) || global_admin?

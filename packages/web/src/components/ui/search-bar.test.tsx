@@ -26,7 +26,9 @@ describe("SearchBar", () => {
 
   it("shows shortcut hint when value is empty", () => {
     render(<SearchBar value="" onChange={vi.fn()} shortcutHint="⌘K" />)
-    expect(screen.getByText("⌘K")).toBeInTheDocument()
+    // Global header style: Lucide Command icon + K (not unicode ⌘)
+    expect(screen.getByText("K")).toBeInTheDocument()
+    expect(screen.queryByText("⌘K")).not.toBeInTheDocument()
   })
 
   it("hides shortcut hint and shows clear button when value is present", () => {

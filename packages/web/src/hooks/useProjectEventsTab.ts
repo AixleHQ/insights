@@ -1,25 +1,31 @@
 import { useState, useMemo, useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import {
   useEvents,
   useEventsSummary,
   useExportEvents,
+  EXPORT_FAILED_MESSAGE,
   useCurrentUser,
+  useProjectRepositories,
+  type ProjectRepository,
 } from "@/hooks/useApi";
+import { getApiErrorMessage } from "@/lib/api";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { useEventsPageUpdates } from "@/hooks/useWebSocket";
 import { showEventsUserColumn, type SortField, type SortDirection, riskLevelOrder } from "@/lib/eventAccess";
 import { humanizeToolName, toEventRow } from "@/lib/utils";
 import type { EventFiltersState, EventRow } from "@/components/events";
+import { resolveRepositoryId } from "@/lib/eventRepositoryFilter";
 import type { EventsToolFilterOption } from "@/lib/eventsToolFilters";
-
-const clientTimezone =
-  typeof Intl !== "undefined"
-    ? Intl.DateTimeFormat().resolvedOptions().timeZone
-    : "UTC";
+import { getDashboardTimezone } from "@/lib/display-timezone";
 
 export interface ProjectEventsTab {
+  /** Server-side export row cap (EXPORT_MAX_ROWS); undefined until the summary loads. */
+  exportMaxRows?: number;
   filters: EventFiltersState;
+  /** Project repositories when the project has 2+, else undefined (filter hidden). */
+  repositories: ProjectRepository[] | undefined;
   sort: SortField;
   sortDir: SortDirection;
   page: number;
@@ -31,7 +37,6 @@ export interface ProjectEventsTab {
   drawerOpen: boolean;
   setDrawerOpen: React.Dispatch<React.SetStateAction<boolean>>;
   exportQueued: boolean;
-  exportError: boolean;
   isLoading: boolean;
   isExporting: boolean;
   filteredAndSortedEvents: EventRow[];
@@ -50,10 +55,12 @@ export function useProjectEventsTab({
   projectId,
   orgId,
   currentRole,
+  ownsOrViewsProject = false,
 }: {
   projectId: string;
   orgId: string;
   currentRole: string | null;
+  ownsOrViewsProject?: boolean;
 }): ProjectEventsTab {
   const queryClient = useQueryClient();
   const { data: me } = useCurrentUser();
@@ -71,29 +78,39 @@ export function useProjectEventsTab({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [exportQueued, setExportQueued] = useState(false);
-  const [exportError, setExportError] = useState(false);
+
+  const { data: projectRepos } = useProjectRepositories(projectId);
+  const repositories = projectRepos && projectRepos.length >= 2 ? projectRepos : undefined;
+  const effectiveRepositoryId = resolveRepositoryId(repositories, filters.repositoryId);
 
   const debouncedSearch = useDebouncedValue(filters.search ?? "", 350);
+
+  const dashboardTz = getDashboardTimezone();
 
   const eventsParams = useMemo(
     () => ({
       page,
       per_page: pageSize,
       project_id: projectId,
+      repository_id: effectiveRepositoryId,
       tool_name: filters.tools,
       risk_level: filters.riskLevels,
       event_type: filters.eventTypes,
       start_date: filters.dateFrom,
       end_date: filters.dateTo,
-      tz: clientTimezone,
+      tz: dashboardTz,
       search: debouncedSearch || undefined,
     }),
-    [projectId, page, pageSize, filters.tools, filters.riskLevels, filters.eventTypes, filters.dateFrom, filters.dateTo, debouncedSearch]
+    [projectId, effectiveRepositoryId, page, pageSize, filters.tools, filters.riskLevels, filters.eventTypes, filters.dateFrom, filters.dateTo, debouncedSearch, dashboardTz]
   );
 
   const { data: eventsResponse, isLoading } = useEvents(orgId, eventsParams);
   const { data: eventsSummary } = useEventsSummary(orgId);
-  const { exportEvents, isExporting } = useExportEvents(orgId);
+  const { exportEvents, isExporting } = useExportEvents(orgId, {
+    onQueued: () => setExportQueued(true),
+    onError: () => toast.error(EXPORT_FAILED_MESSAGE),
+    onSettled: () => setExportQueued(false),
+  });
 
   useEventsPageUpdates({
     onNewEvent: () =>
@@ -103,7 +120,7 @@ export function useProjectEventsTab({
   });
 
   const showUserCol =
-    showEventsUserColumn(currentRole) || !!(me?.globalAdmin ?? me?.super_admin);
+    showEventsUserColumn(currentRole, ownsOrViewsProject) || !!(me?.globalAdmin ?? me?.super_admin);
 
   const toolFilterOptions = useMemo<EventsToolFilterOption[]>(() => {
     const byTool = eventsSummary?.byTool;
@@ -185,29 +202,32 @@ export function useProjectEventsTab({
 
   const handleExport = useCallback(async () => {
     setExportQueued(false);
-    setExportError(false);
     const startStr = filters.dateFrom ?? "all";
     const endStr = filters.dateTo ?? new Date().toISOString().split("T")[0];
     try {
-      const result = await exportEvents({
+      await exportEvents({
         tool_name: filters.tools,
         risk_level: filters.riskLevels,
         event_type: filters.eventTypes,
         start_date: filters.dateFrom,
         end_date: filters.dateTo,
         project_id: projectId,
-        tz: clientTimezone,
+        repository_id: effectiveRepositoryId,
+        tz: dashboardTz,
         search: filters.search || undefined,
         filename: `aixle-insights-events-${startStr}-${endStr}.csv`,
-      });
-      if (result?.queued) setExportQueued(true);
-    } catch {
-      setExportError(true);
+      }, { onQueued: () => setExportQueued(true) });
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, EXPORT_FAILED_MESSAGE));
+    } finally {
+      setExportQueued(false);
     }
-  }, [filters, exportEvents, projectId]);
+  }, [filters, exportEvents, projectId, effectiveRepositoryId, dashboardTz]);
 
   return {
-    filters,
+    exportMaxRows: eventsSummary?.exportMaxRows,
+    filters: { ...filters, repositoryId: effectiveRepositoryId },
+    repositories,
     sort,
     sortDir,
     page,
@@ -219,7 +239,6 @@ export function useProjectEventsTab({
     drawerOpen,
     setDrawerOpen,
     exportQueued,
-    exportError,
     isLoading,
     isExporting,
     filteredAndSortedEvents,

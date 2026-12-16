@@ -1,0 +1,346 @@
+{
+  "resourceLogs": [
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "aixle-flow"
+            }
+          },
+          {
+            "key": "aixle_flow.agent.type",
+            "value": {
+              "stringValue": "claude_code"
+            }
+          },
+          {
+            "key": "aixle_flow.session.id",
+            "value": {
+              "stringValue": "sess-1"
+            }
+          },
+          {
+            "key": "aixle_flow.session.type",
+            "value": {
+              "stringValue": "workflow"
+            }
+          },
+          {
+            "key": "aixle_flow.workflow_run.id",
+            "value": {
+              "stringValue": "wr-1"
+            }
+          },
+          {
+            "key": "aixle_flow.company.id",
+            "value": {
+              "stringValue": "company-1"
+            }
+          },
+          {
+            "key": "aixle_flow.project.id",
+            "value": {
+              "stringValue": "flow-proj-1"
+            }
+          },
+          {
+            "key": "aixle_flow.project.name",
+            "value": {
+              "stringValue": "Flow Project"
+            }
+          },
+          {
+            "key": "user.email",
+            "value": {
+              "stringValue": "__EMAIL__"
+            }
+          },
+          {
+            "key": "insights.project.id",
+            "value": {
+              "stringValue": "__PROJECT_ID__"
+            }
+          }
+        ]
+      },
+      "scopeLogs": [
+        {
+          "scope": {
+            "name": "aixle-flow"
+          },
+          "logRecords": [
+            {
+              "timeUnixNano": "__NANOS_0__",
+              "attributes": [
+                {
+                  "key": "event.name",
+                  "value": {
+                    "stringValue": "aixle_flow.llm_call"
+                  }
+                },
+                {
+                  "key": "aixle_flow.llm_call.id",
+                  "value": {
+                    "stringValue": "11111111-1111-4111-8111-111111111111"
+                  }
+                },
+                {
+                  "key": "gen_ai.request.model",
+                  "value": {
+                    "stringValue": "claude-sonnet-4-6"
+                  }
+                },
+                {
+                  "key": "gen_ai.provider.name",
+                  "value": {
+                    "stringValue": "anthropic"
+                  }
+                },
+                {
+                  "key": "aixle_flow.step_run.id",
+                  "value": {
+                    "stringValue": "step-0"
+                  }
+                },
+                {
+                  "key": "aixle_flow.granularity",
+                  "value": {
+                    "stringValue": "call"
+                  }
+                },
+                {
+                  "key": "aixle_flow.source",
+                  "value": {
+                    "stringValue": "cli"
+                  }
+                },
+                {
+                  "key": "aixle_flow.credential.kind",
+                  "value": {
+                    "stringValue": "subscription"
+                  }
+                },
+                {
+                  "key": "aixle_flow.cost.basis",
+                  "value": {
+                    "stringValue": "reported"
+                  }
+                },
+                {
+                  "key": "aixle_flow.duration_ms",
+                  "value": {
+                    "intValue": "1200"
+                  }
+                },
+                {
+                  "key": "aixle_flow.usage.input_tokens",
+                  "value": {
+                    "intValue": "1000"
+                  }
+                },
+                {
+                  "key": "aixle_flow.usage.output_tokens",
+                  "value": {
+                    "intValue": "500"
+                  }
+                },
+                {
+                  "key": "aixle_flow.usage.cache_read_tokens",
+                  "value": {
+                    "intValue": "200"
+                  }
+                },
+                {
+                  "key": "aixle_flow.usage.cache_write_tokens",
+                  "value": {
+                    "intValue": "100"
+                  }
+                },
+                {
+                  "key": "aixle_flow.cost.usd",
+                  "value": {
+                    "doubleValue": 0.0123
+                  }
+                }
+              ]
+            },
+            {
+              "timeUnixNano": "__NANOS_1__",
+              "attributes": [
+                {
+                  "key": "event.name",
+                  "value": {
+                    "stringValue": "aixle_flow.llm_call"
+                  }
+                },
+                {
+                  "key": "aixle_flow.llm_call.id",
+                  "value": {
+                    "stringValue": "22222222-2222-4222-8222-222222222222"
+                  }
+                },
+                {
+                  "key": "gen_ai.request.model",
+                  "value": {
+                    "stringValue": "claude-sonnet-4-6"
+                  }
+                },
+                {
+                  "key": "gen_ai.provider.name",
+                  "value": {
+                    "stringValue": "anthropic"
+                  }
+                },
+                {
+                  "key": "aixle_flow.step_run.id",
+                  "value": {
+                    "stringValue": "step-1"
+                  }
+                },
+                {
+                  "key": "aixle_flow.granularity",
+                  "value": {
+                    "stringValue": "call"
+                  }
+                },
+                {
+                  "key": "aixle_flow.source",
+                  "value": {
+                    "stringValue": "cli"
+                  }
+                },
+                {
+                  "key": "aixle_flow.credential.kind",
+                  "value": {
+                    "stringValue": "subscription"
+                  }
+                },
+                {
+                  "key": "aixle_flow.cost.basis",
+                  "value": {
+                    "stringValue": "unknown"
+                  }
+                },
+                {
+                  "key": "aixle_flow.duration_ms",
+                  "value": {
+                    "intValue": "900"
+                  }
+                },
+                {
+                  "key": "aixle_flow.usage.input_tokens",
+                  "value": {
+                    "intValue": "2000"
+                  }
+                },
+                {
+                  "key": "aixle_flow.usage.output_tokens",
+                  "value": {
+                    "intValue": "800"
+                  }
+                }
+              ]
+            },
+            {
+              "timeUnixNano": "__NANOS_2__",
+              "attributes": [
+                {
+                  "key": "event.name",
+                  "value": {
+                    "stringValue": "aixle_flow.llm_call"
+                  }
+                },
+                {
+                  "key": "aixle_flow.llm_call.id",
+                  "value": {
+                    "stringValue": "33333333-3333-4333-8333-333333333333"
+                  }
+                },
+                {
+                  "key": "gen_ai.request.model",
+                  "value": {
+                    "stringValue": "claude-haiku-4-5"
+                  }
+                },
+                {
+                  "key": "gen_ai.provider.name",
+                  "value": {
+                    "stringValue": "anthropic"
+                  }
+                },
+                {
+                  "key": "aixle_flow.step_run.id",
+                  "value": {
+                    "stringValue": "step-2"
+                  }
+                },
+                {
+                  "key": "aixle_flow.granularity",
+                  "value": {
+                    "stringValue": "call"
+                  }
+                },
+                {
+                  "key": "aixle_flow.source",
+                  "value": {
+                    "stringValue": "cli"
+                  }
+                },
+                {
+                  "key": "aixle_flow.credential.kind",
+                  "value": {
+                    "stringValue": "subscription"
+                  }
+                },
+                {
+                  "key": "aixle_flow.cost.basis",
+                  "value": {
+                    "stringValue": "priced"
+                  }
+                },
+                {
+                  "key": "aixle_flow.duration_ms",
+                  "value": {
+                    "intValue": "400"
+                  }
+                },
+                {
+                  "key": "aixle_flow.usage.input_tokens",
+                  "value": {
+                    "intValue": "300"
+                  }
+                },
+                {
+                  "key": "aixle_flow.usage.output_tokens",
+                  "value": {
+                    "intValue": "100"
+                  }
+                },
+                {
+                  "key": "aixle_flow.usage.cache_read_tokens",
+                  "value": {
+                    "intValue": "0"
+                  }
+                },
+                {
+                  "key": "aixle_flow.usage.cache_write_tokens",
+                  "value": {
+                    "intValue": "0"
+                  }
+                },
+                {
+                  "key": "aixle_flow.cost.usd",
+                  "value": {
+                    "doubleValue": 0.0005
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

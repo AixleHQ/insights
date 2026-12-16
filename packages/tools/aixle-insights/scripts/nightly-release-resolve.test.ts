@@ -1,10 +1,12 @@
 import { describe, it, expect } from "vitest";
 import {
   bumpPatch,
+  compareVersions,
   computeNextVersion,
   findExactMatchTag,
   classifyPhase,
   looksLikeNotFound,
+  assertForwardTarget,
   type ClassifyInput,
 } from "./nightly-release-resolve.js";
 
@@ -41,6 +43,28 @@ describe("bumpPatch", () => {
 
   it("throws on a version with the wrong number of components", () => {
     expect(() => bumpPatch("1.2")).toThrow();
+  });
+});
+
+describe("compareVersions", () => {
+  it("returns negative when a is less than b", () => {
+    expect(compareVersions("0.2.1", "1.3.0")).toBeLessThan(0);
+  });
+
+  it("returns positive when a is greater than b", () => {
+    expect(compareVersions("1.3.0", "0.2.1")).toBeGreaterThan(0);
+  });
+
+  it("returns zero for equal versions", () => {
+    expect(compareVersions("1.3.0", "1.3.0")).toBe(0);
+  });
+
+  it("compares minor before patch when major is equal", () => {
+    expect(compareVersions("1.4.0", "1.3.9")).toBeGreaterThan(0);
+  });
+
+  it("throws on a non-semver string", () => {
+    expect(() => compareVersions("not-a-version", "1.0.0")).toThrow();
   });
 });
 
@@ -166,6 +190,32 @@ describe("classifyPhase", () => {
     );
     expect(stableResult.classification).toBe("ready-to-tag");
     expect(stagingResult.classification).toBe("ready-to-tag");
+  });
+});
+
+describe("assertForwardTarget", () => {
+  it("does not throw on a forward move", () => {
+    expect(() => assertForwardTarget("1.4.0", "1.3.0")).not.toThrow();
+  });
+
+  it("does not throw on an equal version (idempotent re-run, the specific bug being fixed)", () => {
+    // A sibling job in the same workflow run can fail after this version was
+    // already published, and re-running the whole workflow re-resolves at
+    // the SAME target version. That must fall through to the normal
+    // classifier (which correctly resolves it), not hard-fail here.
+    expect(() => assertForwardTarget("1.3.0", "1.3.0")).not.toThrow();
+  });
+
+  it("throws on a backward move", () => {
+    expect(() => assertForwardTarget("1.2.0", "1.3.0")).toThrow(/refusing to move/);
+  });
+
+  it("throws on a version with a leading-zero component", () => {
+    expect(() => assertForwardTarget("01.3.0", "1.0.0")).toThrow(/no leading zeros/);
+  });
+
+  it("throws on a malformed version", () => {
+    expect(() => assertForwardTarget("not-a-version", "1.0.0")).toThrow(/no leading zeros/);
   });
 });
 

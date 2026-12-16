@@ -8,7 +8,8 @@ import {
 } from "react";
 import { useAuth } from "./AuthContext";
 import { useImpersonation } from "./ImpersonationContext";
-import { setCurrentOrganizationId, getAuthToken } from "../lib/api";
+import { setCurrentOrganizationId, getAuthToken, api } from "../lib/api";
+import { DEFAULT_DASHBOARD_TIMEZONE, resolveDashboardTimezone, setDashboardTimezone } from "../lib/display-timezone";
 
 export type MemberRole = "owner" | "member" | "viewer";
 
@@ -20,6 +21,9 @@ export interface Organization {
   description?: string;
   is_active: boolean;
   user_role?: MemberRole;
+  /** Null/undefined until the user has acknowledged the "You're connected" / Link AI tools screen for this membership. */
+  welcomed_at?: string | null;
+  timezone?: string;
 }
 
 // Organization membership derived from API response
@@ -44,6 +48,19 @@ interface OrgContextValue extends OrgState {
   hasRole: (role: string | string[]) => boolean;
   currentMembership: OrganizationMembership | null;
   currentRole: MemberRole | null;
+  /** First organization whose membership hasn't been welcomed yet, or null if none. Viewer memberships are skipped — viewers are never tracked, so the init step is irrelevant to them. */
+  pendingWelcomeOrg: Organization | null;
+  /** Ids of unwelcomed organizations where the user is a viewer; acknowledged silently, without a welcome screen. */
+  pendingViewerWelcomeOrgIds: string[];
+  /** Marks the given organization's membership as welcomed so it stops showing the welcome screen. */
+  acknowledgeWelcome: (orgId: string) => Promise<void>;
+  /**
+   * Marks every currently-unwelcomed membership as welcomed in one action. A user can end up
+   * with several unwelcomed memberships at once (e.g. domain auto-join matching more than one
+   * organization, or a backlog of never-acknowledged memberships) — this collapses them into a
+   * single "You're connected" screen instead of the welcome gate cascading once per org.
+   */
+  acknowledgeAllPendingWelcomes: () => Promise<void>;
 }
 
 const OrgContext = createContext<OrgContextValue | null>(null);
@@ -116,6 +133,10 @@ export function OrgProvider({ children, apiBaseUrl = "/api/v1" }: OrgProviderPro
           description: org.description as string | undefined,
           is_active: org.isActive as boolean,
           user_role: (org.userRole as MemberRole) || "member",
+          welcomed_at: (org.welcomedAt as string | null | undefined) ?? null,
+          timezone: resolveDashboardTimezone(
+            typeof org.timezone === "string" ? org.timezone : undefined,
+          ),
         }));
       const memberships: OrganizationMembership[] = organizations.map((org) => ({
         organization: org,
@@ -171,6 +192,7 @@ export function OrgProvider({ children, apiBaseUrl = "/api/v1" }: OrgProviderPro
 
       // Update the global API client state for X-Organization-ID header
       setCurrentOrganizationId(currentOrg?.id || null);
+      setDashboardTimezone(resolveDashboardTimezone(currentOrg?.timezone));
 
       setState({
         currentOrg,
@@ -200,6 +222,7 @@ export function OrgProvider({ children, apiBaseUrl = "/api/v1" }: OrgProviderPro
     if (isAuthenticated) {
       refreshOrganizations();
     } else {
+      setDashboardTimezone(DEFAULT_DASHBOARD_TIMEZONE);
       setState({
         currentOrg: null,
         organizations: [],
@@ -218,12 +241,56 @@ export function OrgProvider({ children, apiBaseUrl = "/api/v1" }: OrgProviderPro
     setState((prev) => ({ ...prev, currentOrg: org }));
     // Update the global API client state for X-Organization-ID header
     setCurrentOrganizationId(org?.id || null);
+    setDashboardTimezone(resolveDashboardTimezone(org?.timezone));
     if (org) {
       localStorage.setItem(ORG_STORAGE_KEY, org.id);
     } else {
       localStorage.removeItem(ORG_STORAGE_KEY);
     }
   }, []);
+
+  // Mark a membership as welcomed so the welcome screen stops showing for it
+  const acknowledgeWelcome = useCallback(async (orgId: string) => {
+    const response = await api.patch<{ data: { welcomedAt?: string | null } } | undefined>(
+      `/users/me/organizations/${orgId}/welcome`
+    );
+    const welcomedAt = response?.data?.welcomedAt ?? new Date().toISOString();
+    setState((prev) => ({
+      ...prev,
+      organizations: prev.organizations.map((org) =>
+        org.id === orgId ? { ...org, welcomed_at: welcomedAt } : org
+      ),
+    }));
+  }, []);
+
+  const acknowledgeAllPendingWelcomes = useCallback(async () => {
+    const response = await api.patch<{ data: { welcomedAt?: string | null } } | undefined>(
+      "/users/me/organizations/welcome"
+    );
+    const welcomedAt = response?.data?.welcomedAt ?? new Date().toISOString();
+    setState((prev) => {
+      const memberOrgIds = new Set(prev.memberships.map((m) => m.organization.id));
+      return {
+        ...prev,
+        organizations: prev.organizations.map((org) =>
+          !org.welcomed_at && memberOrgIds.has(org.id) ? { ...org, welcomed_at: welcomedAt } : org
+        ),
+      };
+    });
+  }, []);
+
+  const memberOrgIds = new Set(state.memberships.map((m) => m.organization.id));
+  // Role of each membership in its own org (not currentRole: the pending org can differ from the current one)
+  const viewerOrgIds = new Set(
+    state.memberships.filter((m) => m.role === "viewer").map((m) => m.organization.id)
+  );
+  const pendingWelcomeOrg =
+    state.organizations.find(
+      (org) => memberOrgIds.has(org.id) && !org.welcomed_at && !viewerOrgIds.has(org.id)
+    ) || null;
+  const pendingViewerWelcomeOrgIds = state.organizations
+    .filter((org) => viewerOrgIds.has(org.id) && !org.welcomed_at)
+    .map((org) => org.id);
 
   // Get current membership
   const currentMembership = state.currentOrg
@@ -250,6 +317,10 @@ export function OrgProvider({ children, apiBaseUrl = "/api/v1" }: OrgProviderPro
     hasRole,
     currentMembership,
     currentRole,
+    pendingWelcomeOrg,
+    pendingViewerWelcomeOrgIds,
+    acknowledgeWelcome,
+    acknowledgeAllPendingWelcomes,
   };
 
   return <OrgContext.Provider value={value}>{children}</OrgContext.Provider>;

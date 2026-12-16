@@ -23,7 +23,7 @@ export function Login() {
   const [searchParams] = useSearchParams();
   const rawRedirectTarget = searchParams.get("redirect");
   const redirectTarget = isSafeRedirectPath(rawRedirectTarget) ? rawRedirectTarget : null;
-  const { isAuthenticated, isLoading, login } = useAuth();
+  const { isAuthenticated, isLoading, login, loginWithEmail } = useAuth();
 
   useEffect(() => {
     if (isAuthenticated) {
@@ -66,18 +66,17 @@ export function Login() {
             Continue with Google
           </Button>
 
-          {/* Continue with Email — tertiary glass */}
+          {/* Continue with Email (Keycloak-hosted login page) / Passkey */}
           <Button
             type="button"
             size="default"
             variant="outline"
             className="w-full border-border bg-transparent text-foreground/85 backdrop-blur-sm hover:bg-white/5 hover:text-foreground"
-            onClick={() => navigate(AppRoutes.loginEmail)}
+            onClick={() => loginWithEmail(redirectTarget ?? undefined)}
           >
             Continue with Email
           </Button>
 
-          {/* Continue with Passkey — coming soon */}
           <Button
             type="button"
             size="default"

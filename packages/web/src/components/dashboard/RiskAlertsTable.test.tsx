@@ -65,12 +65,12 @@ describe("RiskAlertsTable — project/period scope subtitle", () => {
     expect(screen.queryByText(/Risk alerts/)).not.toBeInTheDocument();
   });
 
-  it("shows the org-wide scope label when no project is selected", () => {
+  it("does not show a scope label when no project is selected", () => {
     render(<RiskAlertsTable orgId="org1" projects={[{ id: "p1", name: "Aixle Insights" }]} />);
-    expect(screen.getByText("Risk alerts across your organization")).toBeInTheDocument();
+    expect(screen.queryByText("Risk alerts across your organization")).not.toBeInTheDocument();
   });
 
-  it("shows the selected project's name combined with the period", () => {
+  it("never shows a subtitle even when a project is selected", () => {
     render(
       <RiskAlertsTable
         orgId="org1"
@@ -79,6 +79,6 @@ describe("RiskAlertsTable — project/period scope subtitle", () => {
         period={{ type: "month", value: "2026-07" }}
       />
     );
-    expect(screen.getByText(/Risk alerts for Aixle Insights · July 2026/)).toBeInTheDocument();
+    expect(screen.queryByText(/Risk alerts for Aixle Insights/)).not.toBeInTheDocument();
   });
 });

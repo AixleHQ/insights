@@ -1,28 +1,20 @@
-import { useState, useCallback, useMemo } from "react";
-import { useSearchParams } from "react-router-dom";
-import { Activity, DollarSign, AlertTriangle, Users } from "lucide-react";
+import { useMemo, useState } from "react";
+import { useSearchParams, Link } from "react-router-dom";
+import { Download } from "lucide-react";
 import { useOrg } from "@/contexts/OrgContext";
-import { useOverviewStats, useActiveUsers, useDailyStats, useEvents, useProjects, useOrganizationMembers, clientTimezone } from "@/hooks/useApi";
+import { useBillingSummary, useBillingByProvider, useProjects } from "@/hooks/useApi";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { ViewerDashboardEmptyState } from "@/components/dashboard/ViewerDashboardEmptyState";
+import { getViewerStatus } from "@/lib/dashboardRoles";
 import {
-  MetricCard,
-  MetricGrid,
-  CostTrendChart,
-  ActivityFeed,
-  TopToolsChart,
-  ToolInsightsSection,
-  WeeklyToolUsageChart,
-  RiskAlertsTable,
   ProjectFilterDropdown,
   MemberPeriodSelect,
+  SectionNav,
+  ConnectDataPrompt,
   type MemberPeriod,
-  type DailyCostData,
-  type ActivityEvent,
-  type ToolUsageData,
+  type SectionNavItem,
 } from "@/components/dashboard";
-import { EventDrawer } from "@/components/events";
-import { TabNav } from "@/components/ui/tab-nav";
-import { Card, CardContent } from "@/components/ui/card";
-import { ErrorState } from "@/components/ui/error-state";
 import {
   Select,
   SelectContent,
@@ -31,15 +23,49 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { MemberDashboard } from "@/pages/MemberDashboard";
-import { StatCardSkeleton } from "@/components/ui/skeletons";
-import { formatCost, formatCount, formatTokens, periodLabel } from "@/lib/formatters";
+import { InsightsTab } from "@/pages/dashboard/insights/InsightsTab";
+import { TrustLegend } from "@/pages/dashboard/insights/TrustLegend";
 import { type DashboardPeriod } from "@/lib/types";
-import { currentMonth, getLast12Months, isCurrentMonth, periodToDateRange } from "@/lib/dashboardUtils";
+import { getLast12Months, periodToDateRange } from "@/lib/dashboardUtils";
 import { AppRoutes } from "@/lib/routes";
+import { cn, humanizeToolName } from "@/lib/utils";
 
-// Active Members intentionally uses a fixed rolling window, not the month filter,
-// so the number stays stable while users explore historical months.
-const ACTIVE_USERS_WINDOW_DAYS = 7;
+// Compact segmented pill toggle matching the prototype's Team/Personal control:
+// a rounded track with a filled active segment. Rendered as tabs for a11y.
+function PillToggle<T extends string>({
+  value,
+  options,
+  onChange,
+}: {
+  value: T;
+  options: { label: string; value: T }[];
+  onChange: (v: T) => void;
+}) {
+  return (
+    <div role="tablist" className="inline-flex items-center gap-1 rounded-full border bg-muted/40 p-1">
+      {options.map((opt) => {
+        const active = opt.value === value;
+        return (
+          <button
+            key={opt.value}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            onClick={() => onChange(opt.value)}
+            className={cn(
+              "rounded-full px-4 py-1 text-sm font-medium transition-colors",
+              active
+                ? "bg-primary text-primary-foreground shadow-sm"
+                : "text-muted-foreground hover:text-foreground"
+            )}
+          >
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 function PeriodSelector({
   value,
@@ -73,329 +99,230 @@ function PeriodSelector({
   );
 }
 
+// Provider (vendor) filter for the Team tab — the real control that replaced the old
+// disabled "All Sources" stub. Options come from the org's own provider spend; selecting
+// one narrows the whole Team dashboard to that vendor's billing rows (summary, attribution,
+// trend, model economics). Event/risk KPIs stay org-wide (tool_events carry no provider).
+function ProviderSelect({
+  value,
+  options,
+  onChange,
+}: {
+  value: string | undefined;
+  options: string[];
+  onChange: (v: string | undefined) => void;
+}) {
+  return (
+    <Select value={value ?? "all"} onValueChange={(v) => onChange(v === "all" ? undefined : v)}>
+      <SelectTrigger className="w-40" aria-label="Provider filter">
+        <SelectValue placeholder="All Providers" />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value="all">All Providers</SelectItem>
+        {options.map((p) => (
+          <SelectItem key={p} value={p}>
+            {humanizeToolName(p)}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+// Right-edge section navigator anchors. Ids must match the section wrappers in
+// InsightsTab (Team) and MemberDashboard (Personal).
+const TEAM_SECTIONS: SectionNavItem[] = [
+  { id: "period-totals", label: "Overview" },
+  { id: "charts", label: "Charts" },
+  { id: "billing-models", label: "Billing models" },
+  { id: "sources-coverage", label: "Sources" },
+  { id: "attribution", label: "Billing attribution" },
+  { id: "economics", label: "Token economics" },
+  { id: "risk-alerts", label: "Risk alerts" },
+];
+
+const PERSONAL_SECTIONS: SectionNavItem[] = [
+  { id: "overview", label: "Overview" },
+  { id: "cost-profile", label: "Cost profile" },
+  { id: "activity", label: "Events" },
+  { id: "usage", label: "Usage by tool" },
+  { id: "workspace", label: "Projects & tools" },
+]
+
+const DEFAULT_TEAM_PERIOD: DashboardPeriod = { type: "all_time" };
+
+// FLOW-60: viewers get an empty state before the body mounts, so the billing hooks
+// (403 for non-owners) are never called and the Personal tab is never rendered.
 export function OrgDashboard() {
-  const { currentOrg } = useOrg();
+  const { currentOrg, currentRole } = useOrg();
+  const { data: projects, isLoading: projectsLoading } = useProjects(currentOrg?.id || "");
+  const viewerStatus = getViewerStatus({ orgRole: currentRole, projects, projectsLoading });
+
+  if (viewerStatus === "loading") {
+    return (
+      <div className="space-y-6" data-testid="dashboard-loading">
+        <Skeleton className="h-8 w-48" />
+        <Skeleton className="h-64 w-full" />
+      </div>
+    );
+  }
+  if (viewerStatus === "viewer") return <ViewerDashboardEmptyState />;
+  return <OrgDashboardContent />;
+}
+
+function OrgDashboardContent() {
+  const { currentOrg, hasRole } = useOrg();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  // AIX-381: every org role (including plain members) gets the Team/Personal
-  // tabs; the Team tab reads org-scoped stats, which the API allows any member.
-  const activeTab = (searchParams.get("tab") as "team" | "personal") ?? "team";
-
   const [selectedProjectId, setSelectedProjectId] = useState<string | undefined>();
-  const [selectedPeriod, setSelectedPeriod] = useState<DashboardPeriod>({
-    type: "month",
-    value: currentMonth(),
-  });
-  // Personal tab keeps its own scope (rolling-day windows) but its filter bar is
-  // rendered from this shared header so the chrome matches the Team tab (AIX-607).
+  const [selectedPeriod, setSelectedPeriod] = useState<DashboardPeriod>(DEFAULT_TEAM_PERIOD);
+  const [selectedProvider, setSelectedProvider] = useState<string | undefined>();
   const [personalPeriod, setPersonalPeriod] = useState<MemberPeriod>("30d");
   const [personalProjectId, setPersonalProjectId] = useState<string | undefined>();
 
   const orgId = currentOrg?.id || "";
   const { data: projects } = useProjects(orgId);
-  const isAllTime = selectedPeriod.type === "all_time";
-  // AIX-496: the Cost Trend chart has its own Last 7/30 Days window, which should
-  // stay a true trailing window (crossing into the previous month if needed) when the
-  // current month is selected — only historical months stay clamped to the calendar month.
-  const isCurrentMonthSelected = selectedPeriod.type === "month" && isCurrentMonth(selectedPeriod.value);
-  const dailyStatsPeriod = isCurrentMonthSelected ? undefined : selectedPeriod;
 
-  const { data: members } = useOrganizationMembers(orgId);
-  // AIX-530: selectedProjectId belongs to whichever org it was picked under.
-  // Switching orgs must clear it, or dashboard requests keep scoping to a
-  // project that doesn't belong to the newly selected org, causing 404s.
+  // AIX-843: only org owners and project owners see the Team tab.
+  const isOrgOwner = hasRole("owner");
+  const ownedProjects = isOrgOwner
+    ? (projects ?? [])
+    : (projects?.filter((p) => p.currentUserRole === "owner") ?? []);
+  // canSeeTeamTab stays true while projects are loading to avoid flicker for org owners.
+  const canSeeTeamTab = isOrgOwner || projects === undefined || ownedProjects.length > 0;
+  const activeTab: "team" | "personal" =
+    !canSeeTeamTab ? "personal" : ((searchParams.get("tab") as "team" | "personal") ?? "team");
+
+  // AIX-843: non-org-owners must always scope to a project — default to their first
+  // owned project when nothing is explicitly selected so stats requests never hit 403.
+  const effectiveProjectId = !isOrgOwner && !selectedProjectId && ownedProjects.length > 0
+    ? ownedProjects[0].id
+    : selectedProjectId;
+
+  // Switching orgs must clear a project picked under the previous org (AIX-530).
   const [prevOrgId, setPrevOrgId] = useState(orgId);
   if (orgId !== prevOrgId) {
     setPrevOrgId(orgId);
     setSelectedProjectId(undefined);
+    setSelectedProvider(undefined);
     setPersonalProjectId(undefined);
   }
 
-  const { data: stats, isLoading: isLoadingStats, isError: isErrorStats, refetch: refetchStats } = useOverviewStats(orgId, selectedProjectId, selectedPeriod);
-  // Active Members is intentionally pinned to a rolling window, not the month selector.
-  const { data: activeUsersData } = useActiveUsers(orgId, selectedProjectId, ACTIVE_USERS_WINDOW_DAYS);
-  const { data: dailyData, isLoading: isLoadingDaily, isError: isErrorDaily, refetch: refetchDaily } = useDailyStats(
-    orgId,
-    dailyStatsPeriod,
-    30,
-    isAllTime ? "month" : undefined,
-    selectedProjectId,
-  );
-  const eventsFilters = useMemo(
-    () => ({
-      per_page: 10,
-      ...(selectedProjectId ? { project_id: selectedProjectId } : {}),
-      ...periodToDateRange(selectedPeriod),
-      tz: clientTimezone,
-    }),
-    [selectedProjectId, selectedPeriod],
+  const { start_date, end_date } = periodToDateRange(selectedPeriod);
+  const summary = useBillingSummary(orgId, start_date, end_date, effectiveProjectId, selectedProvider);
+
+  // Provider dropdown options come from the org's unfiltered provider spend over the period,
+  // so the list is the vendors that actually have billing rows (never a hardcoded roster). Project-scoped
+  // when a project is selected: a project owner is only authorized for billing with their project_id.
+  const providerSpend = useBillingByProvider(orgId, start_date, end_date, effectiveProjectId);
+  const providerOptions = useMemo(
+    () => [...new Set((providerSpend.data?.data ?? []).map((p) => p.provider))].sort(),
+    [providerSpend.data]
   );
 
-  const activityViewAllTo = useMemo(() => {
-    const { start_date, end_date } = periodToDateRange(selectedPeriod);
-    const params = new URLSearchParams({
-      ...(selectedProjectId ? { project_id: selectedProjectId } : {}),
-      ...(start_date ? { date_from: start_date } : {}),
-      ...(end_date ? { date_to: end_date } : {}),
-    });
-    const query = params.toString();
-    return query ? `${AppRoutes.events.root}?${query}` : AppRoutes.events.root;
-  }, [selectedProjectId, selectedPeriod]);
-  const { data: eventsResponse, isLoading: isLoadingEvents, isError: isErrorEvents, refetch: refetchEvents } = useEvents(orgId, eventsFilters);
+  // Reset appears only when a filter differs from its default, so a narrowed view is always
+  // visible as such (§1.1 rule 2/3). Team and Personal own separate filter state.
+  const teamFiltersDirty =
+    selectedProjectId != null || selectedProvider != null || selectedPeriod.type !== "all_time";
+  const personalFiltersDirty = personalProjectId != null || personalPeriod !== "30d";
+  const filtersDirty = activeTab === "team" ? teamFiltersDirty : personalFiltersDirty;
 
-  const chartData: DailyCostData[] = dailyData?.data?.map((d) => ({
-    date: d.date,
-    cost: d.cost_usd,
-    events: d.event_count,
-  })) || [];
-
-  const toolUsage: ToolUsageData[] = dailyData?.tool_breakdown?.map((t) => ({
-    tool_name: t.tool_name,
-    event_count: t.event_count,
-    total_cost: t.cost_usd,
-  })) || [];
-
-  const events: ActivityEvent[] = useMemo(
-    () =>
-      eventsResponse?.data?.map((e) => ({
-        id: e.id,
-        tool_name: e.toolName,
-        event_type: e.eventType,
-        attribution: e.attribution,
-        risk_level: e.riskLevel,
-        cost_usd: e.costUsd,
-        created_at: e.occurredAt || e.createdAt,
-        user: e.user ? { email: e.user.email } : undefined,
-        project: e.project ? { name: e.project.name } : undefined,
-      })) || [],
-    [eventsResponse?.data]
-  );
-
-  const activitySubtitle = useMemo(() => {
-    const period = periodLabel(selectedPeriod);
-    let base: string;
-    if (!selectedProjectId) base = "Latest events across your organization";
-    else if (selectedProjectId === "none") base = "Latest events not assigned to a project";
-    else {
-      const name = projects?.find((p) => p.id === selectedProjectId)?.name;
-      base = name ? `Latest events in ${name}` : "Latest events for the selected project";
+  const resetFilters = () => {
+    if (activeTab === "team") {
+      setSelectedProjectId(undefined);
+      setSelectedProvider(undefined);
+      setSelectedPeriod(DEFAULT_TEAM_PERIOD);
+    } else {
+      setPersonalProjectId(undefined);
+      setPersonalPeriod("30d");
     }
-    return `${base} · ${period}`;
-  }, [selectedProjectId, selectedPeriod, projects]);
-
-  const [toolInsightsDays, setToolInsightsDays] = useState(30);
-
-  const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
-  const [drawerOpen, setDrawerOpen] = useState(false);
-
-  const handleEventClick = useCallback((eventId: string) => {
-    setSelectedEventId(eventId);
-    setDrawerOpen(true);
-  }, []);
-
-  const handleNavigate = useCallback(
-    (direction: "prev" | "next") => {
-      if (!selectedEventId) return;
-      const currentIndex = events.findIndex((e) => e.id === selectedEventId);
-      if (currentIndex === -1) return;
-      const newIndex = direction === "prev" ? currentIndex - 1 : currentIndex + 1;
-      if (newIndex >= 0 && newIndex < events.length) {
-        setSelectedEventId(events[newIndex].id);
-      }
-    },
-    [selectedEventId, events]
-  );
-
-  const selectedEventIndex = selectedEventId
-    ? events.findIndex((e) => e.id === selectedEventId)
-    : -1;
-
-  const periodDesc = periodLabel(selectedPeriod);
-  const activeMembers = activeUsersData?.active_users ?? 0;
-  const totalMembers = members?.length ?? 0;
-  const eventsSubtitle = periodDesc;
-  const costSubtitle =
-    isAllTime && stats
-      ? `All time - ${formatCost(stats.total_cost_usd ?? 0)}`
-      : periodDesc;
-  const riskSubtitle = `${formatTokens(stats?.total_tokens_in ?? 0)} In · ${formatTokens(stats?.total_tokens_out ?? 0)} Out`;
-  const activeMembersSubtitle = `Last ${ACTIVE_USERS_WINDOW_DAYS} days`;
+  };
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="type-h2">Dashboard</h1>
-          <p className="text-sm text-muted-foreground">
-            Tool usage and cost overview for {currentOrg?.name || "your organization"}
-          </p>
-        </div>
-        <div className="flex items-center gap-3">
-          {activeTab === "team" ? (
-            <>
-              <ProjectFilterDropdown
-                orgId={orgId}
-                value={selectedProjectId}
-                onChange={setSelectedProjectId}
-                allLabel="All Projects"
-              />
-              <PeriodSelector value={selectedPeriod} onChange={setSelectedPeriod} />
-            </>
-          ) : (
-            <>
-              <ProjectFilterDropdown
-                orgId={orgId}
-                value={personalProjectId}
-                onChange={setPersonalProjectId}
-              />
-              <MemberPeriodSelect value={personalPeriod} onChange={setPersonalPeriod} />
-            </>
-          )}
-          <TabNav
-            tabs={[
-              { label: "Team", key: "team" },
-              { label: "Personal", key: "personal" },
-            ]}
-            variant="default"
-            activeTab={activeTab}
-            onChange={(v) => setSearchParams({ tab: v })}
-          />
+    <div className="insights-surface space-y-6">
+      <div className="sticky top-0 z-20 -mx-4 space-y-4 border-b border-border bg-background/95 px-4 py-4 backdrop-blur supports-[backdrop-filter]:bg-background/80 md:-mx-6 md:px-6">
+        <div className="flex items-center justify-between">
+          <div>
+            <div className="flex items-center gap-2">
+              <h1 className="type-h2">Dashboard</h1>
+              {activeTab === "team" && <TrustLegend />}
+            </div>
+            <p className="text-sm text-muted-foreground">
+              Tool usage and cost overview for {currentOrg?.name || "your organization"}
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            {activeTab === "team" ? (
+              <>
+                <ProjectFilterDropdown
+                  orgId={orgId}
+                  value={effectiveProjectId}
+                  onChange={setSelectedProjectId}
+                  allLabel="All Projects"
+                  {...(!isOrgOwner && { projects: ownedProjects, hideAllOption: true })}
+                />
+                <PeriodSelector value={selectedPeriod} onChange={setSelectedPeriod} />
+                <ProviderSelect
+                  value={selectedProvider}
+                  options={providerOptions}
+                  onChange={setSelectedProvider}
+                />
+              </>
+            ) : (
+              <>
+                <ProjectFilterDropdown
+                  orgId={orgId}
+                  value={personalProjectId}
+                  onChange={setPersonalProjectId}
+                />
+                <MemberPeriodSelect value={personalPeriod} onChange={setPersonalPeriod} />
+              </>
+            )}
+            {filtersDirty && (
+              <Button variant="ghost" size="sm" onClick={resetFilters}>
+                Reset
+              </Button>
+            )}
+            {isOrgOwner && (
+              <Button asChild variant="outline" size="sm">
+                <Link to={AppRoutes.exports}>
+                  <Download className="size-4" />
+                  Export
+                </Link>
+              </Button>
+            )}
+          </div>
         </div>
       </div>
 
+      {/* Team/Personal toggle lives in page content (owner and project-owner only), not pinned. */}
+      {canSeeTeamTab && (
+        <PillToggle
+          value={activeTab}
+          options={[
+            { label: "Team", value: "team" },
+            { label: "Personal", value: "personal" },
+          ]}
+          onChange={(v) => setSearchParams({ tab: v })}
+        />
+      )}
+
+      <ConnectDataPrompt orgId={orgId} />
+
       {activeTab === "personal" ? (
         <MemberDashboard hideHeader period={personalPeriod} projectId={personalProjectId} />
-      ) : selectedProjectId &&
-        !isLoadingStats &&
-        !stats?.total_events ? (
-        <div className="flex h-64 items-center justify-center rounded-lg border border-dashed text-sm text-muted-foreground">
-          {selectedProjectId === "none"
-            ? "No unattributed events in this period."
-            : "No data for the selected project in this period."}
-        </div>
       ) : (
-        <>
-          {isErrorStats ? (
-            <Card>
-              <CardContent className="py-6">
-                <ErrorState
-                  title="Could not load stats"
-                  description="Something went wrong fetching the dashboard metrics."
-                  onRetry={() => refetchStats()}
-                />
-              </CardContent>
-            </Card>
-          ) : (
-            <MetricGrid className="lg:grid-cols-4 xl:grid-cols-4">
-              {isLoadingStats ? (
-                <>
-                  <StatCardSkeleton showDescription />
-                  <StatCardSkeleton showDescription />
-                  <StatCardSkeleton showDescription />
-                  <StatCardSkeleton showDescription />
-                </>
-              ) : (
-                <>
-                  <MetricCard
-                    title="Total Events"
-                    value={stats?.total_events ?? 0}
-                    format="number"
-                    icon={<Activity className="size-5" />}
-                    description={eventsSubtitle}
-                  />
-                  <MetricCard
-                    title="Total Cost"
-                    value={stats?.total_cost_usd ?? 0}
-                    format="currency"
-                    icon={<DollarSign className="size-5" />}
-                    description={costSubtitle}
-                  />
-                  <MetricCard
-                    title="Risk Alerts"
-                    value={stats?.risk_alerts ?? 0}
-                    format="number"
-                    icon={<AlertTriangle className="size-5" />}
-                    description={riskSubtitle}
-                  />
-                  <MetricCard
-                    title="Active Members"
-                    value={
-                      totalMembers > 0
-                        ? `${formatCount(activeMembers)}/${formatCount(totalMembers)}`
-                        : formatCount(activeMembers)
-                    }
-                    icon={<Users className="size-5" />}
-                    description={activeMembersSubtitle}
-                  />
-                </>
-              )}
-            </MetricGrid>
-          )}
-
-          <WeeklyToolUsageChart
-            orgId={orgId}
-            projectId={selectedProjectId}
-            projects={projects}
-            externalPeriod={selectedPeriod}
-          />
-
-          <RiskAlertsTable
-            orgId={orgId}
-            projectId={selectedProjectId}
-            projects={projects}
-            period={selectedPeriod}
-          />
-
-          <div className="grid gap-4 grid-cols-1 lg:grid-cols-2">
-            <CostTrendChart
-              data={chartData}
-              isLoading={isLoadingDaily}
-              isError={isErrorDaily}
-              onRetry={() => refetchDaily()}
-              allTime={isAllTime}
-              monthScoped={selectedPeriod.type === "month" && !isCurrentMonthSelected}
-              projectId={selectedProjectId}
-              projects={projects}
-            />
-            <ActivityFeed
-              subtitle={activitySubtitle}
-              events={events}
-              isLoading={isLoadingEvents}
-              isError={isErrorEvents}
-              onRetry={() => refetchEvents()}
-              onEventClick={handleEventClick}
-              selectedEventId={selectedEventId}
-              viewAllTo={activityViewAllTo}
-            />
-          </div>
-
-          <TopToolsChart
-            data={toolUsage}
-            isLoading={isLoadingDaily}
-            isError={isErrorDaily}
-            onRetry={() => refetchDaily()}
-            periodDesc={periodLabel(selectedPeriod)}
-            projectId={selectedProjectId}
-            projects={projects}
-          />
-
-          <ToolInsightsSection
-            orgId={orgId}
-            days={toolInsightsDays}
-            onDaysChange={setToolInsightsDays}
-            projectId={selectedProjectId}
-          />
-
-          <EventDrawer
-            eventId={selectedEventId}
-            open={drawerOpen}
-            onOpenChange={setDrawerOpen}
-            onNavigate={handleNavigate}
-            hasPrev={selectedEventIndex > 0}
-            hasNext={selectedEventIndex < events.length - 1}
-          />
-        </>
+        <InsightsTab
+          orgId={orgId}
+          summary={summary.data}
+          isLoading={summary.isLoading}
+          projectId={effectiveProjectId}
+          period={selectedPeriod}
+          provider={selectedProvider}
+        />
       )}
+
+      <SectionNav sections={activeTab === "personal" ? PERSONAL_SECTIONS : TEAM_SECTIONS} />
     </div>
   );
 }

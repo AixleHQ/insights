@@ -54,16 +54,30 @@ module Oauth
         end
       end
 
-      rows.map do |pull_request|
-        {
-          id: pull_request["id"],
-          title: pull_request["title"],
-          state: pull_request["state"],
-          updated_at: pull_request["updated_on"],
-          web_url: pull_request.dig("links", "html", "href"),
-          author_username: pull_request.dig("author", "nickname") || pull_request.dig("author", "display_name")
-        }
-      end
+      rows.map { |pull_request| self.class.normalize_pull_request(pull_request) }
+    end
+
+    # Bitbucket PRs carry created_on/updated_on only. A MERGED/DECLINED/SUPERSEDED PR has no
+    # dedicated close timestamp, so closed_at (and merged_at for MERGED) is closed_on when the
+    # API returns it, else updated_on — the last change of a closed PR is its close.
+    CLOSED_PR_STATES = %w[MERGED DECLINED SUPERSEDED].freeze
+
+    def self.normalize_pull_request(pull_request)
+      state = pull_request["state"]
+      closed_at = (pull_request["closed_on"] || pull_request["updated_on"]) if CLOSED_PR_STATES.include?(state)
+      {
+        id: pull_request["id"],
+        title: pull_request["title"],
+        state: state,
+        created_at: pull_request["created_on"],
+        updated_at: pull_request["updated_on"],
+        merged_at: (closed_at if state == "MERGED"),
+        closed_at: closed_at,
+        web_url: pull_request.dig("links", "html", "href"),
+        author_username: pull_request.dig("author", "nickname") || pull_request.dig("author", "display_name"),
+        author_account_id: pull_request.dig("author", "account_id"),
+        author_uuid: pull_request.dig("author", "uuid")
+      }
     end
 
     def fetch_pipelines(workspace, repo_slug, updated_after:, per_page: 100)
@@ -116,8 +130,11 @@ module Oauth
           "url" => commit.dig("links", "html", "href"),
           "author" => {
             "name" => commit.dig("author", "user", "display_name") || commit.dig("author", "raw")&.split("<")&.first&.strip,
-            "email" => self.class.extract_email(commit.dig("author", "raw"))
-          }
+            "email" => self.class.extract_email(commit.dig("author", "raw")),
+            "account_id" => commit.dig("author", "user", "account_id"),
+            "uuid" => commit.dig("author", "user", "uuid")
+          },
+          "parent_count" => commit["parents"]&.size
         }
       end
     end
@@ -183,6 +200,47 @@ module Oauth
 
       match = raw_author.match(/<(.+)>/)
       match ? match[1].downcase : nil
+    end
+
+    # Per-commit line stats via the diffstat endpoint (Bitbucket's /commits list has no inline
+    # stats). Sums lines_added/lines_removed across changed files; changed_files is the file count.
+    # A diff over more than one page (pagelen 100 files) is followed through `next` up to
+    # MAX_DIFFSTAT_PAGES; if pages remain after that, the partial sums are returned with
+    # lines_partial: true — never stored as an exact but truncated count. Each page is one API call
+    # and is reported in :calls so the caller can charge its per-repo budget.
+    # Raises Oauth::BitbucketApiError on failure so the caller can mark the commit partial and
+    # continue — never a fake 0.
+    MAX_DIFFSTAT_PAGES = 5
+
+    def fetch_diffstat(workspace, repo_slug, sha)
+      ensure_fresh_token!
+      raise ArgumentError, "malformed commit sha: #{sha.inspect}" if sha.to_s.strip.empty?
+
+      url = "#{API_URL}/repositories/#{workspace}/#{repo_slug}/diffstat/#{sha}"
+      params = { "pagelen" => 100 }
+      files = []
+      calls = 0
+      while url && calls < MAX_DIFFSTAT_PAGES
+        response = http_client.get(url) { |req| params.each { |k, v| req.params[k] = v } }
+        calls += 1
+        unless response.success?
+          raise Oauth::BitbucketApiError, "Bitbucket diffstat failed (#{response.status}) for #{workspace}/#{repo_slug}@#{sha}"
+        end
+
+        data = JSON.parse(response.body)
+        files.concat(data.fetch("values", []))
+        url = data["next"].presence
+        params = {} # `next` already carries the page and pagelen
+      end
+
+      stats = {
+        additions: files.sum { |f| f["lines_added"].to_i },
+        deletions: files.sum { |f| f["lines_removed"].to_i },
+        changed_files: files.size,
+        calls: calls
+      }
+      stats[:lines_partial] = true if url
+      stats
     end
 
     private

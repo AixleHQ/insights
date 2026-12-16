@@ -1,0 +1,30 @@
+{
+  "id": "7b8c9d0e-1f2a-3b4c-5d6e-7f8091a2b3c4",
+  "ingest_channel": "provider_sync",
+  "schema_version": "v2",
+  "prompt_id": null,
+  "occurred_at": "2026-06-24T00:00:00Z",
+  "organization_id": "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9",
+  "user_id": null,
+  "principal_resolution": "unresolved",
+  "project_id": null,
+  "repository_id": null,
+  "tool_name": "github_copilot",
+  "event_type": "completion",
+  "model": "default",
+  "aggregation_level": "conversation",
+  "tokens_in": 0,
+  "tokens_out": 0,
+  "tokens_total": 0,
+  "cache_read_tokens": 0,
+  "cache_write_tokens": 0,
+  "duration_ms": null,
+  "cost_usd": null,
+  "cost_source": "server_estimated",
+  "created_at": "2026-06-25T02:00:00Z",
+  "metadata": {
+    "external_id": "copilot:2024-06-24:vscode:python",
+    "cost_model": "copilot_seat",
+    "scannable": false
+  }
+}

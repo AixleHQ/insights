@@ -14,6 +14,7 @@ afterEach(() => {
   delete process.env.DB90_KEYCLOAK_ISSUER;
   delete process.env.AIXLE_INSIGHTS_KEYCLOAK_ISSUER;
   delete process.env.KEYCLOAK_ISSUER;
+  delete process.env.KEYCLOAK_CLIENT_ID;
   delete process.env.DB90_KEYCLOAK_CLIENT_ID;
   delete process.env.AIXLE_INSIGHTS_KEYCLOAK_CLIENT_ID;
 });
@@ -264,5 +265,16 @@ describe("defaultKeycloakClientId", () => {
   it("falls back to the deprecated DB90_KEYCLOAK_CLIENT_ID when the current name is unset", () => {
     process.env.DB90_KEYCLOAK_CLIENT_ID = "deprecated-client";
     expect(defaultKeycloakClientId()).toBe("deprecated-client");
+  });
+
+  it("prefers KEYCLOAK_CLIENT_ID over the legacy DB90_ env var", () => {
+    process.env.KEYCLOAK_CLIENT_ID = "new-client";
+    process.env.DB90_KEYCLOAK_CLIENT_ID = "legacy-client";
+    expect(defaultKeycloakClientId()).toBe("new-client");
+  });
+
+  it("falls back to DB90_KEYCLOAK_CLIENT_ID when KEYCLOAK_CLIENT_ID is unset", () => {
+    process.env.DB90_KEYCLOAK_CLIENT_ID = "legacy-client";
+    expect(defaultKeycloakClientId()).toBe("legacy-client");
   });
 });

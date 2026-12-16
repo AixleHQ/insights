@@ -52,6 +52,17 @@ RSpec.describe "Api::V1::OpenrouterTraces", type: :request do
          headers: { "Content-Type" => "application/json" }.merge(headers)
   end
 
+  def signed_headers(body, secret, prefix: "")
+    {
+      "Content-Type" => "application/json",
+      "X-Openrouter-Signature" => "#{prefix}#{OpenSSL::HMAC.hexdigest('SHA256', secret, body)}"
+    }
+  end
+
+  def post_raw(body, headers:, token: webhook_token)
+    post "/api/v1/webhooks/openrouter_traces/#{token}", params: body, headers: headers
+  end
+
   before { connector }
 
   describe "POST /api/v1/webhooks/openrouter_traces/:webhook_token" do
@@ -91,40 +102,128 @@ RSpec.describe "Api::V1::OpenrouterTraces", type: :request do
 
     context "when the HMAC secret is set on the connector" do
       let(:secret) { "webhook-shared-secret" }
+      let(:body) { valid_payload.to_json }
 
-      before { connector.update!(webhook_secret: secret) }
+      before do
+        connector.update!(webhook_secret: secret)
+        allow(OpenrouterTraceJob).to receive(:perform_async)
+      end
 
-      it "returns 202 when the secret header matches" do
-        post "/api/v1/webhooks/openrouter_traces/#{webhook_token}",
-             params: valid_payload.to_json,
-             headers: {
-               "Content-Type" => "application/json",
-               "X-Webhook-Secret" => secret
-             }
+      it "returns 202 and enqueues when the bare-hex signature matches the raw body" do
+        post_raw(body, headers: signed_headers(body, secret))
 
+        expect(response).to have_http_status(:accepted)
+        expect(OpenrouterTraceJob).to have_received(:perform_async).with(connector.id, anything)
+      end
+
+      it "accepts a sha256= prefixed (and upper-case) signature" do
+        post_raw(body, headers: signed_headers(body, secret, prefix: "sha256="))
+        expect(response).to have_http_status(:accepted)
+
+        headers = signed_headers(body, secret)
+        headers["X-Openrouter-Signature"] = headers["X-Openrouter-Signature"].upcase
+        post_raw(body, headers: headers)
         expect(response).to have_http_status(:accepted)
       end
 
-      it "returns 401 when the secret header is missing" do
+      it "returns 401 when the signature header is missing" do
         post_trace
 
         expect(response).to have_http_status(:unauthorized)
         expect(json_error).to eq("Invalid signature")
+        expect(OpenrouterTraceJob).not_to have_received(:perform_async)
       end
 
-      it "returns 401 when the secret header is wrong" do
-        post_trace(headers: { "X-Webhook-Secret" => "wrong-secret" })
+      it "returns 401 when the digest is wrong, without echoing secret or digest" do
+        post_raw(body, headers: signed_headers(body, "other-secret"))
 
         expect(response).to have_http_status(:unauthorized)
+        expect(response.body).not_to include(secret)
+        expect(response.body).not_to include(webhook_token)
+        expect(OpenrouterTraceJob).not_to have_received(:perform_async)
+      end
+
+      it "returns 401 for the old plain X-Webhook-Secret header" do
+        post_trace(headers: { "X-Webhook-Secret" => secret })
+
+        expect(response).to have_http_status(:unauthorized)
+      end
+
+      [ "garbage", "abc123", "zz" * 32, "sha256=#{"0" * 64}", "sha256=short", "sha256=" ].each do |bad|
+        it "returns 401 (not 500) for signature header #{bad.truncate(20).inspect}" do
+          post_raw(body, headers: { "Content-Type" => "application/json", "X-Openrouter-Signature" => bad })
+
+          expect(response).to have_http_status(:unauthorized)
+        end
+      end
+
+      it "returns 401 when the signature was computed over a re-serialised body" do
+        pretty = JSON.pretty_generate(valid_payload)
+        post_raw(pretty, headers: signed_headers(valid_payload.to_json, secret))
+
+        expect(response).to have_http_status(:unauthorized)
+      end
+
+      it "returns 202 for a pretty-printed body signed over those exact bytes" do
+        pretty = JSON.pretty_generate(valid_payload)
+        post_raw(pretty, headers: signed_headers(pretty, secret))
+
+        expect(response).to have_http_status(:accepted)
+      end
+
+      it "acks a test-connection request without a signature and enqueues nothing" do
+        post_trace(headers: { "X-Test-Connection" => "true" })
+
+        expect(response).to have_http_status(:ok)
+        expect(json_response[:received]).to be true
+        expect(OpenrouterTraceJob).not_to have_received(:perform_async)
+      end
+
+      context "with a malformed JSON body" do
+        let(:bad_body) { "not-valid-json{{{" }
+
+        it "returns 401 when the signature is missing or invalid (checked before parsing)" do
+          post_raw(bad_body, headers: { "Content-Type" => "application/json" })
+          expect(response).to have_http_status(:unauthorized)
+
+          post_raw(bad_body, headers: signed_headers("other", secret))
+          expect(response).to have_http_status(:unauthorized)
+        end
+
+        it "returns 400 when the signature is valid" do
+          post_raw(bad_body, headers: signed_headers(bad_body, secret))
+
+          expect(response).to have_http_status(:bad_request)
+        end
+      end
+    end
+
+    context "when the connector secret is blank or whitespace" do
+      it "treats it as token-only and returns 202 without a signature" do
+        connector.update!(webhook_secret: "   ")
+        allow(OpenrouterTraceJob).to receive(:perform_async)
+
+        post_trace
+
+        expect(response).to have_http_status(:accepted)
+        expect(OpenrouterTraceJob).to have_received(:perform_async)
       end
     end
 
     context "when no connector matches the webhook_token" do
-      it "returns 200 so OpenRouter does not retry" do
+      it "returns 404" do
         post_trace(token: "unknown-token-that-does-not-exist")
 
-        expect(response).to have_http_status(:ok)
-        expect(json_response[:received]).to be true
+        expect(response).to have_http_status(:not_found)
+        expect(json_error).to eq("Connector not found")
+      end
+
+      it "returns 404 even for a test-connection request" do
+        expect(OpenrouterTraceJob).not_to receive(:perform_async)
+
+        post_trace(token: "unknown-token-that-does-not-exist", headers: { "X-Test-Connection" => "true" })
+
+        expect(response).to have_http_status(:not_found)
       end
 
       it "does not enqueue a job" do
@@ -146,7 +245,6 @@ RSpec.describe "Api::V1::OpenrouterTraces", type: :request do
 
         line = logged.find { |message| message.include?("[OpenrouterTraces]") }
 
-
         expect(line).to be_present
         expect(line).not_to include(canary_token)
         expect(line).not_to include(canary_token.first(8))
@@ -154,10 +252,8 @@ RSpec.describe "Api::V1::OpenrouterTraces", type: :request do
         # request_id is nil, so the weaker form cannot fail for the reason it exists.
         expect(line).to match(/request_id=[0-9a-f-]{8,}/)
 
-        # The response contract this change must not disturb: 200 so OpenRouter
-        # does not retry an unknown-token payload.
-        expect(response).to have_http_status(:ok)
-        expect(json_response[:received]).to be true
+        expect(response).to have_http_status(:not_found)
+        expect(response.body).not_to include(canary_token.first(8))
       end
     end
 
@@ -174,12 +270,25 @@ RSpec.describe "Api::V1::OpenrouterTraces", type: :request do
     context "when the connector is inactive" do
       before { connector.update!(is_active: false) }
 
-      it "returns 200 without enqueuing a job" do
+      it "returns 404 without enqueuing a job" do
         expect(OpenrouterTraceJob).not_to receive(:perform_async)
 
         post_trace
 
-        expect(response).to have_http_status(:ok)
+        expect(response).to have_http_status(:not_found)
+      end
+    end
+
+    context "when the token belongs to a non-openrouter connector" do
+      it "returns 404 without enqueuing a job" do
+        other = create(:organization_connector, organization: create(:organization),
+                       connector_type: "openrouter", is_active: true, webhook_active: true)
+        other.update_columns(connector_type: "github")
+        expect(OpenrouterTraceJob).not_to receive(:perform_async)
+
+        post_trace(token: other.webhook_token)
+
+        expect(response).to have_http_status(:not_found)
       end
     end
   end

@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import { Outlet } from "react-router-dom";
 import { SidebarProvider, SidebarInset } from "@/components/ui/sidebar";
 import { AppSidebar } from "./AppSidebar";
@@ -11,7 +12,9 @@ export function AppLayout() {
   const { isImpersonating } = useImpersonation();
 
   return (
-    <SidebarProvider>
+    <SidebarProvider
+      style={{ "--sidebar-width-icon": "3.5rem" } as CSSProperties}
+    >
       <AppSidebar />
       <SidebarInset className={`flex flex-col h-svh overflow-hidden ${isImpersonating ? "pt-10" : ""}`}>
         <OfflineBanner />

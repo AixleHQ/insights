@@ -17,8 +17,8 @@ class AggregatedReportQueryBuilder
     "cost_by_user"    => %w[user_id user_name total_cost_usd total_tokens tool_count],
     "cost_by_project" => %w[project_id project_name total_cost_usd total_tokens],
     "cost_by_tool"    => %w[tool_name total_cost_usd total_tokens event_count],
-    "token_by_user"   => %w[user_id user_name input_tokens output_tokens total_tokens],
-    "token_by_tool"   => %w[tool_name input_tokens output_tokens total_tokens]
+    "token_by_user"   => %w[user_id user_name input_tokens output_tokens total_tokens cache_read_tokens cache_write_tokens],
+    "token_by_tool"   => %w[tool_name input_tokens output_tokens total_tokens cache_read_tokens cache_write_tokens]
   }.freeze
 
   TRUNC_INTERVALS = { "day" => "day", "week" => "week", "month" => "month" }.freeze
@@ -117,7 +117,9 @@ class AggregatedReportQueryBuilder
           "users.id AS user_id, users.name AS user_name,
            SUM(tool_events.tokens_in) AS input_tokens,
            SUM(tool_events.tokens_out) AS output_tokens,
-           SUM(tool_events.tokens_in + tool_events.tokens_out) AS total_tokens" +
+           SUM(tool_events.tokens_in + tool_events.tokens_out) AS total_tokens,
+           SUM(tool_events.cache_read_tokens) AS cache_read_tokens,
+           SUM(tool_events.cache_write_tokens) AS cache_write_tokens" +
           (bucket_select.any? ? ", #{bucket_select.join(', ')}" : "")
         )
       )
@@ -132,7 +134,9 @@ class AggregatedReportQueryBuilder
           "tool_name,
            SUM(tokens_in) AS input_tokens,
            SUM(tokens_out) AS output_tokens,
-           SUM(tokens_in + tokens_out) AS total_tokens" +
+           SUM(tokens_in + tokens_out) AS total_tokens,
+           SUM(cache_read_tokens) AS cache_read_tokens,
+           SUM(cache_write_tokens) AS cache_write_tokens" +
           (bucket_select.any? ? ", #{bucket_select.join(', ')}" : "")
         )
       )
@@ -150,7 +154,7 @@ class AggregatedReportQueryBuilder
   def coerce_value(col, val)
     case col
     when "total_cost_usd"          then val.to_f.round(6)
-    when "total_tokens", "input_tokens", "output_tokens", "event_count", "tool_count" then val.to_i
+    when "total_tokens", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "event_count", "tool_count" then val.to_i
     else val
     end
   end

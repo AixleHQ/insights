@@ -52,13 +52,14 @@ const COST_TREND_RANGE_OPTIONS = [
 ];
 
 const chartConfig = {
+  // Event-derived cost is the AI-usage estimate: yellow, always dashed (Chart Color System).
   cost: {
     label: "Cost",
-    color: "var(--chart-1)",
+    color: "var(--color-chart-money-estimate)",
   },
   events: {
     label: "Events",
-    color: "var(--chart-2)",
+    color: "var(--color-chart-provider-other)",
   },
 } satisfies ChartConfig;
 
@@ -98,7 +99,7 @@ export function CostTrendChart({
         <div>
           <CardTitle className="text-base font-medium">Cost Trend</CardTitle>
           <CardDescription className="text-xs">
-            {scopeLabel && `${scopeLabel} · `}Total: {formatCost(totalCost)} | Avg: {avgLabel}
+            {scopeLabel && `${scopeLabel} · `}Total: {formatCost(totalCost)} · Avg: {avgLabel}
           </CardDescription>
         </div>
         {!allTime && (
@@ -128,11 +129,11 @@ export function CostTrendChart({
               <AreaChart data={formattedData} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
                 <defs>
                   <linearGradient id="costGradient" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="var(--chart-1)" stopOpacity={0.3} />
-                    <stop offset="95%" stopColor="var(--chart-1)" stopOpacity={0} />
+                    <stop offset="5%" stopColor="var(--color-chart-money-estimate)" stopOpacity={0.15} />
+                    <stop offset="95%" stopColor="var(--color-chart-money-estimate)" stopOpacity={0} />
                   </linearGradient>
                 </defs>
-                <CartesianGrid strokeDasharray="3 3" className="stroke-muted" vertical={false} />
+                <CartesianGrid strokeDasharray="3 3" className="stroke-chart-grid" vertical={false} />
                 <XAxis
                   dataKey="dateLabel"
                   tickLine={false}
@@ -142,14 +143,14 @@ export function CostTrendChart({
                   minTickGap={8}
                   padding={showEveryTick ? { left: 0, right: 12 } : undefined}
                   className="text-xs text-muted-foreground"
-                  tick={{ fill: "currentColor", fontSize: 11 }}
+                  tick={{ fill: "var(--color-chart-axis)", fontSize: 11 }}
                 />
                 <YAxis
                   tickLine={false}
                   axisLine={false}
                   tickFormatter={(value) => `$${value}`}
                   className="text-xs text-muted-foreground"
-                  tick={{ fill: "currentColor", fontSize: 11 }}
+                  tick={{ fill: "var(--color-chart-axis)", fontSize: 11 }}
                   width={50}
                 />
                 <ChartTooltip
@@ -164,8 +165,9 @@ export function CostTrendChart({
                 <Area
                   type="monotone"
                   dataKey="cost"
-                  stroke="var(--chart-1)"
+                  stroke="var(--color-chart-money-estimate)"
                   strokeWidth={2}
+                  strokeDasharray="5 4"
                   fill="url(#costGradient)"
                 />
               </AreaChart>

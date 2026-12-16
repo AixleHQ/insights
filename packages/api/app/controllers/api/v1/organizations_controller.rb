@@ -9,7 +9,7 @@ module Api
       # Active-only for all app JWT users (including global admins). Inactive orgs are
       # managed via Administrate, not the user-facing API.
       def index
-        orgs = authorized_scope(Organization.active).order(:name)
+        orgs = authorized_scope(Organization.active).includes(:organization_settings).order(:name)
         render_collection(orgs, OrganizationSerializer)
       end
 
@@ -151,7 +151,16 @@ module Api
         action = setting.new_record? ? "settings.create" : "settings.update"
         old_value = setting.value
 
-        setting.value = params[:value]
+        if params[:key] == "timezone"
+          tz = params[:value].to_s
+          unless TZInfo::Timezone.all_identifiers.include?(tz)
+            render json: { error: "Invalid timezone" }, status: :unprocessable_content
+            return
+          end
+          setting.value = tz
+        else
+          setting.value = params[:value]
+        end
 
         if setting.save
           OrganizationAuditLog.log(
@@ -193,7 +202,7 @@ module Api
       private
 
       def set_organization
-        @organization = authorized_scope(Organization.all).includes(:retention_policy).find(params[:id])
+        @organization = authorized_scope(Organization.all).includes(:retention_policy, :organization_settings).find(params[:id])
         reject_inactive_organization!(@organization)
       end
 

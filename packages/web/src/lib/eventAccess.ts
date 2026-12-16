@@ -1,17 +1,25 @@
 /**
- * Returns true for org owners and platform global admins.
- * Gates prompt content and related sensitive event details.
+ * Prompt text is visible to org owners, global admins and owners or viewers (PO/V)
+ * of the event's project (PRD US 10 [AMENDED 2026-11-09]). The API is authoritative;
+ * `ownsOrViewsProject` only drives UI hints.
  */
 export function canViewEventPrompt(
   role: string | null | undefined,
-  isGlobalAdmin = false
+  isGlobalAdmin = false,
+  ownsOrViewsProject = false
 ): boolean {
-  return role === "owner" || isGlobalAdmin;
+  return role === "owner" || isGlobalAdmin || ownsOrViewsProject;
 }
 
-/** Returns true only for org owners. Controls User column in EventsTable. */
-export function showEventsUserColumn(role: string | null | undefined): boolean {
-  return role === "owner";
+/**
+ * Org owners, project owners and project viewers see the User column in EventsTable.
+ * On the org Events page the flag means "owns at least one project in the current org".
+ */
+export function showEventsUserColumn(
+  role: string | null | undefined,
+  ownsOrViewsProject = false
+): boolean {
+  return role === "owner" || ownsOrViewsProject;
 }
 
 export type SortField = "created_at" | "tool_name" | "risk_level" | "cost_usd";

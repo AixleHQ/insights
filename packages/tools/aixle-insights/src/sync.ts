@@ -86,8 +86,9 @@ export interface SyncOptions {
   transcriptBaseDirs?: string[];
   /**
    * When set, only Claude turns whose `cwd` matches this directory (exact or
-   * subdirectory) are synced. All matching turns use `projectId` directly
-   * — no per-turn remote lookup. Turns from other directories are skipped.
+   * subdirectory) are synced. Each turn / payload resolves its own project from its
+   * own `cwd` remote (AIX-538); `projectId` is only the explicit (flag/config)
+   * override. Turns from other directories (or with no usable `cwd`) are skipped.
    * Typically set to `process.cwd()` so each MCP instance is scoped to the
    * repo it was launched from.
    */
@@ -391,17 +392,19 @@ async function runClaudeSlice(options: SyncOptions): Promise<SyncResult> {
       continue;
     }
 
-    // When scoped to a directory, prefer the pre-resolved projectId. If it's null
-    // (e.g. MCP server launched from a non-git cwd, or stuck null in module cache),
-    // fall back to per-turn cwd lookup. The lookup cache dedupes by path so this is
-    // effectively one network call per unique cwd per sync.
-    const resolvedProjectId = scopeDir
-      ? (projectId ??
-         (await resolveProjectIdForRepoPathCached(turn.cwd, host, token, verbose, projectLookupCache, allowInsecureHttp)) ??
-         undefined)
-      : (explicitProject ??
-         (await resolveProjectIdForRepoPathCached(turn.cwd, host, token, verbose, projectLookupCache, allowInsecureHttp)) ??
-         undefined);
+    // Per-item resolution (AIX-538): an explicit flag/config project wins for every
+    // turn; otherwise the turn's own `cwd` remote decides, so a session that moves between
+    // repos (nested repo, worktree, submodule) attributes each turn to its own project.
+    // A usable cwd that resolves to nothing stays unattributed — never another repo's
+    // project. A turn with no usable cwd under scopeDir is skipped by the scope check above,
+    // so the pre-resolved scope project is never applied to it.
+    // The lookup cache dedupes by path: one network call per unique cwd per sync run.
+    let resolvedProjectId: string | undefined = explicitProject;
+    if (!resolvedProjectId) {
+      resolvedProjectId =
+        (await resolveProjectIdForRepoPathCached(turn.cwd, host, token, verbose, projectLookupCache, allowInsecureHttp)) ??
+        undefined;
+    }
     const payloads = mapClaudeTranscriptTurn(turn, { projectId: resolvedProjectId, pricing });
     if (!payloads?.length) continue;
     const parentPayload = payloads[0];
@@ -573,10 +576,10 @@ async function runCursorSlice(params: {
       for (const payload of group.payloads) {
         const ws = cursorRepoPathFromPayload(payload);
         if (ws && isRepoPathWithinRoot(ws, scopeDir)) {
-          // Same fallback as Claude: when the pre-resolved projectId is null, do a
-          // per-payload lookup from the payload's workspace. Cache dedupes by path.
+          // Same per-item rule as Claude turns (AIX-538): explicit flag/config wins,
+          // otherwise the payload's own workspace decides. Cache dedupes by path.
           const resolved =
-            projectId ??
+            explicitProject ??
             (await resolveProjectIdForRepoPathCached(ws, host, lookupToken, verbose, projectLookupCache, allowInsecureHttp));
           if (resolved) payload.project_id = resolved;
           else delete payload.project_id;
@@ -890,6 +893,7 @@ export async function syncTelemetryTools(options: MultiSyncOptions): Promise<Syn
           dryRun,
           verbose,
           projectId,
+          projectIdSource,
           allowInsecureHttp: credentials.insecureHttpAllowed === true,
           pricing,
           appDir,

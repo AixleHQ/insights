@@ -106,7 +106,7 @@ RSpec.describe "Api::V1::ExportRecords", type: :request do
     end
 
     it "enqueues GenerateExportJob after creation" do
-      expect(GenerateExportJob).to receive(:perform_async).with(instance_of(String))
+      expect(GenerateExportJob).to receive(:perform_async).with(instance_of(String), nil)
       authenticated_post base_path, user: owner, organization: organization, params: valid_params
     end
 
@@ -121,6 +121,26 @@ RSpec.describe "Api::V1::ExportRecords", type: :request do
     it "returns 422 for an invalid report_type" do
       authenticated_post base_path, user: owner, organization: organization,
                                     params: { export_record: { report_type: "invalid" } }
+      expect_unprocessable
+    end
+
+    it "accepts a date_range preset and passes the resolved window to the job" do
+      expect(GenerateExportJob).to receive(:perform_async).with(instance_of(String), a_string_matching(/\dT/))
+      authenticated_post base_path, user: owner, organization: organization,
+                                    params: { export_record: { report_type: "cost_by_tool", date_range: "30d" } }
+      expect(response).to have_http_status(:accepted)
+    end
+
+    it "passes nil window for the all-time preset" do
+      expect(GenerateExportJob).to receive(:perform_async).with(instance_of(String), nil)
+      authenticated_post base_path, user: owner, organization: organization,
+                                    params: { export_record: { report_type: "cost_by_tool", date_range: "all" } }
+      expect(response).to have_http_status(:accepted)
+    end
+
+    it "returns 422 for an invalid date_range" do
+      authenticated_post base_path, user: owner, organization: organization,
+                                    params: { export_record: { report_type: "cost_by_tool", date_range: "42d" } }
       expect_unprocessable
     end
   end

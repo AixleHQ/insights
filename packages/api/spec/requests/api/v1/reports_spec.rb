@@ -138,7 +138,7 @@ RSpec.describe "Api::V1::Reports", type: :request do
                           organization: organization,
                           params: { report_type: "token_by_user", format: "csv" }
         header_line = response.body.lines.first.chomp
-        expect(header_line).to eq("user_id,user_name,input_tokens,output_tokens,total_tokens")
+        expect(header_line).to eq("user_id,user_name,input_tokens,output_tokens,total_tokens,cache_read_tokens,cache_write_tokens")
       end
     end
 

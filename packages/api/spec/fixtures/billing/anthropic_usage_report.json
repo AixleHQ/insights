@@ -1,0 +1,60 @@
+{
+  "_fixture": {
+    "provider": "anthropic",
+    "call": "GET /v1/organizations/usage_report/messages",
+    "request": {
+      "query": {
+        "starting_at": "2026-04-08T00:00:00Z",
+        "ending_at": "2026-04-08T23:59:59Z",
+        "bucket_width": "1d",
+        "group_by": ["model", "workspace_id", "api_key_id"]
+      },
+      "headers": {
+        "x-api-key": "sk-ant-admin-REDACTED",
+        "anthropic-version": "2023-06-01"
+      }
+    },
+    "credential_type": "Admin API key (sk-ant-admin…)",
+    "derived_from": "code (Oauth::AnthropicProvider#fetch_usage), not a captured live payload",
+    "redaction": "Synthetic payload reconstructed from the fields the adapter parses. No real emails, key ids, hashes or invoice totals. Monetary amounts N/A (Anthropic cost is fully token-derived).",
+    "shape_notes": [
+      "group_by uses workspace_id + api_key_id (not workspace_name — the API rejects that key with HTTP 400).",
+      "api_key_id is null for Workbench/org-inference usage → those rows stay pooled (external_id drops the nil segment via compact).",
+      "cache_creation is a nested dict of *_tokens keys; the adapter sums every *_tokens entry into cache_write_tokens.",
+      "cache_read_input_tokens is a flat integer carried as cache_read_tokens.",
+      "tokens_in = uncached_input_tokens only.",
+      "Pagination: has_more + next_page cursor (page param), same as the reference impl."
+    ]
+  },
+  "data": [
+    {
+      "starting_at": "2026-04-08T00:00:00Z",
+      "ending_at": "2026-04-09T00:00:00Z",
+      "results": [
+        {
+          "model": "claude-sonnet-4-6",
+          "workspace_id": "wrkspc_01FAKE0000000000000001",
+          "api_key_id": "apikey_01FAKE0000000000000001",
+          "uncached_input_tokens": 50000,
+          "cache_read_input_tokens": 10000,
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 5000,
+            "ephemeral_5m_input_tokens": 2000
+          },
+          "output_tokens": 15000
+        },
+        {
+          "model": "claude-sonnet-4-6",
+          "workspace_id": "wrkspc_01FAKE0000000000000001",
+          "api_key_id": null,
+          "uncached_input_tokens": 8000,
+          "cache_read_input_tokens": 0,
+          "cache_creation": {},
+          "output_tokens": 3000
+        }
+      ]
+    }
+  ],
+  "has_more": false,
+  "next_page": null
+}

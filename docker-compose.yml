@@ -85,6 +85,8 @@ services:
       KC_HOSTNAME_STRICT: "false"
       KC_HOSTNAME_STRICT_HTTPS: "false"
       KC_HTTP_ENABLED: "true"
+      # Used by realm-import.json placeholders (${FRONTEND_URL}/device → shortVerificationUri)
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
       GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID}"
       GOOGLE_CLIENT_SECRET: "${GOOGLE_CLIENT_SECRET}"
     volumes:
@@ -106,9 +108,20 @@ services:
         condition: service_healthy
     volumes:
       - ./keycloak/disable-ssl.sh:/opt/keycloak/disable-ssl.sh
+      - ./keycloak/dev-e2e-users.sh:/opt/keycloak/dev-e2e-users.sh
     entrypoint: ["/bin/bash", "/opt/keycloak/disable-ssl.sh"]
     network_mode: "service:keycloak"
     restart: "no"
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:latest
+    container_name: db90-otel-collector
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+    volumes:
+      - ./docker/otel-collector/config.yaml:/etc/otelcol-contrib/config.yaml
+      - ./docker/otel-collector/data:/data
 
   # ---- Application services ----
 
@@ -148,6 +161,8 @@ services:
       MINIO_ACCESS_KEY: minioadmin
       MINIO_SECRET_KEY: minioadmin
       RAW_EVENTS_BUCKET: raw-events
+      INBOUND_EMAIL_DOMAIN: ${INBOUND_EMAIL_DOMAIN:-invoices.localhost}
+      AIXLE_INSIGHTS_PROMPT_CAPTURE: ${AIXLE_INSIGHTS_PROMPT_CAPTURE:-false}
     depends_on:
       postgres:
         condition: service_healthy
@@ -179,6 +194,7 @@ services:
       MINIO_ENDPOINT: http://minio:9000
       MINIO_ACCESS_KEY: minioadmin
       MINIO_SECRET_KEY: minioadmin
+      INBOUND_EMAIL_DOMAIN: ${INBOUND_EMAIL_DOMAIN:-invoices.localhost}
     command: bundle exec sidekiq -C config/sidekiq.yml
     depends_on:
       postgres:
@@ -219,6 +235,7 @@ services:
       MINIO_BUCKET: raw-events
       RAW_EVENTS_BUCKET: raw-events
       INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
+      AIXLE_INSIGHTS_PROMPT_CAPTURE: ${AIXLE_INSIGHTS_PROMPT_CAPTURE:-false}
     depends_on:
       temporal:
         condition: service_started

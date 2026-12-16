@@ -27,7 +27,11 @@ module Admin
 
     def revoke
       connector = OrganizationConnector.find(params[:id])
-      connector.update!(is_active: false, access_token: nil, refresh_token: nil)
+      if connector.aixle_flow?
+        connector.disconnect_aixle_flow!
+      else
+        connector.update!(is_active: false, access_token: nil, refresh_token: nil)
+      end
       redirect_to admin_organization_connector_path(connector), notice: "Connector access revoked."
     end
 

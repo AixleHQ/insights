@@ -45,6 +45,7 @@ const mockEvent: EventDetailData = {
   user: { id: "u-1", email: "dev@example.com", name: "Dev User" },
   project: { id: "proj-1", name: "My Project" },
   metadata: { foo: "bar", count: 3 },
+  repository: { id: "repo-1", name: "widget", fullName: "acme/widget" },
   event_text: {
     user_text: "Tell me about this codebase",
     assistant_text: "Sure, this is a Rails API…",
@@ -60,11 +61,32 @@ function renderDetail(event: EventDetailData | null, isLoading = false) {
   );
 }
 
+describe("EventDetail User row", () => {
+  it("labels an unmatched commit Unattributed with the git author as a hint", () => {
+    renderDetail({ ...mockEvent, user: undefined, unmatched_author: { name: "Line Valds", login: null } });
+
+    expect(screen.getByText("Unattributed")).toBeInTheDocument();
+    expect(screen.getByText("git: Line Valds")).toBeInTheDocument();
+  });
+});
+
 describe("EventDetail", () => {
   beforeEach(() => {
     mockCurrentRole.mockReturnValue("owner");
     mockUseCurrentUser.mockReturnValue({
       data: { globalAdmin: false, super_admin: false },
+    });
+  });
+
+  describe("Aixle Flow mark", () => {
+    it("marks an event received from Aixle Flow in the page header", () => {
+      renderDetail({ ...mockEvent, ingest_channel: "partner" });
+      expect(screen.getByLabelText("Source: Aixle Flow")).toBeInTheDocument();
+    });
+
+    it("does not mark an event from another channel", () => {
+      renderDetail({ ...mockEvent, ingest_channel: "package" });
+      expect(screen.queryByLabelText("Source: Aixle Flow")).not.toBeInTheDocument();
     });
   });
 
@@ -101,9 +123,9 @@ describe("EventDetail", () => {
       expect(screen.getAllByText(/Jun 10, 2026/i).length).toBeGreaterThan(0);
     });
 
-    it("back button links to /events", () => {
+    it("breadcrumb links to /events", () => {
       renderDetail(mockEvent);
-      expect(screen.getByRole("link", { name: /back to events/i })).toHaveAttribute("href", "/events");
+      expect(screen.getByRole("link", { name: /^events$/i })).toHaveAttribute("href", "/events");
     });
   });
 
@@ -111,6 +133,29 @@ describe("EventDetail", () => {
     it("renders cost using formatCost ($ prefix)", () => {
       renderDetail(mockEvent);
       expect(screen.getByText(/\$0\.004/)).toBeInTheDocument();
+    });
+
+    it("prefers linked repository over metadata.repo_name", () => {
+      renderDetail({
+        ...mockEvent,
+        repository: { fullName: "acme/widget", url: "https://github.com/acme/widget" },
+        metadata: { repo_name: "acme/other" },
+      });
+
+      const link = screen.getByRole("link", { name: "acme/widget" });
+      expect(link).toHaveAttribute("href", "https://github.com/acme/widget");
+      expect(screen.queryByText("acme/other")).not.toBeInTheDocument();
+    });
+
+    it("falls back to metadata.repo_name", () => {
+      renderDetail({
+        ...mockEvent,
+        repository: null,
+        metadata: { repo_name: "acme/demo" },
+      });
+
+      expect(screen.getByText("acme/demo")).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "acme/demo" })).not.toBeInTheDocument();
     });
 
     it("renders tokens in / tokens out using formatTokens", () => {
@@ -124,7 +169,51 @@ describe("EventDetail", () => {
     it("renders dash for tokens when in/out are absent", () => {
       renderDetail({ ...mockEvent, input_tokens: undefined, output_tokens: undefined });
       expect(screen.getByText("Tokens In")).toBeInTheDocument();
-      expect(screen.getAllByText("-").length).toBeGreaterThan(0);
+      expect(screen.getAllByText("—").length).toBeGreaterThan(0);
+    });
+
+    it("renders cache read / cache write tokens using formatTokens (AIX-752)", () => {
+      renderDetail({ ...mockEvent, cache_read_tokens: 12500, cache_write_tokens: 3200 });
+      expect(screen.getByText("Cache Read Tokens")).toBeInTheDocument();
+      expect(screen.getByText("Cache Write Tokens")).toBeInTheDocument();
+      expect(screen.getByText("12.5K")).toBeInTheDocument();
+      expect(screen.getByText("3.2K")).toBeInTheDocument();
+    });
+
+    it("renders dash for cache tokens when absent (AIX-752)", () => {
+      renderDetail(mockEvent);
+      expect(screen.getByText("Cache Read Tokens")).toBeInTheDocument();
+      expect(screen.getByText("Cache Write Tokens")).toBeInTheDocument();
+      expect(screen.getAllByText("—").length).toBeGreaterThan(0);
+    });
+
+    it("renders — and a helper line for NULL tokens and a NULL cost, never null, $0.00 or 0 (FLOW-140)", () => {
+      renderDetail({
+        ...mockEvent,
+        cost_usd: null,
+        input_tokens: null,
+        output_tokens: null,
+        cache_read_tokens: null,
+        cache_write_tokens: null,
+      });
+      expect(screen.queryByText("null")).not.toBeInTheDocument();
+      expect(screen.queryByText("$0.00")).not.toBeInTheDocument();
+      expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(5);
+      expect(screen.getByText("Token counts were not reported for this event.")).toBeInTheDocument();
+    });
+
+    it("keeps a known zero as 0 and shows the cost basis caption for a Flow event (FLOW-140)", () => {
+      renderDetail({
+        ...mockEvent,
+        cost_usd: 0.5,
+        cost_basis: "credit_based",
+        input_tokens: 0,
+        output_tokens: 10,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+      });
+      expect(screen.getByText("Credit-based")).toBeInTheDocument();
+      expect(screen.queryByText("Token counts were not reported for this event.")).not.toBeInTheDocument();
     });
 
     it("renders model name when present and not 'unknown'", () => {
@@ -150,7 +239,18 @@ describe("EventDetail", () => {
 
     it("renders 'None' when no project", () => {
       renderDetail({ ...mockEvent, project: undefined });
-      expect(screen.getByText("None")).toBeInTheDocument();
+      expect(screen.getAllByText("None").length).toBeGreaterThanOrEqual(1);
+    });
+
+    it("renders the source repository full name", () => {
+      renderDetail(mockEvent);
+      expect(screen.getByText("Repository")).toBeInTheDocument();
+      expect(screen.getByText("acme/widget")).toBeInTheDocument();
+    });
+
+    it("renders 'None' when the event has no repository", () => {
+      renderDetail({ ...mockEvent, repository: null });
+      expect(screen.getByText("Repository")).toBeInTheDocument();
     });
 
     it("renders user email", () => {
@@ -175,7 +275,7 @@ describe("EventDetail", () => {
 
     it("shows 'Prompt capture not enabled' placeholder when eventText is null", () => {
       renderDetail({ ...mockEvent, event_text: null });
-      expect(screen.getByText("Prompt capture not enabled")).toBeInTheDocument();
+      expect(screen.getAllByText("Prompt capture not enabled").length).toBeGreaterThanOrEqual(1);
       expect(screen.queryByText("Tell me about this codebase")).not.toBeInTheDocument();
     });
 
@@ -218,18 +318,20 @@ describe("EventDetail", () => {
   });
 
   describe("access gate for non-owners", () => {
-    const gateMessage = "Prompt content is visible to organization owners only.";
+    // The API omits `event_text` for callers who may not read it.
+    const gatedEvent: EventDetailData = { ...mockEvent, event_text: undefined };
+    const gateMessage = "Prompt content is visible to organization owners, project owners and project viewers only.";
 
     it("member sees gate, not tabs", () => {
       mockCurrentRole.mockReturnValue("member");
-      renderDetail(mockEvent);
+      renderDetail(gatedEvent);
       expect(screen.getByText(gateMessage)).toBeInTheDocument();
       expect(screen.queryByRole("tab", { name: /prompt/i })).not.toBeInTheDocument();
     });
 
     it("admin sees gate, not tabs (owner-only alignment)", () => {
       mockCurrentRole.mockReturnValue("admin");
-      renderDetail(mockEvent);
+      renderDetail(gatedEvent);
       expect(screen.getByText(gateMessage)).toBeInTheDocument();
       expect(screen.queryByRole("tab", { name: /prompt/i })).not.toBeInTheDocument();
     });
@@ -244,21 +346,31 @@ describe("EventDetail", () => {
       expect(screen.queryByText(gateMessage)).not.toBeInTheDocument();
     });
 
+    it("project owner (member role) sees prompt tabs when the API returns event_text", () => {
+      mockCurrentRole.mockReturnValue("member");
+      renderDetail({
+        ...mockEvent,
+        event_text: { user_text: "hello", assistant_text: null, sanitized_at: null },
+      });
+      expect(screen.getByRole("tab", { name: /prompt/i })).toBeInTheDocument();
+      expect(screen.queryByText(gateMessage)).not.toBeInTheDocument();
+    });
+
     it("viewer sees gate", () => {
       mockCurrentRole.mockReturnValue("viewer");
-      renderDetail(mockEvent);
+      renderDetail(gatedEvent);
       expect(screen.getByText(gateMessage)).toBeInTheDocument();
     });
 
     it("null role sees gate", () => {
       mockCurrentRole.mockReturnValue(null);
-      renderDetail(mockEvent);
+      renderDetail(gatedEvent);
       expect(screen.getByText(gateMessage)).toBeInTheDocument();
     });
 
     it("non-owner does not see prompt text", () => {
       mockCurrentRole.mockReturnValue("member");
-      renderDetail(mockEvent);
+      renderDetail(gatedEvent);
       expect(screen.queryByText("Tell me about this codebase")).not.toBeInTheDocument();
     });
   });
@@ -309,8 +421,15 @@ describe("EventDetail", () => {
         event_text: null,
       });
       expect(screen.getByRole("tab", { name: /prompt/i })).toBeInTheDocument();
-      expect(screen.getByText("Prompt capture not enabled")).toBeInTheDocument();
+      expect(screen.getAllByText("Prompt capture not enabled").length).toBeGreaterThanOrEqual(1);
       expect(screen.queryByText("No content available")).not.toBeInTheDocument();
+    });
+  });
+  describe("Aixle Flow attribution (FLOW-140)", () => {
+    it("shows Untracked, not Unattributed, for an untracked Flow row", () => {
+      renderDetail({ ...mockEvent, user: null, attribution: "untracked" });
+      expect(screen.getByText("Untracked")).toBeInTheDocument();
+      expect(screen.queryByText("Unattributed")).not.toBeInTheDocument();
     });
   });
 });

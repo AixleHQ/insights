@@ -82,6 +82,20 @@ RSpec.describe 'Api::V1::Users', type: :request do
       expect_success
       expect(json_data.length).to eq(1)
       expect(json_data.first[:id]).to eq(organization.id)
+      expect(json_data.first[:timezone]).to eq('UTC')
+    end
+
+    it 'returns organizations for an owner with their user_role (staging §3.6 regression)' do
+      owner = create(:user)
+      owned_org = create(:organization)
+      create(:organization_membership, user: owner, organization: owned_org, role: 'owner')
+
+      authenticated_get '/api/v1/users/me/organizations', user: owner
+
+      expect_success
+      expect(json_data.length).to eq(1)
+      expect(json_data.first[:id]).to eq(owned_org.id)
+      expect(json_data.first[:userRole]).to eq('owner')
     end
 
     context 'when user has inactive organizations' do
@@ -113,6 +127,103 @@ RSpec.describe 'Api::V1::Users', type: :request do
         expect_success
         expect(json_response.dig(:meta, :has_inactive_organizations)).to eq(false)
       end
+    end
+  end
+
+  describe 'PATCH /api/v1/users/me/organizations/:id/welcome' do
+    let!(:organization) { create(:organization) }
+    let!(:membership) { create(:organization_membership, user: user, organization: organization) }
+
+    it 'sets welcomed_at on the membership' do
+      expect(membership.welcomed_at).to be_nil
+
+      authenticated_patch "/api/v1/users/me/organizations/#{organization.id}/welcome", user: user
+
+      expect_success
+      expect(json_data[:id]).to eq(organization.id)
+      expect(json_data[:welcomedAt]).to be_present
+      expect(membership.reload.welcomed_at).to be_present
+    end
+
+    it 'is idempotent — a second call does not change the already-set timestamp' do
+      authenticated_patch "/api/v1/users/me/organizations/#{organization.id}/welcome", user: user
+      first_welcomed_at = membership.reload.welcomed_at
+
+      authenticated_patch "/api/v1/users/me/organizations/#{organization.id}/welcome", user: user
+
+      expect_success
+      expect(membership.reload.welcomed_at).to eq(first_welcomed_at)
+    end
+
+    it 'no-ops with no content when the user is not a member of the organization' do
+      other_organization = create(:organization)
+
+      authenticated_patch "/api/v1/users/me/organizations/#{other_organization.id}/welcome", user: user
+
+      expect(response).to have_http_status(:no_content)
+    end
+
+    it 'returns unauthorized without authentication' do
+      patch "/api/v1/users/me/organizations/#{organization.id}/welcome"
+
+      expect_unauthorized
+    end
+  end
+
+  describe 'PATCH /api/v1/users/me/organizations/welcome' do
+    let!(:org_a) { create(:organization) }
+    let!(:org_b) { create(:organization) }
+    let!(:already_welcomed_org) { create(:organization) }
+    let!(:membership_a) { create(:organization_membership, user: user, organization: org_a) }
+    let!(:membership_b) { create(:organization_membership, user: user, organization: org_b) }
+    let!(:already_welcomed_membership) do
+      create(:organization_membership, user: user, organization: already_welcomed_org, welcomed_at: 1.day.ago)
+    end
+
+    it 'sets welcomed_at on every unwelcomed membership in a single request' do
+      expect(membership_a.welcomed_at).to be_nil
+      expect(membership_b.welcomed_at).to be_nil
+
+      authenticated_patch '/api/v1/users/me/organizations/welcome', user: user
+
+      expect_success
+      expect(json_data[:welcomedAt]).to be_present
+      expect(membership_a.reload.welcomed_at).to be_present
+      expect(membership_b.reload.welcomed_at).to be_present
+    end
+
+    it 'does not change a membership that was already welcomed' do
+      original_welcomed_at = already_welcomed_membership.welcomed_at
+
+      authenticated_patch '/api/v1/users/me/organizations/welcome', user: user
+
+      expect_success
+      expect(already_welcomed_membership.reload.welcomed_at).to be_within(1.second).of(original_welcomed_at)
+    end
+
+    it 'is idempotent — a second call does not change already-set timestamps' do
+      authenticated_patch '/api/v1/users/me/organizations/welcome', user: user
+      first_welcomed_at = membership_a.reload.welcomed_at
+
+      authenticated_patch '/api/v1/users/me/organizations/welcome', user: user
+
+      expect_success
+      expect(membership_a.reload.welcomed_at).to eq(first_welcomed_at)
+    end
+
+    it 'no-ops successfully when the user has no unwelcomed memberships' do
+      membership_a.update!(welcomed_at: Time.current)
+      membership_b.update!(welcomed_at: Time.current)
+
+      authenticated_patch '/api/v1/users/me/organizations/welcome', user: user
+
+      expect_success
+    end
+
+    it 'returns unauthorized without authentication' do
+      patch '/api/v1/users/me/organizations/welcome'
+
+      expect_unauthorized
     end
   end
 
@@ -212,6 +323,89 @@ RSpec.describe 'Api::V1::Users', type: :request do
         claude = json_data.find { |r| r[:toolName] == 'claude_code' }
         expect(Time.zone.parse(claude[:lastUsedAt])).to be_within(2.seconds).of(1.hour.ago)
       end
+    end
+  end
+
+  describe 'GET /api/v1/users/me/tool_status' do
+    let(:organization) { create(:organization) }
+    let!(:membership) { create(:organization_membership, user: user, organization: organization) }
+    let(:tools) { %w[claude_code cursor codex gemini_cli kiro] }
+
+    it 'returns bad request without organization header' do
+      authenticated_get '/api/v1/users/me/tool_status', user: user
+
+      expect_bad_request
+    end
+
+    it 'returns forbidden when organization is not accessible' do
+      authenticated_get '/api/v1/users/me/tool_status', user: user, organization: create(:organization)
+
+      expect_forbidden
+    end
+
+    it 'returns unauthorized without authentication' do
+      get '/api/v1/users/me/tool_status', headers: { 'X-Organization-ID' => organization.id }
+
+      expect_unauthorized
+    end
+
+    it 'returns the five supported tools in order with null state when nothing is set up' do
+      authenticated_get '/api/v1/users/me/tool_status', user: user, organization: organization
+
+      expect_success
+      expect(json_data.map { |r| r[:toolName] }).to eq(tools)
+      expect(json_data.map { |r| r[:displayName] }).to eq([ 'Claude Code', 'Cursor', 'Codex', 'Gemini CLI', 'Kiro' ])
+      expect(json_data.map { |r| r[:accountState] }).to all(be_nil)
+      expect(json_data.map { |r| r[:lastEventAt] }).to all(be_nil)
+    end
+
+    it 'returns lastEventAt per tool, including tools without an account row (Kiro)' do
+      create(:tool_event, user: user, organization: organization, tool_name: 'codex', occurred_at: 3.hours.ago)
+      create(:tool_event, user: user, organization: organization, tool_name: 'codex', occurred_at: 20.minutes.ago)
+      create(:tool_event, user: user, organization: organization, tool_name: 'kiro', occurred_at: 1.day.ago)
+
+      authenticated_get '/api/v1/users/me/tool_status', user: user, organization: organization
+
+      expect_success
+      by_tool = json_data.index_by { |r| r[:toolName] }
+      expect(Time.zone.parse(by_tool['codex'][:lastEventAt])).to be_within(2.seconds).of(20.minutes.ago)
+      expect(Time.zone.parse(by_tool['kiro'][:lastEventAt])).to be_within(2.seconds).of(1.day.ago)
+      expect(by_tool['cursor'][:lastEventAt]).to be_nil
+    end
+
+    it 'returns accountState for an account row without events' do
+      account = create(:user_tool_account, organization_membership: membership, tool_name: 'claude_code')
+
+      authenticated_get '/api/v1/users/me/tool_status', user: user, organization: organization
+
+      expect_success
+      claude = json_data.find { |r| r[:toolName] == 'claude_code' }
+      expect(claude[:accountState]).to eq(account.connection_state)
+      expect(claude[:lastEventAt]).to be_nil
+    end
+
+    it 'does not count another user or another organization events' do
+      other = create(:user)
+      create(:organization_membership, user: other, organization: organization)
+      create(:tool_event, user: other, organization: organization, tool_name: 'cursor', occurred_at: 1.minute.ago)
+      other_org = create(:organization)
+      create(:organization_membership, user: user, organization: other_org)
+      create(:tool_event, user: user, organization: other_org, tool_name: 'cursor', occurred_at: 1.minute.ago)
+
+      authenticated_get '/api/v1/users/me/tool_status', user: user, organization: organization
+
+      expect_success
+      expect(json_data.find { |r| r[:toolName] == 'cursor' }[:lastEventAt]).to be_nil
+    end
+
+    it 'does not expose token fields' do
+      create(:user_tool_account, organization_membership: membership, tool_name: 'claude_code')
+
+      authenticated_get '/api/v1/users/me/tool_status', user: user, organization: organization
+
+      expect_success
+      forbidden_keys = %i[ingestToken accessToken refreshToken tokenHash access_token]
+      json_data.each { |row| expect(row.keys & forbidden_keys).to be_empty }
     end
   end
 

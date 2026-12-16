@@ -1,9 +1,13 @@
 import { useState, useMemo, useCallback } from "react";
 import { useSearchParams } from "react-router-dom";
+export type EventsNavState = { eventIds: string[]; currentIndex: number };
 import { CheckSquare, Download, Loader2, RefreshCw } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useOrg } from "@/contexts/OrgContext";
-import { useEvents, useExportEvents, useProjects, useCurrentUser, useEventsSummary, useOrganizationMembers, queryKeys } from "@/hooks/useApi";
+import { toast } from "sonner";
+import { EXPORT_FAILED_MESSAGE, useProjectRepositories, useEvents, useExportEvents, useProjects, useCurrentUser, useEventsSummary, useOrganizationMembers, queryKeys } from "@/hooks/useApi";
+import { getApiErrorMessage } from "@/lib/api";
+import { exportLimitHint } from "@/lib/exportLimits";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { useEventsPageUpdates } from "@/hooks/useWebSocket";
 import { Button } from "@/components/ui/button";
@@ -21,11 +25,13 @@ import {
   type EventFiltersState,
   type EventRow,
 } from "@/components/events";
+import { resolveRepositoryId } from "@/lib/eventRepositoryFilter";
 import type { EventsToolFilterOption } from "@/lib/eventsToolFilters";
 import { formatLocalDate, humanizeToolName, toEventRow } from "@/lib/utils";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { showEventsUserColumn, type SortField, type SortDirection } from "@/lib/eventAccess";
 import { UnattributedEvents } from "./UnattributedEvents";
+import { AttributionRunControl } from "@/components/events/AttributionRunControl";
 import type { EventSortBy } from "@/hooks/useApi";
 
 // tokens_in is intentionally absent: the table shows a combined in+out token
@@ -84,9 +90,9 @@ export function Events() {
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [exportQueued, setExportQueued] = useState(false);
-  const [exportError, setExportError] = useState(false);
 
   const { data: orgProjects } = useProjects(currentOrg?.id || "");
+  const ownsAnyProject = (orgProjects ?? []).some((p) => p.currentUserRole === "owner");
   const { data: orgMembers } = useOrganizationMembers(currentOrg?.id || "", {
     enabled: isOwnerOrPlatformAdmin && !!currentOrg?.id,
   });
@@ -114,6 +120,14 @@ export function Events() {
     [filters, isOwnerOrPlatformAdmin],
   );
 
+  // Repository needs exactly one real project in scope that has 2+ repositories.
+  const scopeProjectId =
+    filters.projectIds?.length === 1 && filters.projectIds[0] !== "none" ? filters.projectIds[0] : "";
+  const { data: scopeRepos } = useProjectRepositories(scopeProjectId);
+  const repositoriesForFilter =
+    scopeProjectId && scopeRepos && scopeRepos.length >= 2 ? scopeRepos : undefined;
+  const effectiveRepositoryId = resolveRepositoryId(repositoriesForFilter, filters.repositoryId);
+
   const apiParams = useMemo(() => ({
     page,
     per_page: pageSize,
@@ -121,6 +135,7 @@ export function Events() {
     risk_level: filters.riskLevels,
     event_type: filters.eventTypes,
     project_id: filters.projectIds,
+    repository_id: effectiveRepositoryId,
     user_id: effectiveFilters.userId,
     start_date: filters.dateFrom,
     end_date: filters.dateTo,
@@ -128,14 +143,18 @@ export function Events() {
     direction: sortDirection,
     tz: clientTimezone,
     search: debouncedSearch || undefined,
-  }), [page, pageSize, filters.tools, filters.riskLevels, filters.eventTypes, filters.projectIds, effectiveFilters.userId, filters.dateFrom, filters.dateTo, sortField, sortDirection, debouncedSearch]);
+  }), [page, pageSize, filters.tools, filters.riskLevels, filters.eventTypes, filters.projectIds, effectiveRepositoryId, effectiveFilters.userId, filters.dateFrom, filters.dateTo, sortField, sortDirection, debouncedSearch]);
 
   const { data: eventsResponse, isLoading, isFetching, isError, refetch } = useEvents(
     currentOrg?.id || "",
     apiParams
   );
 
-  const { exportEvents, isExporting } = useExportEvents(currentOrg?.id || "");
+  const { exportEvents, isExporting } = useExportEvents(currentOrg?.id || "", {
+    onQueued: () => setExportQueued(true),
+    onError: () => toast.error(EXPORT_FAILED_MESSAGE),
+    onSettled: () => setExportQueued(false),
+  });
 
   const invalidateOrgEvents = useCallback(() => {
     if (!currentOrg?.id) return;
@@ -166,33 +185,31 @@ export function Events() {
 
   const handleExport = async () => {
     setExportQueued(false);
-    setExportError(false);
     const startStr = filters.dateFrom ?? "all";
     const endStr = filters.dateTo ?? formatLocalDate(new Date());
     const filename = `aixle-insights-events-${startStr}-${endStr}.csv`;
 
     try {
-      const result = await exportEvents({
+      await exportEvents({
         tool_name: filters.tools,
         risk_level: filters.riskLevels,
         event_type: filters.eventTypes,
         start_date: filters.dateFrom,
         end_date: filters.dateTo,
         project_id: filters.projectIds,
+        repository_id: effectiveRepositoryId,
         user_id: effectiveFilters.userId,
         sort_by: SORT_FIELD_API_MAP[sortField],
         direction: sortDirection,
         tz: clientTimezone,
         search: filters.search || undefined,
         filename,
-      });
-
-      if (result?.queued) {
-        setExportQueued(true);
-      }
+      }, { onQueued: () => setExportQueued(true) });
     } catch (err) {
       console.error("Export failed:", err);
-      setExportError(true);
+      toast.error(getApiErrorMessage(err, EXPORT_FAILED_MESSAGE));
+    } finally {
+      setExportQueued(false);
     }
   };
 
@@ -234,6 +251,7 @@ export function Events() {
         riskLevels: undefined,
         eventTypes: undefined,
         projectIds: undefined,
+        repositoryId: undefined,
         userId: undefined,
         userName: undefined,
       }));
@@ -248,22 +266,25 @@ export function Events() {
     <div className="space-y-6">
       <div>
         <h1 className="type-h2">Events</h1>
-        <p className="text-sm text-muted-foreground">
-          All AI tool events across your organization
-        </p>
       </div>
 
       {showNotAssignedTab && (
-        <Tabs value={activeTab} onValueChange={handleTabChange}>
-          <TabsList>
-            <TabsTrigger value="all">All</TabsTrigger>
-            <TabsTrigger value="not_assigned">Not Assigned</TabsTrigger>
-          </TabsList>
-        </Tabs>
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <Tabs value={activeTab} onValueChange={handleTabChange}>
+            <TabsList variant="line">
+              <TabsTrigger value="all">All</TabsTrigger>
+              <TabsTrigger value="not_assigned">Not Assigned</TabsTrigger>
+            </TabsList>
+          </Tabs>
+          {activeTab === "not_assigned" && currentOrg?.id && (
+            <AttributionRunControl orgId={currentOrg.id} />
+          )}
+        </div>
       )}
 
       <EventFilters
-        filters={effectiveFilters}
+        filters={{ ...effectiveFilters, repositoryId: effectiveRepositoryId }}
+        repositories={repositoriesForFilter}
         onFiltersChange={(newFilters) => {
           setFilters(newFilters);
           setPage(1);
@@ -290,15 +311,24 @@ export function Events() {
             >
               <RefreshCw className={`size-3.5 ${isFetching ? "animate-spin" : ""}`} />
             </Button>
-            <Button variant="outline" size="sm" onClick={handleExport} disabled={isExporting}>
-              {isExporting ? (
-                <Loader2 className="mr-2 size-4 animate-spin" />
-              ) : (
-                <Download className="mr-2 size-4" />
-              )}
-              {isExporting ? "Downloading…" : "Download"}
-            </Button>
+            {isOwnerOrPlatformAdmin && (
+              <Button variant="outline" size="sm" onClick={handleExport} disabled={isExporting || exportQueued} title={exportLimitHint(eventsSummary?.exportMaxRows)}>
+                {isExporting || exportQueued ? (
+                  <Loader2 className="mr-2 size-4 animate-spin" />
+                ) : (
+                  <Download className="mr-2 size-4" />
+                )}
+                {exportQueued ? "Preparing…" : isExporting ? "Exporting…" : "Export"}
+              </Button>
+            )}
           </div>
+        }
+        hint={
+          isOwnerOrPlatformAdmin ? (
+            <p data-testid="export-limit-hint" className="type-caption max-w-sm text-muted-foreground">
+              {exportLimitHint(eventsSummary?.exportMaxRows)}
+            </p>
+          ) : undefined
         }
       />
 
@@ -324,6 +354,8 @@ export function Events() {
         hasPrev={activeTab === "all" && selectedEventIndex > 0}
         hasNext={activeTab === "all" && selectedEventIndex < events.length - 1}
         onAssign={activeTab === "not_assigned" && assignEventFn ? assignEventFn : undefined}
+        eventIds={activeTab === "all" ? events.map((e) => e.id) : undefined}
+        eventIndex={activeTab === "all" ? selectedEventIndex : undefined}
       />
 
       {activeTab === "all" && (
@@ -338,19 +370,8 @@ export function Events() {
             onSort={handleSort}
             onEventClick={handleEventClick}
             selectedEventId={selectedEventId}
-            showUserColumn={showEventsUserColumn(currentRole) || (!isLoadingMe && Boolean(me?.globalAdmin ?? me?.super_admin))}
+            showUserColumn={showEventsUserColumn(currentRole, ownsAnyProject) || (!isLoadingMe && Boolean(me?.globalAdmin ?? me?.super_admin))}
           />
-
-          {exportQueued && (
-            <p className="text-sm text-muted-foreground">
-              Your export is too large to download immediately. It has been queued — check back shortly.
-            </p>
-          )}
-          {exportError && (
-            <p className="text-sm text-destructive">
-              Export failed. Please try again.
-            </p>
-          )}
 
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between text-sm text-muted-foreground">
             <div className="flex items-center gap-2">

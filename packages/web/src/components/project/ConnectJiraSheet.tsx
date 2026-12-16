@@ -38,7 +38,12 @@ export function ConnectJiraSheet({ projectId, open, onOpenChange, onSuccess }: C
   const { data: connectors } = useConnectors(currentOrg?.id || "");
   const jiraConnectors = (connectors || []).filter((c) => c.connectorType === "jira");
 
-  const { data: jiraProjects, isLoading: isLoadingProjects } = useAvailableJiraProjects(
+  const {
+    data: jiraProjects,
+    isLoading: isLoadingProjects,
+    isError: isProjectsError,
+    refetch: refetchProjects,
+  } = useAvailableJiraProjects(
     currentOrg?.id || "",
     selectedConnectorId
   );
@@ -133,6 +138,15 @@ export function ConnectJiraSheet({ projectId, open, onOpenChange, onSuccess }: C
                   Array.from({ length: 5 }).map((_, i) => (
                     <Skeleton key={i} className="h-14" />
                   ))
+                ) : isProjectsError ? (
+                  <div role="alert" className="space-y-3 py-4 text-center">
+                    <p className="text-sm text-destructive">
+                      Failed to load Jira projects. Please try again.
+                    </p>
+                    <Button type="button" variant="outline" size="sm" onClick={() => refetchProjects()}>
+                      Retry
+                    </Button>
+                  </div>
                 ) : filteredProjects.length === 0 ? (
                   <p className="text-sm text-muted-foreground py-4 text-center">
                     {search ? "No projects match your search." : "No Jira projects found."}

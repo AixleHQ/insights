@@ -34,6 +34,9 @@ export interface Organization {
   logo_url: string | null;
   is_active?: boolean;
   user_role?: MemberRole;
+  userRole?: MemberRole;
+  /** IANA timezone for dashboard day buckets (AIX-750). Default UTC. */
+  timezone?: string;
   created_at: string;
   updated_at: string;
 }
@@ -55,9 +58,10 @@ export interface OrganizationMember {
   user: User;
   createdAt?: string;
   updatedAt?: string;
-  total_tokens?: number;
-  total_events?: number;
-  total_cost?: number;
+  /** Null when the caller may not see this member's per-person figures (US 10). */
+  total_tokens?: number | null;
+  total_events?: number | null;
+  total_cost?: number | null;
   last_active_at?: string | null;
   cli_connected?: boolean;
 }
@@ -95,6 +99,7 @@ export interface ProjectWithStats extends Project {
   linearProjectName?: string | null;
   linearConnectorId?: string | null;
   issuesSyncedAt?: string | null;
+  currentUserRole?: "owner" | "member" | "viewer" | null;
   sourceControlSummary?: SourceControlSummary[];
   issueThroughputSummary?: IssueThroughputSummary[];
 }
@@ -102,6 +107,7 @@ export interface ProjectWithStats extends Project {
 export interface SourceControlSummary {
   provider: string;
   repositoryCount: number;
+  linkedRepositoryCount?: number;
   commitCount: number;
   reviewCount: number;
   pipelineCount: number;
@@ -120,9 +126,74 @@ export interface IssueThroughputSummary {
 }
 
 // Connector types
-export type ConnectorProvider = "github" | "gitlab" | "bitbucket" | "jira" | "linear" | "anthropic" | "openai" | "openrouter" | "gemini" | "slack" | "github_copilot";
+export type ConnectorProvider = "github" | "gitlab" | "bitbucket" | "jira" | "linear" | "anthropic" | "openai" | "openrouter" | "gemini" | "cursor" | "slack" | "github_copilot" | "bedrock" | "otel" | "email_invoice" | "aixle_flow";
 export type ConnectorStatus = "connected" | "testing" | "error" | "disconnected";
 export type ConnectorScope = "org" | "project" | "persona";
+
+export type ConnectorRejectionReason =
+  | "rotated_token"
+  | "connector_disconnected"
+  | "rate_limited"
+  | "quota_exceeded"
+  | "project_role_required"
+  | "payload_too_large"
+  | "ingest_backlog";
+
+/** Rejected OTLP ingest summary. Returned to org owners and platform admins only. */
+export interface ConnectorRejection {
+  lastRejectedAt: string;
+  count: number;
+  /**
+   * Aixle Flow refusals carry a detail after a prefix: `chunk_rejected: <reason>` (whole chunk),
+   * `records_rejected: <first reason>` (records in partialSuccess), `records_dropped_async: <error class>`
+   * (rows the database refused while writing a queued batch).
+   */
+  reason:
+    | ConnectorRejectionReason
+    | `chunk_rejected: ${string}`
+    | `records_rejected: ${string}`
+    | `records_dropped_async: ${string}`;
+}
+
+/**
+ * Aixle Flow records Insights answered and did not store because it cannot read them yet
+ * (owner view, FLOW-358). `reason` is `unsupported_runtime: <agent type>` or
+ * `unsupported_format: <agent type>`.
+ */
+export interface ConnectorSkipped {
+  lastSkippedAt: string;
+  count: number;
+  reason: string;
+}
+
+/** Aixle Flow ingest inbox of a connection (owner view): records accepted and not yet written. */
+export interface IngestBacklog {
+  pendingRecords: number;
+  pendingBatches: number;
+  oldestPendingAt: string | null;
+  /** Batches that failed after every retry; kept 7 days for a manual retry. */
+  failedBatches: number;
+  /** Exception class of the most recent batch error, never a message. */
+  lastError: string | null;
+}
+
+/** Flow-side facts for an `aixle_flow` connector. deploymentName/Kind land with bug #163. */
+export interface AixleFlowSummary {
+  companyId: string | null;
+  companyName: string | null;
+  deploymentId: string | null;
+  deploymentName?: string | null;
+  deploymentKind?: "hosted" | "self_hosted" | null;
+  connectedAt: string | null;
+  lastSeenAt: string | null;
+  lastRotatedAt: string | null;
+}
+
+/** Response of POST /aixle_flow/pairing_codes (plaintext code is returned only once). */
+export interface PairingCode {
+  code: string;
+  expiresAt: string;
+}
 
 export interface Connector {
   id: string;
@@ -143,6 +214,8 @@ export interface Connector {
   last_sync_at?: string | null;
   lastError?: string | null;
   last_error?: string | null;
+  rejection?: ConnectorRejection | null;
+  skipped?: ConnectorSkipped | null;
   repositoryCount?: number;
   repository_count?: number;
   syncedEventCount?: number;
@@ -159,14 +232,115 @@ export interface Connector {
   seatCount?: number | null;
   activeUsersCount?: number | null;
   copilotConnector?: boolean;
+  // Anthropic claude.ai subscription seat rate (operator-entered; no price API)
+  pricePerSeatUsd?: number | null;
   config?: Record<string, unknown>;
   // Webhook fields
   webhookActive?: boolean;
   webhookToken?: string;
   webhookSecretSet?: boolean;
+  tokenSet?: boolean | null;
+  ingestToken?: string;
   // Source-control configuration fields (null for non-source-control connectors)
   syncRepositories?: boolean | null;
   syncPullRequests?: boolean | null;
+  // Email-invoice inbox fields (email_invoice only)
+  inboxAddress?: string | null;
+  inboxLocalPart?: string | null;
+  invoiceCount?: number | null;
+  invoiceCountThisMonth?: number | null;
+  lastInvoiceReceivedAt?: string | null;
+  // Aixle Flow connection facts (aixle_flow only)
+  aixleFlow?: AixleFlowSummary | null;
+  ingestBacklog?: IngestBacklog | null;
+}
+
+// Ingested provider invoice (AIX-821). Origin-verification posture + parsed facts.
+export type InvoiceTrust = "verified" | "forwarded" | "unverified";
+export type InvoiceParseStatus = "unparsed" | "parsed" | "needs_review";
+export type InvoiceLineKind =
+  | "subscription"
+  | "seat_proration"
+  | "extra_usage"
+  | "prepaid_credits"
+  | "tax"
+  | "discount"
+  | "other";
+
+export type InvoiceSeatTier = "premium" | "standard";
+
+export interface InvoiceLine {
+  kind: InvoiceLineKind;
+  description?: string;
+  qty?: number;
+  amount: number;
+  unit_price?: number;
+  // Seat tier for subscription / seat_proration lines (Anthropic Premium vs Standard).
+  tier?: InvoiceSeatTier | null;
+}
+
+export interface InvoiceAttachmentRef {
+  index: number;
+  filename: string;
+  contentType?: string;
+  content_type?: string;
+  byteSize?: number;
+  byte_size?: number;
+}
+
+export interface ProviderInvoice {
+  id: string;
+  organizationId: string;
+  provider: string;
+  messageId: string;
+  fromAddress?: string | null;
+  subject?: string | null;
+  receivedAt: string;
+  trust: InvoiceTrust;
+  dkimPass?: boolean | null;
+  spfPass?: boolean | null;
+  dmarcPass?: boolean | null;
+  parseStatus: InvoiceParseStatus;
+  invoiceNumber?: string | null;
+  vendorAccountId?: string | null;
+  currency?: string | null;
+  total?: number | null;
+  amountPaid?: number | null;
+  parsedLines: InvoiceLine[];
+  hasOriginal: boolean;
+  attachments: InvoiceAttachmentRef[];
+  manuallyVerifiedAt?: string | null;
+  trustedForBilling: boolean;
+}
+
+export interface InvoiceSummary {
+  month: string;
+  billedTotal: number;
+  billedSeatTotal: number;
+  billedExtraTotal: number;
+  heldTotal: number;
+  invoiceCount: number;
+  currency: string;
+}
+
+export type SeatsByTier = Partial<Record<InvoiceSeatTier | "untiered", number>>;
+
+export interface SeatTimelineEntry {
+  invoiceId: string;
+  receivedAt: string;
+  kind: "subscription" | "seat_proration";
+  seatsBefore: number;
+  delta: number;
+  seatsAfter: number;
+  seatsAfterByTier: SeatsByTier;
+  consistent: boolean;
+}
+
+export interface SeatTimeline {
+  finalSeats: number;
+  finalSeatsByTier: SeatsByTier;
+  consistent: boolean;
+  entries: SeatTimelineEntry[];
 }
 
 // Project connector types
@@ -228,6 +402,14 @@ export interface MyToolAccountMetadata {
   lastUsedAt: string | null;
 }
 
+/** One row of GET /users/me/tool_status — setup status of a supported tool for the current user. */
+export interface MyToolStatus {
+  toolName: "claude_code" | "cursor" | "codex" | "gemini_cli" | "kiro";
+  displayName: string;
+  accountState: "inactive" | "active" | "waiting_for_connection" | null;
+  lastEventAt: string | null;
+}
+
 /** Response body `data` from POST /integrations/mcp/exchange (subset used by Settings). */
 export interface McpIngestExchangeData {
   ingestHost: string;
@@ -254,7 +436,27 @@ export type EventType =
   | "issue"
   | "comment"
   | "sprint"
-  | "tool_use";
+  | "tool_use"
+  | "tool_decision"
+  | "api_request"
+  | "user_prompt"
+  | "assistant_response"
+  | "mcp_server_connection"
+  | "plugin_loaded"
+  | "hook_registered"
+  | "subagent_completed"
+  | "api_error"
+  | "api_retries_exhausted"
+  | "compaction"
+  | "hook_execution_start"
+  | "hook_execution_complete"
+  | "retention_sweep"
+  | "skill_activated"
+  | "transport"
+  | "startup_phase"
+  | "turn_ttft"
+  | "semantic_duplicate"
+  | "model_routing";
 
 export interface ToolEvent {
   id: string;
@@ -262,9 +464,14 @@ export interface ToolEvent {
   eventType: EventType;
   attribution: string;
   riskLevel: RiskLevel;
-  costUsd: number;
+  // NULL for an Aixle Flow row whose cost is unknown: render with formatCostOrUnknown.
+  costUsd: number | null;
+  // Aixle Flow events only (reported / estimated / credit_based); null when cost is unknown.
+  costBasis?: string | null;
   inputTokens: number | null;
   outputTokens: number | null;
+  cacheReadTokens?: number | null;
+  cacheWriteTokens?: number | null;
   // TODO: align list and detail serialisers to use the same token field names
   tokensIn?: number | null;
   tokensOut?: number | null;
@@ -272,12 +479,16 @@ export interface ToolEvent {
   model: string | null;
   securityFindings: SecurityFinding[];
   user: { id: string; email: string; name: string | null; avatarUrl?: string | null } | null;
-  project: { id: string; name: string } | null;
+  project: { id: string; name: string; slug?: string; gitRemoteUrl?: string | null; repositoryUrl?: string | null } | null;
+  repository?: { id: string; name?: string | null; fullName?: string | null; url?: string | null } | null;
   createdAt: string;
   occurredAt: string;
   correlationMethod?: string | null;
   correlationConfidence?: number | null;
+  ingestChannel?: string | null;
   suggestedUser?: { id: string; email: string; name: string | null; avatarUrl?: string | null } | null;
+  // Git author of an unattributed SCM event (null when the event has a user or is masked).
+  unmatchedAuthor?: UnmatchedAuthor | null;
   // Detail-only fields (returned by the show endpoint, not the list endpoint)
   metadata?: Record<string, unknown> | null;
   durationMs?: number | null;
@@ -289,6 +500,29 @@ export interface ToolEvent {
     assistantText: string | null;
     sanitizedAt: string | null;
   } | null;
+}
+
+export interface EventsUnmappedActor {
+  identifier: string;
+  tool_name: string;
+  event_count: number;
+  candidate_user_id: string | null;
+}
+
+export type AttributionRunState = "idle" | "queued" | "running";
+
+export interface AttributionRunStatus {
+  status: AttributionRunState;
+  requested_at: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  last_result: {
+    correlated: number;
+    failed: number;
+    projects_correlated: number;
+    error: string | null;
+  } | null;
+  cooldown_until: string | null;
 }
 
 export interface SecurityFinding {
@@ -321,6 +555,8 @@ export interface OverviewStats {
   total_tokens_out?: number;
   total_tokens?: number;
   tokens_today?: number;
+  total_cache_read_tokens?: number;
+  total_cache_write_tokens?: number;
 }
 
 // Discriminated union for the dashboard period selector.
@@ -375,11 +611,12 @@ export interface AuditLog {
   action: string;
   resourceType: string | null;
   resourceId: string | null;
-  /** Absent for project-admin callers (non-org-admin); present for org admins and global admins */
+  /** Present only for callers with full access (project owner, org owner); absent otherwise */
   trackedChanges?: Record<string, unknown>;
   metadata: Record<string, unknown>;
-  /** Absent for project-admin callers (non-org-admin); present for org admins and global admins */
+  /** Present only for callers with full access (project owner, org owner); absent otherwise */
   ipAddress?: string | null;
+  userAgent?: string | null;
   createdAt: string;
   actor: { id: string; email: string; name: string | null } | null;
 }
@@ -391,7 +628,6 @@ export interface UnifiedAuditLog extends AuditLog {
   scope: "organization" | "project" | "admin";
   severity: "info" | "warning" | "critical" | null;
   outcome: "success" | "failure" | null;
-  userAgent?: string | null;
 }
 
 export interface UnifiedPaginatedMeta {
@@ -443,14 +679,6 @@ export interface ProjectRetentionPolicy {
   alertEnabled: boolean;
   createdAt: string;
   updatedAt: string;
-}
-
-export interface UserPersonalSettings {
-  id: string | null;
-  costThresholdCents: number | null;
-  tokenThreshold: number | null;
-  alertEmail: boolean;
-  alertSlack: boolean;
 }
 
 export interface NotificationRoute {
@@ -728,6 +956,8 @@ export interface ExportUser {
   email: string;
 }
 
+export type ExportDateRange = "7d" | "30d" | "90d" | "all";
+
 export interface ExportRecord {
   id: string;
   organizationId: string;
@@ -772,3 +1002,385 @@ export type PersonalReportType =
   | "my_events";
 
 export type PersonalExportFormat = "csv" | "json";
+
+// ============================================
+// UNIFIED BILLING TYPES (AIX-719)
+// Match packages/api/app/query_builders/billing/spend_query.rb exactly.
+// ============================================
+
+export interface BillingTokenTypeTotals {
+  input_uncached: number;
+  output: number;
+  cache_read: number;
+  cache_write_5m: number;
+  cache_write_1h: number;
+  other: number;
+}
+
+export interface BillingPoolVsOverage {
+  pool_cost_usd: number;
+  overage_cost_usd: number;
+}
+
+// Partition of the unattributed usage total by WHY it is unattributed. Keys match the
+// backend bucket labels exactly (SpendQuery#unattributed_by_bucket).
+export interface BillingUnattributedByBucket {
+  __Untracked__: number;
+  __Pooled__: number;
+  __Deleted__: number;
+}
+
+export interface BillingSeatWaste {
+  dead_seats: number;
+  waste_usd: number;
+}
+
+export interface BillingSummary {
+  total_cost_usd: number;
+  billed_cost_usd: number;
+  derived_cost_usd: number;
+  unattributed_cost_usd?: number;
+  org_level_cost_usd?: number;
+  coverage_ratio?: number | null;
+  no_project_cost_usd?: number;
+  premium_cost_usd?: number;
+  premium_pct?: number | null;
+  cache_hit_rate?: number | null;
+  blended_cost_per_mtok?: number | null;
+  by_billing_model: Record<string, number>;
+  pool_vs_overage?: BillingPoolVsOverage;
+  unattributed_by_bucket?: BillingUnattributedByBucket;
+  mappable_cost_usd?: number;
+  unmapped_actor_count?: number;
+  seat_waste?: BillingSeatWaste;
+  by_token_type?: BillingTokenTypeTotals;
+  // Insights tab (AIX-719) — populated by a later backend task. usage_cost_usd is the
+  // metered-only lane (comparable to the invoice); accrued_cost_usd is consumed-but-not-
+  // yet-invoiced (an accrual, not a forecast); coverage_ceiling caps attributable spend.
+  usage_cost_usd?: number;
+  accrued_cost_usd?: number;
+  coverage_ceiling?: number | null;
+  coverage_by_person?: number | null;
+  coverage_by_project?: number | null;
+  // C5 (AIX-719): per-lane invoiced (billed) vs accrued (derived estimate) split, plus a
+  // reference repricing of all consumed tokens at list rates and the fixed-plan saving.
+  billing_model_ledger?: BillingModelLedger;
+  at_api_rates_usd?: number;
+  pool_vs_api_savings_usd?: number;
+  // Aixle Flow (FLOW-140): AI-usage estimate, never Billed or Accrued. Included in
+  // usage_cost_usd / total_cost_usd; `unknown` basis is folded into Estimated by the UI.
+  partner_usage_cost_usd?: number;
+  partner_cost_by_basis?: {
+    reported: number;
+    estimated: number;
+    credit_based: number;
+    unknown: number;
+  };
+  // The Flow share of unattributed_by_bucket.__Untracked__ (Flow rows with no matched person).
+  untracked_partner_cost_usd?: number;
+}
+
+export interface BillingModelLedgerLane {
+  invoiced_usd: number;
+  accrued_usd: number;
+}
+
+export interface BillingModelLedger {
+  metered: BillingModelLedgerLane;
+  fixed: BillingModelLedgerLane;
+}
+
+export interface BillingReconciliationRow {
+  provider: string;
+  billed_cost_usd: number;
+  derived_cost_usd: number;
+  variance_usd: number;
+  variance_pct: number | null;
+  status: "ok" | "warn" | "fail";
+}
+
+export interface BillingAnomaly {
+  id: string;
+  kind: string;
+  scope_type: "org" | "user" | "provider";
+  scope_id: string | null;
+  detail: Record<string, unknown>;
+  cost_usd: number | null;
+  severity: "info" | "warn" | "critical";
+  status: "active" | "resolved";
+  detected_at: string;
+}
+
+export interface BillingHealthCheck {
+  kind: string;
+  status: "PASS" | "WARN" | "FAIL";
+  count: number;
+}
+
+// Server-derived connector health for the Sources panel (billing/health `sources`).
+export type SourceHealthState = "key_revoked" | "error" | "data_pending" | "no_usage_detected" | "healthy";
+
+export interface SourceHealth {
+  connector_id: string;
+  provider: string;
+  label: string | null;
+  state: SourceHealthState;
+  stale: boolean;
+  last_sync_at: string | null;
+  last_event_at: string | null;
+  last_error: string | null;
+}
+
+export interface BillingHealth {
+  reconciliation: BillingReconciliationRow[];
+  anomalies: BillingAnomaly[];
+  checks: BillingHealthCheck[];
+  sources?: SourceHealth[];
+}
+
+// GET /organizations/:id/stats/tokens_by_provider: SUM(tokens_in + tokens_out) per month per
+// provider. `providers` is ordered by period total, descending (legend order).
+export interface TokensByProviderMonth {
+  month: string; // "YYYY-MM"
+  providers: Record<string, number>;
+}
+
+export interface TokensByProviderResponse {
+  data: TokensByProviderMonth[];
+  totals: Record<string, number>;
+  providers: string[];
+}
+
+export interface BillingProviderSlice {
+  provider: string;
+  cost_usd: number;
+  billed_cost_usd?: number;
+  usage_cost_usd?: number;
+  tokens_in?: number;
+  tokens_out?: number;
+  line_item_count: number;
+  billing_models?: string[];
+  /** Where the provider's fixed (seat/pool/overage) cost comes from; an invoice replaces the connector (US 24). */
+  fixed_cost_source?: "invoice" | "connector" | null;
+}
+
+export interface BillingModelSlice {
+  model: string;
+  cost_usd: number;
+  billed_cost_usd?: number;
+  usage_cost_usd?: number;
+  tokens_in: number;
+  tokens_out: number;
+  input_cached?: number;
+  input_uncached?: number;
+  requests?: number;
+  forecast_tokens?: number | null;
+  premium?: boolean;
+}
+
+export interface BillingUserSlice {
+  user_id: string;
+  name: string;
+  email: string | null;
+  cost_usd: number;
+  billed_cost_usd?: number;
+  usage_cost_usd?: number;
+  seat_cost_usd?: number;
+  tokens_in?: number;
+  tokens_out?: number;
+  identity_source?: string | null;
+}
+
+export interface BillingTrendPoint {
+  date: string;
+  billed_cost_usd: number;
+  derived_cost_usd: number;
+  fixed_cost_usd?: number;
+  cost_usd: number;
+}
+
+export interface BillingUserForecast {
+  month_to_date_usd: number;
+  forecast_month_end_usd: number;
+  prior_month_same_days_usd?: number;
+  days_elapsed: number;
+  days_in_month: number;
+  budget_cents: number | null;
+  budget_usd: number | null;
+  projected_vs_budget_pct: number | null;
+}
+
+export interface BillingUserDetail {
+  user: { id: string; name: string | null; email: string | null };
+  summary: BillingSummary;
+  trend: BillingTrendPoint[];
+  by_model: BillingModelSlice[];
+  by_provider: BillingProviderSlice[];
+  by_project: BillingProjectSlice[];
+  coverage_by_connector: BillingConnectorCoverage[];
+  forecast: BillingUserForecast;
+}
+
+// Per-connector coverage row (shared shape used by the org coverage endpoint and the
+// per-user Personal Sources view). Lives in types so BillingUserDetail can reference it
+// without importing from the hooks layer.
+export interface BillingConnectorCoverage {
+  organization_connector_id: string | null;
+  provider: string | null;
+  label: string | null;
+  unlinked: boolean;
+  cost_usd: number;
+  unattributed_cost_usd: number;
+  coverage_ratio: number | null;
+}
+
+export interface CostCommitPoint {
+  date: string;
+  cost_usd: number;
+  commit_count: number;
+  // PR / changed-line counts arrive with AIX-781 (staging). Optional on develop so the
+  // Cost vs Output toggle can feature-detect them.
+  pr_count?: number;
+  line_count?: number;
+  // True when any commit that day ran past the per-repo line-stats budget (count is a floor).
+  line_partial?: boolean;
+  cost_index: number;
+  commit_index: number;
+  pr_index?: number;
+  line_index?: number;
+}
+
+export interface CostCommitSeries {
+  data: CostCommitPoint[];
+  cost_source: "billing_line_items" | "tool_events";
+}
+
+export interface BillingProjectSlice {
+  project_id: string;
+  name: string;
+  slug: string | null;
+  cost_usd: number;
+  billed_cost_usd?: number;
+  usage_cost_usd?: number;
+  tokens_in?: number;
+  tokens_out?: number;
+  project_source?: string | null;
+}
+
+export interface CommitProjectSlice {
+  project_id: string;
+  name: string;
+  slug: string | null;
+  commit_count: number;
+  last_commit_at: string | null;
+}
+
+export interface CommitUserSlice {
+  user_id: string;
+  name: string;
+  email: string | null;
+  commit_count: number;
+  last_commit_at: string | null;
+}
+
+export interface CommitsByProject {
+  data: CommitProjectSlice[];
+  no_project_commits: number;
+}
+
+export interface CommitsByUser {
+  data: CommitUserSlice[];
+  unattributed_commits: number;
+}
+
+export interface PrUserSlice {
+  user_id: string;
+  name: string;
+  email: string | null;
+  pr_count: number;
+  last_pr_at: string | null;
+}
+
+export interface PrProjectSlice {
+  project_id: string;
+  name: string;
+  slug: string | null;
+  pr_count: number;
+  last_pr_at: string | null;
+}
+
+export interface PrsByUser {
+  data: PrUserSlice[];
+  unattributed_prs: number;
+}
+
+export interface PrsByProject {
+  data: PrProjectSlice[];
+  no_project_prs: number;
+}
+
+export interface LineUserSlice {
+  user_id: string;
+  name: string;
+  email: string | null;
+  additions: number;
+  deletions: number;
+  changed_lines: number;
+  commit_count: number;
+  partial: boolean;
+}
+
+export interface LineProjectSlice {
+  project_id: string;
+  name: string;
+  slug: string | null;
+  additions: number;
+  deletions: number;
+  changed_lines: number;
+  partial: boolean;
+}
+
+export interface LineBucket {
+  additions: number;
+  deletions: number;
+  changed_lines: number;
+  /** true when some bucket commits have no line stats yet — the figures are a lower bound. */
+  partial: boolean;
+}
+
+export interface LinesByUser {
+  data: LineUserSlice[];
+  unattributed_lines: LineBucket;
+}
+
+export interface LinesByProject {
+  data: LineProjectSlice[];
+  no_project_lines: LineBucket;
+}
+
+export interface FeatureParticipant {
+  user_id: string;
+  name: string;
+  commits: number;
+  prs: number;
+}
+
+export interface FeatureSlice {
+  ref: string;
+  commits: number;
+  prs: number;
+  additions: number;
+  deletions: number;
+  changed_lines: number;
+  lines_partial: boolean;
+  participants: FeatureParticipant[];
+}
+
+export interface FeaturesByProject {
+  data: FeatureSlice[];
+}
+
+export interface UnmatchedAuthor {
+  name: string | null;
+  login: string | null;
+}

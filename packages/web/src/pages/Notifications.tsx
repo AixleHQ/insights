@@ -1,138 +1,178 @@
-import { Bell, Check, Trash2, AlertTriangle, Info, CheckCircle, Zap } from "lucide-react";
-import { useNotifications, type Notification } from "@/contexts/NotificationsContext";
+import { useMemo, useState, type ReactNode } from "react";
+import { Link } from "react-router-dom";
+import { CheckCheck, Settings } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { ScrollArea } from "@/components/ui/scroll-area";
-import { cn } from "@/lib/utils";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
+import { TabNav } from "@/components/ui/tab-nav";
+import {
+  NotificationEmptyState,
+  NotificationRow,
+} from "@/components/notifications";
+import { useNotifications } from "@/contexts/NotificationsContext";
+import {
+  filterNotifications,
+  groupNotificationsByDate,
+  uniqueScopeOptions,
+  NOTIFICATION_KIND_LABELS,
+  NOTIFICATION_KINDS,
+  type NotificationFilters,
+  type NotificationKind,
+} from "@/lib/notifications";
+import { AppRoutes } from "@/lib/routes";
 
-const typeIcons = {
-  alert: AlertTriangle,
-  info: Info,
-  success: CheckCircle,
-  event: Zap,
+const READ_TABS = [
+  { label: "All", key: "all" },
+  { label: "Unread", key: "unread" },
+];
+
+const DEFAULT_FILTERS: NotificationFilters = {
+  unreadOnly: false,
+  kind: "all",
+  scopeKey: "all",
 };
 
-const typeColors = {
-  alert: "text-destructive",
-  info: "text-primary",
-  success: "text-success",
-  event: "text-muted-foreground",
-};
-
-function NotificationItem({
-  notification,
-  onMarkAsRead,
-}: {
-  notification: Notification;
-  onMarkAsRead: (id: string) => void;
-}) {
-  const Icon = typeIcons[notification.type] || Info;
-  const colorClass = typeColors[notification.type] || "text-muted-foreground";
-
+function PageSkeleton() {
   return (
-    <div
-      className={cn(
-        "flex items-start gap-4 rounded-lg border p-4 transition-colors",
-        notification.read ? "bg-muted/30" : "bg-card"
-      )}
-    >
-      <div className={cn("mt-0.5", colorClass)}>
-        <Icon className="size-5" />
-      </div>
-      <div className="flex-1 space-y-1">
-        <div className="flex items-start justify-between gap-2">
-          <p
-            className={cn(
-              "type-label",
-              notification.read ? "text-muted-foreground" : "text-foreground"
-            )}
-          >
-            {notification.title}
-          </p>
-          {!notification.read && (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-auto p-1"
-              onClick={() => onMarkAsRead(notification.id)}
-            >
-              <Check className="size-4" />
-              <span className="sr-only">Mark as read</span>
-            </Button>
-          )}
+    <div className="space-y-6" data-testid="notifications-page-skeleton">
+      {Array.from({ length: 2 }).map((_, groupIndex) => (
+        <div key={groupIndex} className="space-y-2">
+          <Skeleton className="h-4 w-20" />
+          {Array.from({ length: 2 }).map((_, rowIndex) => (
+            <Skeleton key={rowIndex} className="h-24 w-full rounded-lg" />
+          ))}
         </div>
-        <p className="text-sm text-muted-foreground">{notification.description}</p>
-        <p className="text-xs text-muted-foreground/60">{notification.time}</p>
-      </div>
+      ))}
     </div>
   );
 }
 
 export function Notifications() {
-  const { notifications, unreadCount, markAsRead, markAllAsRead, clearAll } = useNotifications();
+  const { notifications, unreadCount, status, markAsRead, markAllAsRead, retry } =
+    useNotifications();
+  const [filters, setFilters] = useState<NotificationFilters>(DEFAULT_FILTERS);
+
+  const scopeOptions = useMemo(() => uniqueScopeOptions(notifications), [notifications]);
+  const filtered = useMemo(
+    () => filterNotifications(notifications, filters),
+    [notifications, filters],
+  );
+  const groups = useMemo(() => groupNotificationsByDate(filtered), [filtered]);
+  const typeOrScopeActive = filters.kind !== "all" || filters.scopeKey !== "all";
+
+  const clearFilters = () => setFilters(DEFAULT_FILTERS);
+
+  let body: ReactNode;
+  if (status === "loading") {
+    body = <PageSkeleton />;
+  } else if (status === "error") {
+    body = <NotificationEmptyState variant="error" onRetry={retry} />;
+  } else if (notifications.length === 0) {
+    body = <NotificationEmptyState variant="never" />;
+  } else if (filtered.length === 0 && filters.unreadOnly && !typeOrScopeActive) {
+    body = <NotificationEmptyState variant="caught-up" />;
+  } else if (filtered.length === 0) {
+    body = <NotificationEmptyState variant="filtered" onClearFilters={clearFilters} />;
+  } else {
+    body = (
+      <div className="space-y-6">
+        {groups.map((group) => (
+          <section key={group.label} className="space-y-2">
+            <h2 className="type-caption font-medium text-muted-foreground">{group.label}</h2>
+            <div className="space-y-2">
+              {group.notifications.map((notification) => (
+                <NotificationRow
+                  key={notification.id}
+                  notification={notification}
+                  onSelect={(item) => markAsRead(item.id)}
+                />
+              ))}
+            </div>
+          </section>
+        ))}
+      </div>
+    );
+  }
 
   return (
     <div className="mx-auto max-w-2xl space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="type-h2">Notifications</h1>
-          <p className="text-sm text-muted-foreground">
-            {unreadCount > 0
-              ? `${unreadCount} unread notification${unreadCount > 1 ? "s" : ""}`
-              : "All caught up!"}
-          </p>
+      <h1 className="type-h2">Notifications</h1>
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <TabNav
+            tabs={READ_TABS}
+            activeTab={filters.unreadOnly ? "unread" : "all"}
+            variant="default"
+            onChange={(key) =>
+              setFilters((current) => ({ ...current, unreadOnly: key === "unread" }))
+            }
+          />
+          <Select
+            value={filters.kind}
+            onValueChange={(value) =>
+              setFilters((current) => ({
+                ...current,
+                kind: value as NotificationKind | "all",
+              }))
+            }
+          >
+            <SelectTrigger size="sm" aria-label="Filter by type">
+              <SelectValue placeholder="All Types" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Types</SelectItem>
+              {NOTIFICATION_KINDS.map((kind) => (
+                <SelectItem key={kind} value={kind}>
+                  {NOTIFICATION_KIND_LABELS[kind]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Select
+            value={filters.scopeKey}
+            onValueChange={(value) =>
+              setFilters((current) => ({ ...current, scopeKey: value }))
+            }
+          >
+            <SelectTrigger size="sm" aria-label="Filter by scope">
+              <SelectValue placeholder="All Scopes" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Scopes</SelectItem>
+              {scopeOptions.map((option) => (
+                <SelectItem key={option.key} value={option.key}>
+                  {option.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
-        <div className="flex gap-2">
-          {unreadCount > 0 && (
-            <Button variant="outline" size="sm" onClick={markAllAsRead}>
-              <Check className="mr-2 size-4" />
-              Mark all read
-            </Button>
-          )}
-          {notifications.length > 0 && (
-            <Button variant="outline" size="sm" onClick={clearAll}>
-              <Trash2 className="mr-2 size-4" />
-              Clear all
-            </Button>
-          )}
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={markAllAsRead}
+            disabled={unreadCount === 0}
+          >
+            <CheckCheck className="size-4" />
+            Mark all read
+          </Button>
+          <Button variant="outline" size="icon-sm" asChild>
+            <Link to={AppRoutes.settings.alerts} aria-label="Alert settings">
+              <Settings className="size-4" />
+            </Link>
+          </Button>
         </div>
       </div>
 
-      {notifications.length === 0 ? (
-        <Card>
-          <CardContent className="flex flex-col items-center justify-center py-12">
-            <div className="mb-4 rounded-full bg-muted p-4">
-              <Bell className="size-8 text-muted-foreground" />
-            </div>
-            <CardTitle className="mb-2 text-lg">No notifications</CardTitle>
-            <CardDescription>
-              You're all caught up! New notifications will appear here.
-            </CardDescription>
-          </CardContent>
-        </Card>
-      ) : (
-        <Card>
-          <CardHeader>
-            <CardTitle className="type-body-lg">Recent Activity</CardTitle>
-            <CardDescription>
-              Notifications from your organization's activity
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="p-0">
-            <ScrollArea className="h-[500px]">
-              <div className="space-y-2 p-4">
-                {notifications.map((notification) => (
-                  <NotificationItem
-                    key={notification.id}
-                    notification={notification}
-                    onMarkAsRead={markAsRead}
-                  />
-                ))}
-              </div>
-            </ScrollArea>
-          </CardContent>
-        </Card>
-      )}
+      {body}
     </div>
   );
 }

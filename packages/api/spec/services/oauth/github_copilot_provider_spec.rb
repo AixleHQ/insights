@@ -148,6 +148,75 @@ RSpec.describe Oauth::GithubCopilotProvider, type: :service do
     end
   end
 
+  describe "#fetch_closed_months" do
+    around { |ex| travel_to(Date.new(2026, 11, 3)) { ex.run } }
+
+    before do
+      stub_request(:get, ai_credit_url).with(query: hash_including({})).to_return(status: 404, body: "")
+      stub_request(:get, premium_req_url).with(query: hash_including({})).to_return(status: 404, body: "")
+    end
+
+    it "queries each closed calendar month by year/month and stamps its window" do
+      stub_request(:get, ai_credit_url).with(query: { "year" => "2026", "month" => "10" })
+        .to_return(status: 200, body: billing_fixture.to_json, headers: { "Content-Type" => "application/json" })
+
+      months = provider.fetch_closed_months(count: 1)
+
+      expect(months.size).to eq(1)
+      expect(months.first).to include(
+        "billing_model"        => "ai_credits",
+        "overage_cost_usd"     => 15.0,
+        "billing_period_start" => "2026-10-01",
+        "billing_period_end"   => "2026-10-31"
+      )
+    end
+
+    it "falls back to premium_request/usage per month" do
+      stub_request(:get, premium_req_url).with(query: { "year" => "2026", "month" => "9" })
+        .to_return(status: 200, body: billing_fixture.to_json, headers: { "Content-Type" => "application/json" })
+
+      months = provider.fetch_closed_months(count: 2)
+
+      expect(months.map { |m| [ m["billing_period_start"], m["billing_model"] ] })
+        .to eq([ [ "2026-09-01", "premium_requests" ] ])
+    end
+
+    it "walks back across the year boundary" do
+      provider.fetch_closed_months(count: 11)
+
+      expect(WebMock).to have_requested(:get, ai_credit_url).with(query: { "year" => "2025", "month" => "12" })
+    end
+
+    it "skips months with no billable usage" do
+      expect(provider.fetch_closed_months(count: 3)).to eq([])
+    end
+
+    it "raises on a transient failure instead of reporting no usage" do
+      stub_request(:get, ai_credit_url).with(query: { "year" => "2026", "month" => "10" }).to_return(status: 503, body: "")
+
+      expect { provider.fetch_closed_months(count: 1) }.to raise_error(described_class::TransientBillingError)
+    end
+
+    it "raises when GitHub rate-limits a month" do
+      stub_request(:get, ai_credit_url).with(query: { "year" => "2026", "month" => "10" }).to_return(status: 429, body: "")
+
+      expect { provider.fetch_month("2026-10-01") }.to raise_error(described_class::TransientBillingError)
+    end
+
+    it "raises on a connection failure" do
+      stub_request(:get, ai_credit_url).with(query: { "year" => "2026", "month" => "10" }).to_raise(Faraday::ConnectionFailed.new("boom"))
+
+      expect { provider.fetch_month("2026-10-01") }.to raise_error(described_class::TransientBillingError)
+    end
+
+    it "fetches a single month from its stored ISO date (the rollover path)" do
+      stub_request(:get, ai_credit_url).with(query: { "year" => "2026", "month" => "10" })
+        .to_return(status: 200, body: billing_fixture.to_json, headers: { "Content-Type" => "application/json" })
+
+      expect(provider.fetch_month("2026-10-01")).to include("billing_period_start" => "2026-10-01", "overage_cost_usd" => 15.0)
+    end
+  end
+
   describe "aggregate_usage_items (via fetch_billing_usage)" do
     it "sums across multiple usageItems" do
       stub_request(:get, ai_credit_url)

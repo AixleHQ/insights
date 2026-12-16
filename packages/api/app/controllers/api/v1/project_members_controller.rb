@@ -51,9 +51,13 @@ module Api
         end
 
         memberships = @project.project_memberships.includes(:user).order("users.name")
+        contributor_ids = Projects::ContributorUserIds.call(@project)
 
         data = memberships.filter_map do |m|
           next unless m.user
+          # AIX-861: viewers (non-contributor memberships) must not be listed
+          # under their own name — their stats fold into Unattributed.
+          next unless contributor_ids.include?(m.user_id)
 
           s = stats_by_user[m.user_id]
           {
@@ -70,12 +74,18 @@ module Api
           }
         end
 
+        data.concat(owners_without_membership_stats_rows(memberships, stats_by_user, primary_tools, contributor_ids))
+
+        unattributed = unattributed_member_stats_row(stats_by_user, primary_tools, contributor_ids, memberships)
+        data << unattributed if unattributed
+
         render json: { data: data }
       end
 
       # GET /api/v1/projects/:project_id/members
       def index
         authorize! @project, to: :show?
+        show_member_spend = allowed_to?(:stats?, @project.project_memberships.new, with: ProjectMembershipPolicy)
 
         memberships = @project.project_memberships.includes(:user).order("users.name")
 
@@ -114,13 +124,18 @@ module Api
 
         data = paginated.map do |membership|
           stats = user_stats[membership.user_id]
-          ProjectMembershipSerializer.new(membership).serializable_hash.merge(
-            total_tokens: stats&.total_tokens&.to_i || 0,
-            total_events: stats&.total_events&.to_i || 0,
-            total_cost:   stats&.total_cost&.to_f  || 0.0,
+          row = ProjectMembershipSerializer.new(membership).serializable_hash.merge(
             last_active_at: stats&.last_active_at&.in_time_zone&.iso8601,
             cli_connected: cli_connected_user_ids.include?(membership.user_id)
           )
+          if show_member_spend
+            row.merge!(
+              total_tokens: stats&.total_tokens&.to_i || 0,
+              total_events: stats&.total_events&.to_i || 0,
+              total_cost:   stats&.total_cost&.to_f  || 0.0
+            )
+          end
+          row
         end
 
         render json: { data: data, meta: pagination_meta(paginated) }, status: :ok
@@ -307,6 +322,100 @@ module Api
       end
 
       private
+
+      # AIX-861: org owners are contributors even without a project
+      # membership row. Their project events get a row under their own name
+      # (role "owner") instead of disappearing or folding into Unattributed.
+      def owners_without_membership_stats_rows(memberships, stats_by_user, primary_tools, contributor_ids)
+        member_ids = memberships.map(&:user_id).to_set
+        owner_ids = stats_by_user.keys.select { |uid| contributor_ids.include?(uid) && !member_ids.include?(uid) }
+        return [] if owner_ids.empty?
+
+        User.where(id: owner_ids).order(:name).map do |user|
+          s = stats_by_user[user.id]
+          {
+            userId:       user.id,
+            email:        user.email,
+            name:         user.name,
+            role:         "owner",
+            eventCount:   s[:event_count],
+            inputTokens:  s[:input_tokens],
+            outputTokens: s[:output_tokens],
+            costUsd:      s[:cost_usd],
+            lastEventAt:  s[:last_event_at]&.iso8601,
+            primaryTool:  primary_tools[user.id]
+          }
+        end
+      end
+
+      # AIX-861: sum the stats of authors who are not current project
+      # contributors into a single Unattributed row (org owners without a
+      # membership row are contributors and are excluded from the fold; project
+      # viewers ARE folded).
+      # Returns nil when there is no non-contributor activity. Keeps project
+      # totals whole: contributor rows + this row = all events with an author.
+      # +authors+ lists who is behind the row so a project manager can assign
+      # those events by adding the author as a project member.
+      def unattributed_member_stats_row(stats_by_user, primary_tools, contributor_ids, memberships)
+        non_contributor_ids = stats_by_user.keys.reject { |uid| contributor_ids.include?(uid) }
+        return nil if non_contributor_ids.empty?
+
+        agg = non_contributor_ids.each_with_object(
+          { event_count: 0, input_tokens: 0, output_tokens: 0, cost_usd: 0.0, last_event_at: nil }
+        ) do |uid, memo|
+          s = stats_by_user[uid]
+          memo[:event_count]  += s[:event_count]
+          memo[:input_tokens] += s[:input_tokens]
+          memo[:output_tokens] += s[:output_tokens]
+          memo[:cost_usd]     += s[:cost_usd]
+          memo[:last_event_at] = [ memo[:last_event_at], s[:last_event_at] ].compact.max
+        end
+
+        {
+          userId:       nil,
+          email:        nil,
+          name:         "Unattributed",
+          role:         nil,
+          eventCount:   agg[:event_count],
+          inputTokens:  agg[:input_tokens],
+          outputTokens: agg[:output_tokens],
+          costUsd:      agg[:cost_usd],
+          lastEventAt:  agg[:last_event_at]&.iso8601,
+          primaryTool:  nil,
+          authors:      unattributed_authors(non_contributor_ids, stats_by_user, primary_tools, memberships)
+        }
+      end
+
+      # One entry per non-contributor author, highest cost first. +role+ is the
+      # author's current project membership role (a viewer) or nil when they
+      # are not on the project; +assignable+ is false when they can no longer
+      # be added (they left the organization, or the project is personal).
+      def unattributed_authors(user_ids, stats_by_user, primary_tools, memberships)
+        roles = memberships.to_h { |m| [ m.user_id, m.role ] }
+        org_member_ids =
+          if @project.organization_id.present?
+            OrganizationMembership.where(organization_id: @project.organization_id, user_id: user_ids).pluck(:user_id).to_set
+          else
+            Set.new
+          end
+
+        User.where(id: user_ids).map do |user|
+          s = stats_by_user[user.id]
+          {
+            userId:       user.id,
+            email:        user.email,
+            name:         user.name,
+            role:         roles[user.id],
+            assignable:   org_member_ids.include?(user.id),
+            eventCount:   s[:event_count],
+            inputTokens:  s[:input_tokens],
+            outputTokens: s[:output_tokens],
+            costUsd:      s[:cost_usd],
+            lastEventAt:  s[:last_event_at]&.iso8601,
+            primaryTool:  primary_tools[user.id]
+          }
+        end.sort_by { |a| -a[:costUsd] }
+      end
 
       # Resolves the start of the member-stats window. Returns nil for ?all_time=true
       # (no lower bound), otherwise a rolling window of ?days=N (default 30, clamped

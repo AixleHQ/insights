@@ -1,0 +1,858 @@
+{
+ "_comment": "Copilot CLI 1.0.119 spans as Aixle Flow relays them (protojson). chat/invoke_agent/session.first_turn are from Flow's offline capture (test/fixtures/files/otlp/copilot_cli-1.0.119.json, mock provider: no nano_aiu). The 'chat gpt-5.2' span is synthetic, shaped like the real CLI 1.0.108 session in Flow's adapter test (input includes cache write, nano_aiu billed). Times are rebased by the spec.",
+ "scopeSpans": [
+  {
+   "scope": {
+    "name": "github.copilot",
+    "version": "1.0.119"
+   },
+   "spans": [
+    {
+     "traceId": "7694dc5e66ca1bd1bcda48382f843f9e",
+     "spanId": "c32047b60958180a",
+     "parentSpanId": "892189f596c5b95e",
+     "flags": 257,
+     "name": "chat claude-sonnet-4-5",
+     "kind": "SPAN_KIND_CLIENT",
+     "startTimeUnixNano": "1796220999249000000",
+     "endTimeUnixNano": "1796220999349000000",
+     "attributes": [
+      {
+       "key": "gen_ai.operation.name",
+       "value": {
+        "stringValue": "chat"
+       }
+      },
+      {
+       "key": "gen_ai.provider.name",
+       "value": {
+        "stringValue": "anthropic"
+       }
+      },
+      {
+       "key": "gen_ai.request.model",
+       "value": {
+        "stringValue": "claude-sonnet-4-5"
+       }
+      },
+      {
+       "key": "gen_ai.conversation.id",
+       "value": {
+        "stringValue": "eac8bf7e-2230-4be7-bbb0-358e03c09f99"
+       }
+      },
+      {
+       "key": "gen_ai.request.stream",
+       "value": {
+        "boolValue": true
+       }
+      },
+      {
+       "key": "server.address",
+       "value": {
+        "stringValue": "otlp-capture-77510-mock"
+       }
+      },
+      {
+       "key": "server.port",
+       "value": {
+        "intValue": "8080"
+       }
+      },
+      {
+       "key": "gen_ai.response.finish_reasons",
+       "value": {
+        "arrayValue": {
+         "values": [
+          {
+           "stringValue": "stop"
+          }
+         ]
+        }
+       }
+      },
+      {
+       "key": "gen_ai.usage.input_tokens",
+       "value": {
+        "intValue": "155"
+       }
+      },
+      {
+       "key": "gen_ai.usage.output_tokens",
+       "value": {
+        "intValue": "7"
+       }
+      },
+      {
+       "key": "gen_ai.usage.cache_read.input_tokens",
+       "value": {
+        "intValue": "30"
+       }
+      },
+      {
+       "key": "gen_ai.usage.cache_write.input_tokens",
+       "value": {
+        "intValue": "5"
+       }
+      },
+      {
+       "key": "gen_ai.response.model",
+       "value": {
+        "stringValue": "claude-sonnet-4-5"
+       }
+      },
+      {
+       "key": "gen_ai.response.id",
+       "value": {
+        "stringValue": "msg_mock"
+       }
+      },
+      {
+       "key": "github.copilot.cost",
+       "value": {
+        "doubleValue": 0
+       }
+      },
+      {
+       "key": "github.copilot.server_duration",
+       "value": {
+        "doubleValue": 72
+       }
+      },
+      {
+       "key": "github.copilot.initiator",
+       "value": {
+        "stringValue": "user"
+       }
+      },
+      {
+       "key": "github.copilot.turn_id",
+       "value": {
+        "stringValue": "0"
+       }
+      },
+      {
+       "key": "github.copilot.interaction_id",
+       "value": {
+        "stringValue": "f3cbafd7-cba5-4fca-a89e-b0d6736327b2"
+       }
+      },
+      {
+       "key": "gen_ai.response.time_to_first_chunk",
+       "value": {
+        "doubleValue": 0.073987701
+       }
+      }
+     ],
+     "status": {}
+    },
+    {
+     "traceId": "7694dc5e66ca1bd1bcda48382f843f9e",
+     "spanId": "c64ec14af938c206",
+     "parentSpanId": "892189f596c5b95e",
+     "flags": 257,
+     "name": "session.first_turn",
+     "kind": "SPAN_KIND_INTERNAL",
+     "startTimeUnixNano": "1796220999040743673",
+     "endTimeUnixNano": "1796220999326034785",
+     "attributes": [
+      {
+       "key": "gen_ai.conversation.id",
+       "value": {
+        "stringValue": "eac8bf7e-2230-4be7-bbb0-358e03c09f99"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.segment",
+       "value": {
+        "stringValue": "first_turn"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.creationOrigin",
+       "value": {
+        "stringValue": "intentional_fresh"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.outcome",
+       "value": {
+        "stringValue": "success"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.modelCallsTruncated",
+       "value": {
+        "stringValue": "false"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.stageStartUptimeMs",
+       "value": {
+        "intValue": "716"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.totalMs",
+       "value": {
+        "intValue": "285"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.phaseCount",
+       "value": {
+        "intValue": "53"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.modelResolutionStartOffsetMs",
+       "value": {
+        "intValue": "17"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.modelResolutionDurationMs",
+       "value": {
+        "intValue": "7"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.lspInitializationStartOffsetMs",
+       "value": {
+        "intValue": "37"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.lspInitializationDurationMs",
+       "value": {
+        "intValue": "0"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.promptEnvironmentStartOffsetMs",
+       "value": {
+        "intValue": "37"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.promptEnvironmentDurationMs",
+       "value": {
+        "intValue": "0"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.mcpCatalogStartOffsetMs",
+       "value": {
+        "intValue": "37"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.mcpCatalogDurationMs",
+       "value": {
+        "intValue": "0"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.systemMessageInputsStartOffsetMs",
+       "value": {
+        "intValue": "37"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.systemMessageInputsDurationMs",
+       "value": {
+        "intValue": "0"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.skillsCustomAgentsStartOffsetMs",
+       "value": {
+        "intValue": "37"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.skillsCustomAgentsDurationMs",
+       "value": {
+        "intValue": "0"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.turnPreparationStartOffsetMs",
+       "value": {
+        "intValue": "6"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.turnPreparationDurationMs",
+       "value": {
+        "intValue": "34"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.contextAssemblyStartOffsetMs",
+       "value": {
+        "intValue": "44"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.contextAssemblyDurationMs",
+       "value": {
+        "intValue": "14"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.turnSetupStartOffsetMs",
+       "value": {
+        "intValue": "59"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.turnSetupDurationMs",
+       "value": {
+        "intValue": "1"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.attemptPreRequestStartOffsetMs",
+       "value": {
+        "intValue": "146"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.attemptPreRequestDurationMs",
+       "value": {
+        "intValue": "57"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.attemptCacheControlStartOffsetMs",
+       "value": {
+        "intValue": "204"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.attemptCacheControlDurationMs",
+       "value": {
+        "intValue": "0"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.attemptMessageAssemblyStartOffsetMs",
+       "value": {
+        "intValue": "204"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.attemptMessageAssemblyDurationMs",
+       "value": {
+        "intValue": "0"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.attemptIncrementalInputStartOffsetMs",
+       "value": {
+        "intValue": "204"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.attemptIncrementalInputDurationMs",
+       "value": {
+        "intValue": "0"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.attemptRequestCaptureStartOffsetMs",
+       "value": {
+        "intValue": "204"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.attemptRequestCaptureDurationMs",
+       "value": {
+        "intValue": "0"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.modelCallCount",
+       "value": {
+        "intValue": "1"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.modelCallDurationMs",
+       "value": {
+        "doubleValue": 72
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.modelCallToolRequestCount",
+       "value": {
+        "intValue": "0"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.modelCallOutputCount",
+       "value": {
+        "intValue": "1"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.modelCallErrorCount",
+       "value": {
+        "intValue": "0"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.modelCallAbortedCount",
+       "value": {
+        "intValue": "0"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.sessionRenameCallCount",
+       "value": {
+        "intValue": "0"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.cacheReadCallCount",
+       "value": {
+        "intValue": "1"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.firstModelCallStartOffsetMs",
+       "value": {
+        "intValue": "222"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.firstModelCallDurationMs",
+       "value": {
+        "doubleValue": 72
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.firstModelCallTimeToFirstTokenMs",
+       "value": {
+        "doubleValue": 61.354957000000006
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.firstModelCallOutputTtftMs",
+       "value": {
+        "doubleValue": 61.469416
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.outputModelCallStartOffsetMs",
+       "value": {
+        "intValue": "222"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.outputModelCallDurationMs",
+       "value": {
+        "doubleValue": 72
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.outputModelCallTimeToFirstTokenMs",
+       "value": {
+        "doubleValue": 61.354957000000006
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.outputModelCallOutputTtftMs",
+       "value": {
+        "doubleValue": 61.469416
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.interCallCount",
+       "value": {
+        "intValue": "0"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.interCallDurationMs",
+       "value": {
+        "intValue": "0"
+       }
+      },
+      {
+       "key": "github.copilot.session.timing.interactionId",
+       "value": {
+        "stringValue": "f3cbafd7-cba5-4fca-a89e-b0d6736327b2"
+       }
+      }
+     ],
+     "status": {}
+    },
+    {
+     "traceId": "7694dc5e66ca1bd1bcda48382f843f9e",
+     "spanId": "892189f596c5b95e",
+     "flags": 257,
+     "name": "invoke_agent",
+     "kind": "SPAN_KIND_INTERNAL",
+     "startTimeUnixNano": "1796220999151000000",
+     "endTimeUnixNano": "1796220999415000000",
+     "attributes": [
+      {
+       "key": "gen_ai.operation.name",
+       "value": {
+        "stringValue": "invoke_agent"
+       }
+      },
+      {
+       "key": "gen_ai.conversation.id",
+       "value": {
+        "stringValue": "eac8bf7e-2230-4be7-bbb0-358e03c09f99"
+       }
+      },
+      {
+       "key": "server.address",
+       "value": {
+        "stringValue": "otlp-capture-77510-mock"
+       }
+      },
+      {
+       "key": "server.port",
+       "value": {
+        "intValue": "8080"
+       }
+      },
+      {
+       "key": "github.copilot.context.skills",
+       "value": {
+        "stringValue": "[\"customize-cloud-agent\",\"github-pr-media\",\"pr-stack\"]"
+       }
+      },
+      {
+       "key": "github.copilot.context.mcp_server_names",
+       "value": {
+        "stringValue": "[\"7e6ae5650e50515d5b338777754eb6495862f003b813ce3dd3b65344ed7868f9\",\"035549a413ab32579a2a59f112c69ee67ac92428ab4e6bfafb9a374795dc79cd\",\"54f33c361843da680041dcb6c6e177f02c3e896a702e036701f1698fed00a817\",\"4c96a3dc55eb446a58524cf5336260ffb09488a0e0ce48bff0368c261d2f7f6e\"]"
+       }
+      },
+      {
+       "key": "github.copilot.context.custom_agent_names",
+       "value": {
+        "stringValue": "[]"
+       }
+      },
+      {
+       "key": "github.copilot.agent.type",
+       "value": {
+        "stringValue": "builtin"
+       }
+      },
+      {
+       "key": "gen_ai.response.finish_reasons",
+       "value": {
+        "arrayValue": {
+         "values": [
+          {
+           "stringValue": "stop"
+          }
+         ]
+        }
+       }
+      },
+      {
+       "key": "gen_ai.usage.input_tokens",
+       "value": {
+        "intValue": "155"
+       }
+      },
+      {
+       "key": "gen_ai.usage.output_tokens",
+       "value": {
+        "intValue": "7"
+       }
+      },
+      {
+       "key": "github.copilot.turn_count",
+       "value": {
+        "intValue": "1"
+       }
+      }
+     ],
+     "events": [
+      {
+       "timeUnixNano": "1796220999151000000",
+       "name": "github.copilot.mcp.server.lifecycle",
+       "attributes": [
+        {
+         "key": "github.copilot.mcp.server.state",
+         "value": {
+          "stringValue": "discovered"
+         }
+        },
+        {
+         "key": "github.copilot.mcp.server.name_hash",
+         "value": {
+          "stringValue": "7e6ae5650e50515d5b338777754eb6495862f003b813ce3dd3b65344ed7868f9"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1796220999151000000",
+       "name": "github.copilot.mcp.server.lifecycle",
+       "attributes": [
+        {
+         "key": "github.copilot.mcp.server.state",
+         "value": {
+          "stringValue": "discovered"
+         }
+        },
+        {
+         "key": "github.copilot.mcp.server.name_hash",
+         "value": {
+          "stringValue": "035549a413ab32579a2a59f112c69ee67ac92428ab4e6bfafb9a374795dc79cd"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1796220999151000000",
+       "name": "github.copilot.mcp.server.lifecycle",
+       "attributes": [
+        {
+         "key": "github.copilot.mcp.server.state",
+         "value": {
+          "stringValue": "discovered"
+         }
+        },
+        {
+         "key": "github.copilot.mcp.server.name_hash",
+         "value": {
+          "stringValue": "54f33c361843da680041dcb6c6e177f02c3e896a702e036701f1698fed00a817"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1796220999151000000",
+       "name": "github.copilot.mcp.server.lifecycle",
+       "attributes": [
+        {
+         "key": "github.copilot.mcp.server.state",
+         "value": {
+          "stringValue": "discovered"
+         }
+        },
+        {
+         "key": "github.copilot.mcp.server.name_hash",
+         "value": {
+          "stringValue": "4c96a3dc55eb446a58524cf5336260ffb09488a0e0ce48bff0368c261d2f7f6e"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1796220999151000000",
+       "name": "github.copilot.user.message",
+       "attributes": [
+        {
+         "key": "github.copilot.user.message.source",
+         "value": {
+          "stringValue": "user"
+         }
+        },
+        {
+         "key": "github.copilot.user.message.interaction_id",
+         "value": {
+          "stringValue": "f3cbafd7-cba5-4fca-a89e-b0d6736327b2"
+         }
+        },
+        {
+         "key": "github.copilot.user.message.turn_id",
+         "value": {
+          "stringValue": "0"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1796220999236000000",
+       "name": "github.copilot.session.usage_info",
+       "attributes": [
+        {
+         "key": "github.copilot.token_limit",
+         "value": {
+          "intValue": "136000"
+         }
+        },
+        {
+         "key": "github.copilot.current_tokens",
+         "value": {
+          "intValue": "14940"
+         }
+        },
+        {
+         "key": "github.copilot.messages_length",
+         "value": {
+          "intValue": "4"
+         }
+        }
+       ]
+      }
+     ],
+     "status": {}
+    },
+    {
+     "traceId": "7694dc5e66ca1bd1bcda48382f843f9e",
+     "spanId": "d43158c7a169291b",
+     "parentSpanId": "892189f596c5b95e",
+     "flags": 257,
+     "name": "chat gpt-5.2",
+     "kind": "SPAN_KIND_CLIENT",
+     "startTimeUnixNano": "1796220999399000000",
+     "endTimeUnixNano": "1796221000899000000",
+     "attributes": [
+      {
+       "key": "gen_ai.operation.name",
+       "value": {
+        "stringValue": "chat"
+       }
+      },
+      {
+       "key": "gen_ai.provider.name",
+       "value": {
+        "stringValue": "openai"
+       }
+      },
+      {
+       "key": "gen_ai.request.model",
+       "value": {
+        "stringValue": "gpt-5.2"
+       }
+      },
+      {
+       "key": "gen_ai.conversation.id",
+       "value": {
+        "stringValue": "eac8bf7e-2230-4be7-bbb0-358e03c09f99"
+       }
+      },
+      {
+       "key": "gen_ai.request.stream",
+       "value": {
+        "boolValue": true
+       }
+      },
+      {
+       "key": "server.address",
+       "value": {
+        "stringValue": "otlp-capture-77510-mock"
+       }
+      },
+      {
+       "key": "server.port",
+       "value": {
+        "intValue": "8080"
+       }
+      },
+      {
+       "key": "gen_ai.response.finish_reasons",
+       "value": {
+        "arrayValue": {
+         "values": [
+          {
+           "stringValue": "stop"
+          }
+         ]
+        }
+       }
+      },
+      {
+       "key": "gen_ai.usage.input_tokens",
+       "value": {
+        "intValue": "16746"
+       }
+      },
+      {
+       "key": "gen_ai.usage.output_tokens",
+       "value": {
+        "intValue": "412"
+       }
+      },
+      {
+       "key": "gen_ai.usage.cache_read.input_tokens",
+       "value": {
+        "intValue": "0"
+       }
+      },
+      {
+       "key": "gen_ai.usage.cache_write.input_tokens",
+       "value": {
+        "intValue": "16736"
+       }
+      },
+      {
+       "key": "gen_ai.response.model",
+       "value": {
+        "stringValue": "gpt-5.2-2026-11-01"
+       }
+      },
+      {
+       "key": "gen_ai.response.id",
+       "value": {
+        "stringValue": "resp_fixture"
+       }
+      },
+      {
+       "key": "github.copilot.cost",
+       "value": {
+        "doubleValue": 1
+       }
+      },
+      {
+       "key": "github.copilot.server_duration",
+       "value": {
+        "doubleValue": 72
+       }
+      },
+      {
+       "key": "github.copilot.initiator",
+       "value": {
+        "stringValue": "user"
+       }
+      },
+      {
+       "key": "github.copilot.turn_id",
+       "value": {
+        "stringValue": "1"
+       }
+      },
+      {
+       "key": "github.copilot.interaction_id",
+       "value": {
+        "stringValue": "f3cbafd7-cba5-4fca-a89e-b0d6736327b2"
+       }
+      },
+      {
+       "key": "gen_ai.response.time_to_first_chunk",
+       "value": {
+        "doubleValue": 0.073987701
+       }
+      },
+      {
+       "key": "gen_ai.usage.reasoning.output_tokens",
+       "value": {
+        "intValue": "128"
+       }
+      },
+      {
+       "key": "github.copilot.nano_aiu",
+       "value": {
+        "intValue": "2350000000"
+       }
+      }
+     ],
+     "status": {}
+    }
+   ]
+  }
+ ]
+}

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, beforeAll } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ConnectRepoSheet } from "./ConnectRepoSheet";
+import { ApiError } from "@/lib/api";
 
 // Radix UI Select requires these methods in jsdom
 beforeAll(() => {
@@ -89,6 +90,25 @@ describe("ConnectRepoSheet", () => {
     });
   });
 
+  it("scrolls the body vertically and never horizontally so Close is reachable", () => {
+    renderSheet();
+    const body = screen.getAllByRole("button", { name: "Close" }).find((b) => b.textContent === "Close")!.parentElement!;
+    expect(body).toHaveClass("overflow-y-auto", "overflow-x-hidden", "min-h-0");
+    expect(body).not.toHaveClass("overflow-hidden");
+  });
+
+  it("keeps a minimum height on the repo list", async () => {
+    const user = userEvent.setup();
+    renderSheet();
+
+    await user.click(screen.getByRole("combobox"));
+    await user.click(screen.getByText("GitHub · my-github"));
+
+    const repoButton = await screen.findByText("org/repo-b");
+    const list = repoButton.closest("button")!.parentElement!;
+    expect(list).toHaveClass("min-h-40", "overflow-y-auto");
+  });
+
   it("marks already-linked repos as disabled", async () => {
     const user = userEvent.setup();
     renderSheet();
@@ -131,6 +151,61 @@ describe("ConnectRepoSheet", () => {
           full_name: "org/repo-a",
         })
       );
+    });
+  });
+
+  describe("Add by git remote URL", () => {
+    it("links a repo by remote URL, deriving name and full_name", async () => {
+      const user = userEvent.setup();
+      renderSheet();
+
+      await user.type(
+        screen.getByPlaceholderText("https://github.com/org/repo.git"),
+        "https://github.com/org/local-repo.git"
+      );
+      await user.click(screen.getByRole("button", { name: "Link" }));
+
+      await waitFor(() => {
+        expect(mockMutateAsync).toHaveBeenCalledWith({
+          git_remote_url: "https://github.com/org/local-repo.git",
+          name: "local-repo",
+          full_name: "org/local-repo",
+        });
+      });
+    });
+
+    it("surfaces a readable inline error on 409 conflict", async () => {
+      const user = userEvent.setup();
+      mockMutateAsync.mockRejectedValueOnce(
+        new ApiError("Conflict", 409, {
+          error: "Conflict",
+          errors: { git_remote_url: ["is already linked to another project in this scope"] },
+        })
+      );
+      renderSheet();
+
+      await user.type(
+        screen.getByPlaceholderText("https://github.com/org/repo.git"),
+        "git@github.com:org/dupe.git"
+      );
+      await user.click(screen.getByRole("button", { name: "Link" }));
+
+      await waitFor(() => {
+        expect(
+          screen.getByText(/git remote url is already linked to another project in this scope/i)
+        ).toBeInTheDocument();
+      });
+    });
+
+    it("shows a validation hint when the remote URL is invalid", async () => {
+      const user = userEvent.setup();
+      renderSheet();
+
+      await user.type(screen.getByPlaceholderText("https://github.com/org/repo.git"), "not-a-url");
+      await user.click(screen.getByRole("button", { name: "Link" }));
+
+      expect(screen.getByText(/Enter a valid git remote URL/i)).toBeInTheDocument();
+      expect(mockMutateAsync).not.toHaveBeenCalled();
     });
   });
 });

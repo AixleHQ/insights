@@ -85,16 +85,48 @@ RSpec.describe UserToolAccountPolicy, type: :policy do
   end
 
   describe '#destroy?' do
-    it 'allows user to unlink own tool account' do
+    it 'allows an organization owner (OO) to unlink own tool account' do
+      user_membership.update!(role: 'owner')
       expect(policy(tool_account, current_user: user).apply(:destroy?)).to be true
+    end
+
+    it 'allows an organization member (PM) to unlink own tool account' do
+      expect(policy(tool_account, current_user: user).apply(:destroy?)).to be true
+    end
+
+    it 'allows a member who owns a project (PO) to unlink own tool account' do
+      user_membership # the user must belong to the project's organization first
+      project = create(:project, organization: organization)
+      create(:project_membership, project: project, user: user, role: 'owner')
+      expect(policy(tool_account, current_user: user).apply(:destroy?)).to be true
+    end
+
+    it 'denies a viewer unlinking own tool account' do
+      user_membership.update!(role: 'viewer')
+      expect(policy(tool_account, current_user: user).apply(:destroy?)).to be false
+    end
+
+    it 'denies an org viewer even when holding a project owner role' do
+      user_membership.update!(role: 'viewer')
+      user_membership # the user must belong to the project's organization first
+      project = create(:project, organization: organization)
+      create(:project_membership, project: project, user: user, role: 'owner')
+      expect(policy(tool_account, current_user: user).apply(:destroy?)).to be false
     end
 
     it 'denies unlinking other users tool accounts' do
       expect(policy(other_tool_account, current_user: user).apply(:destroy?)).to be false
     end
 
-    it 'allows global admins' do
+    it 'allows global admins (SA) to unlink any account' do
       expect(policy(other_tool_account, current_user: global_admin).apply(:destroy?)).to be true
+    end
+  end
+
+  describe '#update?' do
+    it 'denies a viewer updating own tool account (no regression)' do
+      user_membership.update!(role: 'viewer')
+      expect(policy(tool_account, current_user: user).apply(:update?)).to be false
     end
   end
 end

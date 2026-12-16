@@ -16,6 +16,7 @@ import type {
   ExportRecord,
   ExportReportType,
   ExportFormat,
+  ExportDateRange,
   ExportFrequency,
   ScheduledExport,
 } from "@/lib/types";
@@ -82,6 +83,13 @@ const FREQUENCY_LABELS: Record<ExportFrequency, string> = {
   daily:   "Daily",
   weekly:  "Weekly",
   monthly: "Monthly",
+};
+
+const DATE_RANGE_LABELS: Record<ExportDateRange, string> = {
+  "7d":  "7 days",
+  "30d": "30 days",
+  "90d": "90 days",
+  all:   "All Time",
 };
 
 function isValidEmail(email: string): boolean {
@@ -193,7 +201,6 @@ function HistoryTab({ orgId }: { orgId: string }) {
           <TableRow>
             <TableHead>Report Type</TableHead>
             <TableHead>Format</TableHead>
-            <TableHead>Date Range</TableHead>
             <TableHead>Status</TableHead>
             <TableHead className="text-right">Rows</TableHead>
             <TableHead className="text-right">Size</TableHead>
@@ -212,7 +219,6 @@ function HistoryTab({ orgId }: { orgId: string }) {
                   {REPORT_TYPE_LABELS[record.reportType]}
                 </TableCell>
                 <TableCell className="uppercase text-xs">{record.format}</TableCell>
-                <TableCell className="text-sm text-muted-foreground">All time</TableCell>
                 <TableCell><StatusBadge status={record.status} expired={expired} /></TableCell>
                 <TableCell className="text-right font-mono text-sm">
                   {record.rowCount ?? "—"}
@@ -603,10 +609,11 @@ function OnDemandTab({ orgId, onExportCreated }: { orgId: string; onExportCreate
   const createMutation = useCreateExportRecord(orgId);
   const [reportType, setReportType] = useState<ExportReportType>("cost_by_tool");
   const [format, setFormat]         = useState<ExportFormat>("csv");
+  const [dateRange, setDateRange]   = useState<ExportDateRange>("all");
 
   function handleGenerate() {
     createMutation.mutate(
-      { report_type: reportType, format },
+      { report_type: reportType, format, date_range: dateRange },
       {
         onSuccess: () => {
           onExportCreated();
@@ -640,15 +647,29 @@ function OnDemandTab({ orgId, onExportCreated }: { orgId: string; onExportCreate
             </Select>
           </div>
 
-          <div className="space-y-1">
-            <Label>Format</Label>
-            <Select value={format} onValueChange={(v) => setFormat(v as ExportFormat)}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="csv">CSV</SelectItem>
-                <SelectItem value="json">JSON</SelectItem>
-              </SelectContent>
-            </Select>
+          <div className="grid grid-cols-2 gap-4">
+            <div className="space-y-1">
+              <Label>Format</Label>
+              <Select value={format} onValueChange={(v) => setFormat(v as ExportFormat)}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="csv">CSV</SelectItem>
+                  <SelectItem value="json">JSON</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="space-y-1">
+              <Label>Date range</Label>
+              <Select value={dateRange} onValueChange={(v) => setDateRange(v as ExportDateRange)}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {(Object.entries(DATE_RANGE_LABELS) as [ExportDateRange, string][]).map(([v, l]) => (
+                    <SelectItem key={v} value={v}>{l}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
           </div>
 
           <Button
@@ -678,7 +699,7 @@ export function Exports() {
   const tabParam = searchParams.get("tab");
   const activeTab = ["history", "scheduled", "on-demand"].includes(tabParam ?? "")
     ? tabParam!
-    : "history";
+    : "on-demand";
 
   function handleTabChange(value: string) {
     setSearchParams({ tab: value }, { replace: true });
@@ -695,10 +716,17 @@ export function Exports() {
 
       <Tabs value={activeTab} onValueChange={handleTabChange}>
         <TabsList>
+          <TabsTrigger value="on-demand">On-Demand</TabsTrigger>
           <TabsTrigger value="history">History</TabsTrigger>
           <TabsTrigger value="scheduled">Scheduled</TabsTrigger>
-          <TabsTrigger value="on-demand">On-Demand</TabsTrigger>
         </TabsList>
+
+        <TabsContent value="on-demand" className="mt-4">
+          <OnDemandTab
+            orgId={orgId}
+            onExportCreated={() => handleTabChange("history")}
+          />
+        </TabsContent>
 
         <TabsContent value="history" className="mt-4">
           <HistoryTab orgId={orgId} />
@@ -706,13 +734,6 @@ export function Exports() {
 
         <TabsContent value="scheduled" className="mt-4">
           <ScheduledTab orgId={orgId} />
-        </TabsContent>
-
-        <TabsContent value="on-demand" className="mt-4">
-          <OnDemandTab
-            orgId={orgId}
-            onExportCreated={() => handleTabChange("history")}
-          />
         </TabsContent>
       </Tabs>
     </div>

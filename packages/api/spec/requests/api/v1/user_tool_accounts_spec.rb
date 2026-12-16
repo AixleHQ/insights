@@ -248,6 +248,19 @@ RSpec.describe 'Api::V1::UserToolAccounts', type: :request do
       expect(OrganizationAuditLog.last.action).to eq('tool_account.delete')
     end
 
+    it 'forbids a viewer from deleting their own tool account' do
+      membership.update!(role: 'viewer')
+
+      expect {
+        authenticated_delete "/api/v1/organizations/#{organization.id}/tool_accounts/#{tool_account.id}",
+                             user: user,
+                             organization: organization
+      }.not_to change(OrganizationAuditLog, :count)
+
+      expect(response).to have_http_status(:forbidden)
+      expect(UserToolAccount.find_by(id: tool_account.id)).to be_present
+    end
+
     it 'does not allow another user to delete the account' do
       authenticated_delete "/api/v1/organizations/#{organization.id}/tool_accounts/#{tool_account.id}",
                            user: other_user,

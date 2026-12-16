@@ -20,15 +20,15 @@ export function EmptyState({
   return (
     <div
       className={cn(
-        "flex flex-col items-center justify-center gap-6 rounded-lg border px-16 py-12 text-center",
+        "flex flex-col items-center justify-center gap-6 rounded-lg border border-border bg-card px-16 py-12 text-center",
         className
       )}
     >
-      <div className="flex flex-col items-center gap-0">
+      <div className="flex flex-col items-center gap-4">
         {illustration && (
-          <div className="w-[160px] shrink-0">{illustration}</div>
+          <div className="w-[160px] shrink-0 text-muted-foreground">{illustration}</div>
         )}
-        {icon && <div className="shrink-0">{icon}</div>}
+        {icon && <div className="shrink-0 text-muted-foreground">{icon}</div>}
         <div className="flex flex-col items-center gap-1">
           <p className="text-sm font-medium text-foreground">{title}</p>
           {description && (

@@ -338,7 +338,7 @@ export function ProjectSettings() {
 
   const myMembership = projectMembers.find((m: ProjectMember) => m.userId === me?.id);
   const isProjectOwner = hasRole(["owner"]) || myMembership?.role === "owner";
-  const canManageMembers = hasRole(["owner"]);
+  const canManageMembers = isProjectOwner;
   const isMemberOfProject = isProjectOwner || !!myMembership;
 
   if (!id) return null;

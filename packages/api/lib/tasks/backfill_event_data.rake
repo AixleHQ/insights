@@ -53,4 +53,16 @@ namespace :backfill do
 
     puts "[backfill:event_data] Done. promoted_model=#{promoted_model} enriched_cost=#{enriched_cost} skipped=#{skipped}"
   end
+
+  desc "Backfill commit line stats (additions/deletions/changed_files) for an organization (AIX-781)"
+  task :scm_line_stats, [ :organization_id ] => :environment do |_t, args|
+    organization_id = args[:organization_id] || ENV.fetch("ORGANIZATION_ID", nil)
+    abort "[backfill:scm_line_stats] organization_id is required" if organization_id.blank?
+
+    since     = ENV["SINCE"].presence && Time.zone.parse(ENV["SINCE"])
+    max_repos = ENV["MAX_REPOS"].presence&.to_i
+
+    result = ScmLineStatsBackfillJob.perform_now(organization_id, since:, max_repos:)
+    puts "[backfill:scm_line_stats] Done. #{result.inspect}"
+  end
 end

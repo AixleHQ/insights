@@ -3,20 +3,18 @@ import { Routes, Route, Link, useLocation, Navigate } from "react-router-dom";
 import { ModelPricingSettings } from "./ModelPricingSettings";
 import {
   Building2,
+  Database,
   Shield,
   Bell,
   Loader2,
   Save,
   ChevronLeft,
   ChevronRight,
-  Search,
   X,
   FileSearch,
   DollarSign,
-  Database,
   History,
 } from "lucide-react";
-import { retentionOrder, formatRetentionLabel } from "@/lib/retention-utils";
 import { useOrg } from "@/contexts/OrgContext";
 import {
   useOrganization,
@@ -30,9 +28,16 @@ import {
   useDeleteOrganizationSetting,
   useOrganizationAuditLogs,
   useCurrentUser,
+  useAlerts,
   type AuditLogFilters,
 } from "@/hooks/useApi";
-import { formatTokens, formatCost } from "@/lib/formatters";
+import { formatTokens, formatCost, formatDateTime, formatLongUsDate } from "@/lib/formatters";
+import { formatRetentionLabel, retentionOrder } from "@/lib/retention-utils";
+import {
+  CURATED_DASHBOARD_TIMEZONES,
+  resolveDashboardTimezone,
+} from "@/lib/display-timezone";
+import type { Alert, AlertSeverity } from "@/lib/types";
 import { AUDIT_ACTION_LABELS, SCOPE_AUDIT_ACTION_OPTIONS } from "@/lib/audit-actions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -55,16 +60,6 @@ import {
 } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import {
   Table,
   TableBody,
   TableCell,
@@ -75,11 +70,29 @@ import {
 import { cn } from "@/lib/utils";
 import { AppRoutes } from "@/lib/routes";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { UnifiedAuditTimelineTab } from "@/components/audit/UnifiedAuditTimelineTab";
+
+// value column is jsonb — may come back as boolean or legacy string "true"/"false"
+
+function parseBoolSetting(value: unknown, defaultVal: boolean): boolean {
+  if (value === undefined || value === null) return defaultVal;
+  if (value === false || value === "false") return false;
+  if (value === true || value === "true") return true;
+  return defaultVal;
+}
 
 const navItems = [
   { title: "General", href: AppRoutes.settings.root, icon: Building2 },
-  { title: "Policies", href: AppRoutes.settings.policies, icon: Shield },
   { title: "Data & Retention", href: AppRoutes.settings.retention, icon: Database },
   { title: "Alerts", href: AppRoutes.settings.alerts, icon: Bell },
   { title: "Model Pricing", href: AppRoutes.settings.pricing, icon: DollarSign },
@@ -90,7 +103,7 @@ function SettingsNav() {
   const location = useLocation();
 
   return (
-    <nav className="flex flex-col gap-1">
+    <nav className="flex flex-col gap-2">
       {navItems.map((item) => {
         const isActive = location.pathname === item.href;
         return (
@@ -113,12 +126,14 @@ function SettingsNav() {
   );
 }
 
-function GeneralSettings() {
-  const { currentOrg } = useOrg();
+export function GeneralSettings() {
+  const { currentOrg, hasRole, setCurrentOrg, refreshOrganizations } = useOrg();
+  const isOwner = hasRole("owner");
   const { data: org, isLoading } = useOrganization(currentOrg?.id || "");
   const { data: settings, isLoading: isLoadingSettings } = useOrganizationSettings(currentOrg?.id || "");
   const updateOrg = useUpdateOrganization();
   const updateSetting = useUpdateOrganizationSetting();
+  const updateConfidence = useUpdateOrganizationSetting();
   const deleteSetting = useDeleteOrganizationSetting();
 
   const [formData, setFormData] = useState({
@@ -128,11 +143,16 @@ function GeneralSettings() {
   });
   const [hasChanges, setHasChanges] = useState(false);
   const [emailDomain, setEmailDomain] = useState("");
+  const [confidenceError, setConfidenceError] = useState("");
 
-  const savedEmailDomain =
+  const settingValue = (key: string) =>
     (settings as { data: Array<{ key: string; value: string }> })?.data?.find(
-      (s) => s.key === "allowed_email_domain"
-    )?.value ?? "";
+      (s) => s.key === key
+    )?.value;
+
+  const savedEmailDomain = settingValue("allowed_email_domain") ?? "";
+  const savedConfidence = settingValue("min_attribution_confidence") ?? "0.7";
+  const [confidenceInput, setConfidenceInput] = useState(savedConfidence);
 
   // Update form when org data loads
   useEffect(() => {
@@ -155,6 +175,10 @@ function GeneralSettings() {
   useEffect(() => {
     setEmailDomain(savedEmailDomain);
   }, [savedEmailDomain]);
+
+  useEffect(() => {
+    setConfidenceInput(savedConfidence);
+  }, [savedConfidence]);
 
   const handleChange = (field: string, value: string) => {
     setFormData((prev) => ({ ...prev, [field]: value }));
@@ -189,6 +213,25 @@ function GeneralSettings() {
     }
   };
 
+  const handleSaveConfidence = async () => {
+    if (!currentOrg) return;
+    const val = parseFloat(confidenceInput);
+    if (Number.isNaN(val) || val < 0 || val > 1) {
+      setConfidenceError("Must be a number between 0.0 and 1.0");
+      return;
+    }
+    setConfidenceError("");
+    try {
+      await updateConfidence.mutateAsync({
+        orgId: currentOrg.id,
+        key: "min_attribution_confidence",
+        value: val,
+      });
+    } catch (error) {
+      console.error("Failed to update attribution confidence:", error);
+    }
+  };
+
   if (isLoading || isLoadingSettings) {
     return (
       <div className="space-y-6">
@@ -208,8 +251,21 @@ function GeneralSettings() {
       </div>
 
       <Card>
-        <CardHeader>
-          <CardTitle className="type-body-lg">Organization Details</CardTitle>
+        <CardHeader className="flex flex-row items-start justify-between">
+          <div>
+            <CardTitle className="type-body-lg">Organization Details</CardTitle>
+            <CardDescription>Your organization's name and identity settings.</CardDescription>
+          </div>
+          <Button
+            size="sm"
+            variant="secondary"
+            className="border"
+            onClick={handleSave}
+            disabled={updateOrg.isPending || !hasChanges}
+          >
+            {updateOrg.isPending && <Loader2 className="mr-2 size-4 animate-spin" />}
+            Save Changes
+          </Button>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="space-y-2">
@@ -243,43 +299,89 @@ function GeneralSettings() {
         </CardContent>
       </Card>
 
-      <div className="flex justify-end">
-        <Button onClick={handleSave} disabled={updateOrg.isPending || !hasChanges}>
-          {updateOrg.isPending && <Loader2 className="mr-2 size-4 animate-spin" />}
-          <Save className="mr-2 size-4" />
-          Save Changes
-        </Button>
-      </div>
-
       <Card>
         <CardHeader>
-          <CardTitle className="type-body-lg">Email Domain Auto-Join</CardTitle>
+          <CardTitle className="type-body-lg">Organization default timezone</CardTitle>
           <CardDescription>
-            Users who register with this email domain will automatically join your organization
+            Sets the day boundaries and labels every member sees on the project dashboard.
           </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-2">
+          <Label htmlFor="dashboard-timezone">Organization default timezone</Label>
+          <Select
+            value={resolveDashboardTimezone(org?.timezone)}
+            disabled={!isOwner || updateSetting.isPending}
+            onValueChange={async (tz) => {
+              if (!currentOrg) return;
+              try {
+                await updateSetting.mutateAsync({
+                  orgId: currentOrg.id,
+                  key: "timezone",
+                  value: tz,
+                });
+                setCurrentOrg({ ...currentOrg, timezone: tz });
+                await refreshOrganizations();
+              } catch (error) {
+                console.error("Failed to save timezone:", error);
+              }
+            }}
+          >
+            <SelectTrigger id="dashboard-timezone" className="max-w-sm">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {(CURATED_DASHBOARD_TIMEZONES as readonly string[]).includes(
+                resolveDashboardTimezone(org?.timezone),
+              )
+                ? CURATED_DASHBOARD_TIMEZONES.map((tz) => (
+                    <SelectItem key={tz} value={tz}>
+                      {tz}
+                    </SelectItem>
+                  ))
+                : [
+                    resolveDashboardTimezone(org?.timezone),
+                    ...CURATED_DASHBOARD_TIMEZONES,
+                  ].map((tz) => (
+                    <SelectItem key={tz} value={tz}>
+                      {tz}
+                    </SelectItem>
+                  ))}
+            </SelectContent>
+          </Select>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="flex flex-row items-start justify-between">
+          <div>
+            <CardTitle className="type-body-lg">Email Domain Auto-Join</CardTitle>
+            <CardDescription>
+              Users who register with this email domain will automatically join your organization
+            </CardDescription>
+          </div>
+          <Button
+            size="sm"
+            variant="secondary"
+            className="border"
+            onClick={handleSaveEmailDomain}
+            disabled={updateSetting.isPending || deleteSetting.isPending || emailDomain.trim().toLowerCase() === savedEmailDomain}
+          >
+            {updateSetting.isPending && <Loader2 className="mr-2 size-4 animate-spin" />}
+            Save Changes
+          </Button>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="space-y-2">
             <Label htmlFor="emailDomain">Allowed Email Domain</Label>
-            <div className="flex gap-2">
-              <div className="relative flex-1">
-                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">@</span>
-                <Input
-                  id="emailDomain"
-                  className="pl-7"
-                  value={emailDomain}
-                  onChange={(e) => setEmailDomain(e.target.value)}
-                  placeholder="example.com"
-                />
-              </div>
-              <Button
-                onClick={handleSaveEmailDomain}
-                disabled={updateSetting.isPending || deleteSetting.isPending || emailDomain.trim().toLowerCase() === savedEmailDomain}
-              >
-                {updateSetting.isPending && <Loader2 className="mr-2 size-4 animate-spin" />}
-                <Save className="mr-2 size-4" />
-                Save
-              </Button>
+            <div className="relative">
+              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">@</span>
+              <Input
+                id="emailDomain"
+                className="pl-7"
+                value={emailDomain}
+                onChange={(e) => setEmailDomain(e.target.value)}
+                placeholder="example.com"
+              />
             </div>
             <p className="type-caption text-muted-foreground">
               Leave empty to disable auto-join. Only one domain is supported per organization.
@@ -287,83 +389,80 @@ function GeneralSettings() {
           </div>
         </CardContent>
       </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="type-body-lg">Event Attribution</CardTitle>
+          <CardDescription>
+            Configure the automatic attribution confidence threshold for this organisation
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="space-y-2">
+            <Label htmlFor="min-attribution-confidence">
+              Minimum attribution confidence
+            </Label>
+            <p className="type-caption text-muted-foreground">
+              Events where the best correlation candidate scores below this threshold
+              are left unattributed for manual review. Default: 0.7. Range: 0.0 – 1.0.
+            </p>
+            <div className="flex items-center gap-2">
+              <Input
+                id="min-attribution-confidence"
+                type="number"
+                min={0}
+                max={1}
+                step={0.05}
+                value={confidenceInput}
+                onChange={(e) => {
+                  setConfidenceInput(e.target.value);
+                  setConfidenceError("");
+                }}
+                className="w-28"
+              />
+              <Button
+                size="sm"
+                onClick={handleSaveConfidence}
+                disabled={updateConfidence.isPending}
+              >
+                {updateConfidence.isPending ? (
+                  <Loader2 className="size-4 animate-spin" />
+                ) : (
+                  <Save className="mr-2 size-4" />
+                )}
+                Save
+              </Button>
+            </div>
+            {confidenceError && (
+              <p className="text-xs text-destructive">{confidenceError}</p>
+            )}
+          </div>
+        </CardContent>
+      </Card>
     </div>
   );
 }
 
-function PolicySettings() {
-  const { currentOrg } = useOrg();
-  const { data: retentionPolicy, isLoading: isLoadingRetention } = useRetentionPolicy(currentOrg?.id || "");
-  const { data: settings, isLoading: isLoadingSettings } = useOrganizationSettings(currentOrg?.id || "");
-  const updateRetention = useUpdateRetentionPolicy();
-  const updateSetting = useUpdateOrganizationSetting();
+export function DataRetentionSettings() {
+  const { currentOrg, hasRole } = useOrg();
+  const isOwner = hasRole("owner");
 
+  const { data: retentionPolicy, isLoading: isLoadingPolicy } = useRetentionPolicy(currentOrg?.id || "");
+  const { data: preview, isLoading: isLoadingPreview } = useRetentionPreview(
+    isOwner ? (currentOrg?.id || "") : ""
+  );
+  const [page, setPage] = useState(1);
   const [pendingChange, setPendingChange] = useState<{
     field: string;
     value: string;
     currentLabel: string;
     newLabel: string;
   } | null>(null);
-
-  const [confidenceError, setConfidenceError] = useState("");
-
-  const getSetting = (key: string) =>
-    (settings as { data: Array<{ key: string; value: string }> })?.data?.find(
-      (s) => s.key === key
-    )?.value;
-
-  const savedConfidence = getSetting("min_attribution_confidence");
-  const [prevSavedConfidence, setPrevSavedConfidence] = useState(savedConfidence);
-  const [confidenceInput, setConfidenceInput] = useState(savedConfidence ?? "0.7");
-  if (prevSavedConfidence !== savedConfidence && savedConfidence !== undefined) {
-    setPrevSavedConfidence(savedConfidence);
-    setConfidenceInput(savedConfidence);
-  }
-
-  // Parse settings from API or use defaults
-  const policies = {
-    sanitizeApiKeys: (settings as Record<string, boolean>)?.sanitize_api_keys ?? true,
-    sanitizeSecrets: (settings as Record<string, boolean>)?.sanitize_secrets ?? true,
-    sanitizeEmails: (settings as Record<string, boolean>)?.sanitize_emails ?? false,
-    sanitizeIps: (settings as Record<string, boolean>)?.sanitize_ips ?? false,
-    blockHighRisk: (settings as Record<string, boolean>)?.block_high_risk ?? true,
-    requireReview: (settings as Record<string, boolean>)?.require_review ?? false,
-  };
-
-  const isLoading = isLoadingRetention || isLoadingSettings;
-
-  const togglePolicy = async (key: keyof typeof policies) => {
-    if (!currentOrg) return;
-    const settingKey = key.replace(/([A-Z])/g, "_$1").toLowerCase();
-    try {
-      await updateSetting.mutateAsync({
-        orgId: currentOrg.id,
-        key: settingKey,
-        value: !policies[key],
-      });
-    } catch (error) {
-      console.error("Failed to update setting:", error);
-    }
-  };
-
-  const handleConfidenceSave = async () => {
-    if (!currentOrg) return;
-    const val = parseFloat(confidenceInput);
-    if (isNaN(val) || val < 0 || val > 1) {
-      setConfidenceError("Must be a number between 0.0 and 1.0");
-      return;
-    }
-    setConfidenceError("");
-    try {
-      await updateSetting.mutateAsync({
-        orgId: currentOrg.id,
-        key: "min_attribution_confidence",
-        value: val,
-      });
-    } catch (error) {
-      console.error("Failed to update attribution confidence:", error);
-    }
-  };
+  const updateRetention = useUpdateRetentionPolicy();
+  const { data: logsData, isLoading: isLoadingLogs } = useRetentionLogs(
+    isOwner ? (currentOrg?.id || "") : "",
+    page
+  );
 
   const applyRetentionChange = async (field: string, value: string) => {
     if (!currentOrg) return;
@@ -387,80 +486,53 @@ function PolicySettings() {
     }
   };
 
-  if (isLoading) {
+  if (!isOwner) {
     return (
       <div className="space-y-6">
-        <Skeleton className="h-8 w-48" />
-        <Skeleton className="h-[300px]" />
+        <div>
+          <h2 className="type-h4">Data & Retention</h2>
+        </div>
+        <Card>
+          <CardContent className="flex flex-col items-center justify-center py-12 text-center">
+            <Shield className="mb-3 size-10 text-muted-foreground/40" />
+            <p className="type-label">Access restricted</p>
+            <p className="type-caption text-muted-foreground">
+              Only organization owners can view retention history and purge previews.
+            </p>
+          </CardContent>
+        </Card>
       </div>
     );
   }
 
-  return (
-    <div className="space-y-6">
-      <div>
-        <h2 className="type-h4">Sanitization Policies</h2>
-        <p className="text-sm text-muted-foreground">
-          Configure how sensitive content is handled
-        </p>
-      </div>
+  const toolEventsRetention = retentionPolicy?.toolEventsRetention ?? "90_days";
+  const retentionDays = parseInt(toolEventsRetention.split("_")[0], 10);
 
+  const logs = logsData?.data ?? [];
+  const meta = logsData?.meta;
+
+  const statusVariant = (status: string): "default" | "secondary" | "destructive" | "outline" => {
+    if (status === "success") return "default";
+    if (status === "partial") return "secondary";
+    return "destructive";
+  };
+
+  const organizationContent = (
+    <div className="space-y-6">
+      {/* Panel 1 — Active Policy Summary */}
       <Card>
         <CardHeader>
-          <CardTitle className="type-body-lg">Content Sanitization</CardTitle>
-          <CardDescription>
-            Automatically detect and redact sensitive information
-          </CardDescription>
+          <CardTitle className="type-body-lg">Active Policy</CardTitle>
+          <CardDescription>Current data retention configuration for your organization</CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="flex items-center justify-between rounded-lg border p-3">
-            <div>
-              <Label>API Keys</Label>
-              <p className="type-caption text-muted-foreground">
-                Detect and redact API keys and tokens
-              </p>
-            </div>
-            <Switch
-              checked={policies.sanitizeApiKeys}
-              onCheckedChange={() => togglePolicy("sanitizeApiKeys")}
-            />
-          </div>
-          <div className="flex items-center justify-between rounded-lg border p-3">
-            <div>
-              <Label>Secrets & Credentials</Label>
-              <p className="type-caption text-muted-foreground">
-                Detect passwords, SSH keys, and certificates
-              </p>
-            </div>
-            <Switch
-              checked={policies.sanitizeSecrets}
-              onCheckedChange={() => togglePolicy("sanitizeSecrets")}
-            />
-          </div>
-          <div className="flex items-center justify-between rounded-lg border p-3">
-            <div>
-              <Label>Email Addresses</Label>
-              <p className="type-caption text-muted-foreground">
-                Redact email addresses in content
-              </p>
-            </div>
-            <Switch
-              checked={policies.sanitizeEmails}
-              onCheckedChange={() => togglePolicy("sanitizeEmails")}
-            />
-          </div>
-          <div className="flex items-center justify-between rounded-lg border p-3">
-            <div>
-              <Label>IP Addresses</Label>
-              <p className="type-caption text-muted-foreground">
-                Redact IP addresses and network info
-              </p>
-            </div>
-            <Switch
-              checked={policies.sanitizeIps}
-              onCheckedChange={() => togglePolicy("sanitizeIps")}
-            />
-          </div>
+        <CardContent>
+          {isLoadingPolicy ? (
+            <Skeleton className="h-5 w-72" />
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              {`Data older than ${retentionDays} days is automatically deleted.`}
+            </p>
+          )}
         </CardContent>
       </Card>
 
@@ -480,6 +552,7 @@ function PolicySettings() {
                 onValueChange={(value) =>
                   handleRetentionChange("raw_event_ttl", retentionPolicy?.rawEventTtl || "24_hours", value)
                 }
+                disabled={isLoadingPolicy}
               >
                 <SelectTrigger>
                   <SelectValue />
@@ -500,6 +573,7 @@ function PolicySettings() {
                 onValueChange={(value) =>
                   handleRetentionChange("tool_events_retention", retentionPolicy?.toolEventsRetention || "90_days", value)
                 }
+                disabled={isLoadingPolicy}
               >
                 <SelectTrigger>
                   <SelectValue />
@@ -521,6 +595,7 @@ function PolicySettings() {
                 onValueChange={(value) =>
                   handleRetentionChange("hourly_aggregate_retention", retentionPolicy?.hourlyAggregateRetention || "365_days", value)
                 }
+                disabled={isLoadingPolicy}
               >
                 <SelectTrigger>
                   <SelectValue />
@@ -540,6 +615,7 @@ function PolicySettings() {
                 onValueChange={(value) =>
                   handleRetentionChange("daily_aggregate_retention", retentionPolicy?.dailyAggregateRetention || "forever", value)
                 }
+                disabled={isLoadingPolicy}
               >
                 <SelectTrigger>
                   <SelectValue />
@@ -584,173 +660,6 @@ function PolicySettings() {
         </AlertDialogContent>
       </AlertDialog>
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="type-body-lg">Risk Management</CardTitle>
-          <CardDescription>
-            Configure how high-risk content is handled
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="flex items-center justify-between rounded-lg border p-3">
-            <div>
-              <Label>Block High-Risk Events</Label>
-              <p className="type-caption text-muted-foreground">
-                Prevent high-risk content from being processed
-              </p>
-            </div>
-            <Switch
-              checked={policies.blockHighRisk}
-              onCheckedChange={() => togglePolicy("blockHighRisk")}
-            />
-          </div>
-          <div className="flex items-center justify-between rounded-lg border p-3">
-            <div>
-              <Label>Require Manual Review</Label>
-              <p className="type-caption text-muted-foreground">
-                Hold medium+ risk events for admin review
-              </p>
-            </div>
-            <Switch
-              checked={policies.requireReview}
-              onCheckedChange={() => togglePolicy("requireReview")}
-            />
-          </div>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="type-body-lg">Event Attribution</CardTitle>
-          <CardDescription>
-            Configure the automatic attribution confidence threshold for this organisation
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="space-y-2">
-            <Label htmlFor="min-attribution-confidence">
-              Minimum attribution confidence
-            </Label>
-            <p className="type-caption text-muted-foreground">
-              Events where the best correlation candidate scores below this threshold
-              are left unattributed for manual review. Default: 0.7. Range: 0.0 – 1.0.
-            </p>
-            <div className="flex items-center gap-2">
-              <Input
-                id="min-attribution-confidence"
-                type="number"
-                min={0}
-                max={1}
-                step={0.05}
-                value={confidenceInput}
-                onChange={(e) => {
-                  setConfidenceInput(e.target.value);
-                  setConfidenceError("");
-                }}
-                className="w-28"
-              />
-              <Button
-                size="sm"
-                onClick={handleConfidenceSave}
-                disabled={updateSetting.isPending}
-              >
-                {updateSetting.isPending ? (
-                  <Loader2 className="size-4 animate-spin" />
-                ) : (
-                  <Save className="mr-2 size-4" />
-                )}
-                Save
-              </Button>
-            </div>
-            {confidenceError && (
-              <p className="text-xs text-destructive">{confidenceError}</p>
-            )}
-          </div>
-        </CardContent>
-      </Card>
-    </div>
-  );
-}
-
-function DataRetentionSettings() {
-  const { currentOrg, hasRole } = useOrg();
-  const isOwner = hasRole("owner");
-
-  const { data: retentionPolicy, isLoading: isLoadingPolicy } = useRetentionPolicy(currentOrg?.id || "");
-  const { data: preview, isLoading: isLoadingPreview } = useRetentionPreview(
-    isOwner ? (currentOrg?.id || "") : ""
-  );
-  const [page, setPage] = useState(1);
-  const { data: logsData, isLoading: isLoadingLogs } = useRetentionLogs(
-    isOwner ? (currentOrg?.id || "") : "",
-    page
-  );
-
-  if (!isOwner) {
-    return (
-      <div className="space-y-6">
-        <div>
-          <h2 className="type-h4">Data & Retention</h2>
-        </div>
-        <Card>
-          <CardContent className="flex flex-col items-center justify-center py-12 text-center">
-            <Shield className="mb-3 size-10 text-muted-foreground/40" />
-            <p className="type-label">Access restricted</p>
-            <p className="type-caption text-muted-foreground">
-              Only organization owners can view retention history and purge previews.
-            </p>
-          </CardContent>
-        </Card>
-      </div>
-    );
-  }
-
-  const toolEventsRetention = retentionPolicy?.toolEventsRetention ?? "90_days";
-  const retentionDays = parseInt(toolEventsRetention.split("_")[0], 10);
-
-  const logs = logsData?.data ?? [];
-  const meta = logsData?.meta;
-
-  const statusVariant = (status: string): "default" | "secondary" | "destructive" | "outline" => {
-    if (status === "success") return "default";
-    if (status === "partial") return "secondary";
-    return "destructive";
-  };
-
-  return (
-    <div className="space-y-6">
-      <div>
-        <h2 className="type-h4">Data & Retention</h2>
-        <p className="text-sm text-muted-foreground">
-          Active retention policy, upcoming purge preview, and history of past purge runs
-        </p>
-      </div>
-
-      {/* Panel 1 — Active Policy Summary */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="type-body-lg">Active Policy</CardTitle>
-          <CardDescription>Current data retention configuration for your organization</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          {isLoadingPolicy ? (
-            <Skeleton className="h-5 w-72" />
-          ) : (
-            <p className="text-sm">
-              {`Data older than ${retentionDays} days is automatically deleted.`}
-            </p>
-          )}
-          <div>
-            <Link
-              to={AppRoutes.settings.policies}
-              className="text-sm text-primary hover:underline"
-            >
-              Edit policy →
-            </Link>
-          </div>
-        </CardContent>
-      </Card>
-
       {/* Panel 2 — Next Purge Preview */}
       <Card>
         <CardHeader>
@@ -771,11 +680,7 @@ function DataRetentionSettings() {
                 <span className="text-muted-foreground">Cutoff date:</span>
                 <span className="font-medium">
                   {preview.cutoffDate
-                    ? new Date(preview.cutoffDate).toLocaleDateString("en-US", {
-                        year: "numeric",
-                        month: "long",
-                        day: "numeric",
-                      })
+                    ? formatLongUsDate(new Date(preview.cutoffDate))
                     : "N/A (retention is forever)"}
                 </span>
               </div>
@@ -797,15 +702,12 @@ function DataRetentionSettings() {
       {/* Panel 3 — Purge History */}
       <Card>
         <CardHeader>
-          <div className="flex items-center gap-2">
-            <History className="size-4 text-muted-foreground" />
-            <CardTitle className="type-body-lg">Purge History</CardTitle>
-          </div>
+          <CardTitle className="type-body-lg">Purge History</CardTitle>
           <CardDescription>Log of all past data purge runs for your organization</CardDescription>
         </CardHeader>
-        <CardContent className="p-0">
+        <CardContent className="pb-6 pt-0 px-4">
           {isLoadingLogs ? (
-            <div className="space-y-2 p-4">
+            <div className="space-y-2 px-2">
               {Array.from({ length: 5 }).map((_, i) => (
                 <Skeleton key={i} className="h-10 w-full" />
               ))}
@@ -821,33 +723,36 @@ function DataRetentionSettings() {
           ) : (
             <Table>
               <TableHeader>
-                <TableRow>
-                  <TableHead>Date run</TableHead>
-                  <TableHead>Policy</TableHead>
-                  <TableHead>Retention window</TableHead>
-                  <TableHead className="text-right">Records deleted</TableHead>
-                  <TableHead>Status</TableHead>
+                <TableRow className="border-b border-border/50 bg-muted/80">
+                  <TableHead className="text-muted-foreground type-caption font-medium">Date run</TableHead>
+                  <TableHead className="text-muted-foreground type-caption font-medium">Policy</TableHead>
+                  <TableHead className="text-muted-foreground type-caption font-medium">Retention window</TableHead>
+                  <TableHead className="text-muted-foreground type-caption font-medium">Records deleted</TableHead>
+                  <TableHead className="text-muted-foreground type-caption font-medium">Status</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {logs.map((log) => (
                   <TableRow key={log.id}>
                     <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
-                      {new Date(log.jobRunAt).toLocaleString()}
+                      {formatDateTime(log.jobRunAt)}
                     </TableCell>
                     <TableCell>
-                      <Badge variant="outline" className="text-xs capitalize">
+                      <Badge variant="outline" className="text-xs capitalize text-muted-foreground">
                         {log.retentionPolicyType}
                       </Badge>
                     </TableCell>
-                    <TableCell className="text-sm">
+                    <TableCell className="text-sm text-muted-foreground">
                       {log.retentionDaysApplied} days
                     </TableCell>
-                    <TableCell className="text-right font-mono text-sm">
+                    <TableCell className="font-mono text-sm text-muted-foreground">
                       {formatTokens(log.recordsDeleted)}
                     </TableCell>
                     <TableCell>
-                      <Badge variant={statusVariant(log.status)} className="text-xs capitalize">
+                      <Badge
+                        variant={statusVariant(log.status)}
+                        className={`text-xs capitalize${log.status === "success" ? " border-success/30 bg-success/15 text-success" : ""}`}
+                      >
                         {log.status}
                       </Badge>
                     </TableCell>
@@ -888,24 +793,61 @@ function DataRetentionSettings() {
       )}
     </div>
   );
+
+  // Unified Timeline for retention is not implemented — do not show a stub tab.
+  // (Security settings still exposes the real UnifiedAuditTimelineTab.)
+  return (
+    <div className="space-y-6">
+      <div>
+        <h2 className="type-h4">Data & Retention</h2>
+        <p className="text-sm text-muted-foreground">
+          Active retention policy, upcoming purge preview, and history of past purge runs
+        </p>
+      </div>
+      {organizationContent}
+    </div>
+  );
 }
 
 export function AlertSettings() {
   const { currentOrg } = useOrg();
   const { data: settings, isLoading: isLoadingSettings } = useOrganizationSettings(currentOrg?.id || "");
   const { data: retentionPolicy, isLoading: isLoadingRetention } = useRetentionPolicy(currentOrg?.id || "");
+  const { data: alertsData, isLoading: isLoadingAlerts, isError: isErrorAlerts } = useAlerts(currentOrg?.id || "");
   const updateRetentionPolicy = useUpdateRetentionPolicy();
   const updateSetting = useUpdateOrganizationSetting();
 
   const getSetting = (key: string) =>
-    (settings as { data: Array<{ key: string; value: string }> })?.data?.find(
+    (settings as { data: Array<{ key: string; value: unknown }> })?.data?.find(
       (s) => s.key === key
     )?.value;
 
-  // Risk alert toggles still use org settings KV store; default to true when not set
-  const riskCritical = getSetting("alert_risk_critical") === undefined ? true : getSetting("alert_risk_critical") !== "false";
-  const riskHigh = getSetting("alert_risk_high") === undefined ? true : getSetting("alert_risk_high") !== "false";
-  const usageSpike = getSetting("alert_usage_spike") === undefined ? true : getSetting("alert_usage_spike") !== "false";
+  const riskCritical = parseBoolSetting(getSetting("alert_risk_critical"), true);
+  const riskHigh = parseBoolSetting(getSetting("alert_risk_high"), true);
+  const usageSpike = parseBoolSetting(getSetting("alert_usage_spike"), true);
+
+  // Alert History filters
+  const [alertTypeFilter, setAlertTypeFilter] = useState<string>("all");
+  const [alertStatusFilter, setAlertStatusFilter] = useState<string>("all");
+
+  const allAlerts: Alert[] = (alertsData as Alert[] | undefined) ?? [];
+
+  const filteredAlerts = allAlerts.filter((a) => {
+    const matchesType = alertTypeFilter === "all" || a.severity === alertTypeFilter;
+    const matchesStatus =
+      alertStatusFilter === "all"
+        ? true
+        : alertStatusFilter === "unread"
+        ? !a.is_read
+        : a.is_read;
+    return matchesType && matchesStatus;
+  });
+
+  const severityAlertVariant = (severity: AlertSeverity): "default" | "secondary" | "destructive" | "outline" => {
+    if (severity === "critical" || severity === "error") return "destructive";
+    if (severity === "warning") return "secondary";
+    return "outline";
+  };
 
   // Cost/token thresholds are stored on the retention policy record
   const [costDollars, setCostDollars] = useState("");
@@ -969,14 +911,25 @@ export function AlertSettings() {
       </div>
 
       <Card>
-        <CardHeader>
-          <CardTitle className="type-body-lg">Cost &amp; Token Thresholds</CardTitle>
-          <CardDescription>
-            Get notified when usage exceeds these limits.
-            {retentionPolicy?.costThresholdCents != null && (
-              <> Current: <strong>{formatCost(retentionPolicy.costThresholdCents / 100)}</strong> / {retentionPolicy.tokenThreshold != null ? <strong>{formatTokens(retentionPolicy.tokenThreshold)} tokens</strong> : "no token limit"}.</>
-            )}
-          </CardDescription>
+        <CardHeader className="flex flex-row items-start justify-between">
+          <div>
+            <CardTitle className="type-body-lg">Cost &amp; Token Thresholds</CardTitle>
+            <CardDescription>
+              Get notified when usage exceeds these limits.
+              {retentionPolicy?.costThresholdCents != null && (
+                <> Current: <span className="text-foreground font-mono">{formatCost(retentionPolicy.costThresholdCents / 100)}</span> / {retentionPolicy.tokenThreshold != null ? <span className="text-foreground font-mono">{formatTokens(retentionPolicy.tokenThreshold)} tokens</span> : "no token limit"}.</>
+              )}
+            </CardDescription>
+          </div>
+          <Button
+            size="sm"
+            variant="secondary"
+            className="border"
+            onClick={handleSaveThresholds}
+            disabled={!thresholdDirty || updateRetentionPolicy.isPending}
+          >
+            {updateRetentionPolicy.isPending ? "Saving…" : "Save thresholds"}
+          </Button>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="flex gap-4 flex-wrap">
@@ -1004,12 +957,6 @@ export function AlertSettings() {
               />
             </div>
           </div>
-          <Button
-            onClick={handleSaveThresholds}
-            disabled={!thresholdDirty || updateRetentionPolicy.isPending}
-          >
-            {updateRetentionPolicy.isPending ? "Saving…" : "Save thresholds"}
-          </Button>
           {updateRetentionPolicy.isError && (
             <p className="text-sm text-destructive">Failed to save. Please try again.</p>
           )}
@@ -1023,8 +970,8 @@ export function AlertSettings() {
             Notifications for security-related events
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="flex items-center justify-between rounded-lg border p-3">
+        <CardContent className="space-y-6">
+          <div className="flex items-center justify-between">
             <div>
               <Label>Critical Risk Events</Label>
               <p className="type-caption text-muted-foreground">
@@ -1039,7 +986,7 @@ export function AlertSettings() {
               }
             />
           </div>
-          <div className="flex items-center justify-between rounded-lg border p-3">
+          <div className="flex items-center justify-between">
             <div>
               <Label>High Risk Events</Label>
               <p className="type-caption text-muted-foreground">
@@ -1054,7 +1001,7 @@ export function AlertSettings() {
               }
             />
           </div>
-          <div className="flex items-center justify-between rounded-lg border p-3">
+          <div className="flex items-center justify-between">
             <div>
               <Label>Usage Spikes</Label>
               <p className="type-caption text-muted-foreground">
@@ -1069,6 +1016,107 @@ export function AlertSettings() {
               }
             />
           </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="type-body-lg">Alert History</CardTitle>
+          <CardDescription>
+            A history of fired alerts across your organization, projects, and members.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="flex flex-wrap gap-2">
+            <Select value={alertTypeFilter} onValueChange={setAlertTypeFilter}>
+              <SelectTrigger className="w-36">
+                <SelectValue placeholder="All types" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All types</SelectItem>
+                <SelectItem value="critical">Critical</SelectItem>
+                <SelectItem value="error">Error</SelectItem>
+                <SelectItem value="warning">Warning</SelectItem>
+                <SelectItem value="info">Info</SelectItem>
+              </SelectContent>
+            </Select>
+            <Select value={alertStatusFilter} onValueChange={setAlertStatusFilter}>
+              <SelectTrigger className="w-36">
+                <SelectValue placeholder="All statuses" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All statuses</SelectItem>
+                <SelectItem value="unread">Unread</SelectItem>
+                <SelectItem value="read">Read</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          {isLoadingAlerts ? (
+            <div className="space-y-2">
+              {Array.from({ length: 3 }).map((_, i) => (
+                <Skeleton key={i} className="h-10 w-full" />
+              ))}
+            </div>
+          ) : isErrorAlerts ? (
+            <div className="flex flex-col items-center justify-center rounded-lg border border-dashed py-12 text-center">
+              <svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="mb-3 text-muted-foreground">
+                <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
+                <path d="m2 2 20 20" />
+              </svg>
+              <p className="type-label">Alert history isn&apos;t available yet</p>
+              <p className="type-caption text-muted-foreground">
+                This feature is coming soon.
+              </p>
+            </div>
+          ) : filteredAlerts.length === 0 ? (
+            <div className="flex flex-col items-center justify-center rounded-lg border border-dashed py-12 text-center">
+              <svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="mb-3 text-muted-foreground">
+                <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
+                <path d="m2 2 20 20" />
+              </svg>
+              {allAlerts.length > 0 ? (
+                <>
+                  <p className="type-label">No alerts match the current filters</p>
+                  <p className="type-caption text-muted-foreground">
+                    Try adjusting the filters above to see your alerts.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="type-label">No alerts fired yet</p>
+                  <p className="type-caption text-muted-foreground">
+                    Alerts will appear here when your configured thresholds are triggered.
+                  </p>
+                </>
+              )}
+            </div>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Severity</TableHead>
+                  <TableHead>Title</TableHead>
+                  <TableHead>Date</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {filteredAlerts.map((alert) => (
+                  <TableRow key={alert.id}>
+                    <TableCell>
+                      <Badge variant={severityAlertVariant(alert.severity)} className="capitalize text-xs">
+                        {alert.severity}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="text-sm">{alert.title}</TableCell>
+                    <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+                      {formatDateTime(alert.created_at)}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
         </CardContent>
       </Card>
     </div>
@@ -1143,14 +1191,15 @@ export function SecuritySettings() {
         <TabsContent value="org" className="mt-4 space-y-4">
           <Card>
             <CardHeader>
-              <CardTitle className="type-body-lg">Filters</CardTitle>
+              <CardTitle className="type-body-lg">Filter By</CardTitle>
             </CardHeader>
             <CardContent>
-              <div className="flex flex-wrap gap-3">
-                <div className="w-48">
+              <div className="flex flex-wrap items-end gap-3">
+                <div className="flex-1 min-w-36 space-y-1.5">
+                  <Label className="type-caption text-muted-foreground">Actions</Label>
                   <Select value={actionFilter} onValueChange={handleActionChange}>
-                    <SelectTrigger>
-                      <SelectValue placeholder="Filter by action" />
+                    <SelectTrigger className="w-full">
+                      <SelectValue placeholder="All actions" />
                     </SelectTrigger>
                     <SelectContent>
                       {SCOPE_AUDIT_ACTION_OPTIONS.map((opt) => (
@@ -1161,41 +1210,40 @@ export function SecuritySettings() {
                     </SelectContent>
                   </Select>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex-1 min-w-36 space-y-1.5">
                   <Label htmlFor="org-audit-from-date" className="type-caption text-muted-foreground">From</Label>
                   <Input
                     id="org-audit-from-date"
                     type="date"
-                    className="w-36"
                     value={fromDate}
                     onChange={(e) => setFromDate(e.target.value)}
                   />
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex-1 min-w-36 space-y-1.5">
                   <Label htmlFor="org-audit-to-date" className="type-caption text-muted-foreground">To</Label>
                   <Input
                     id="org-audit-to-date"
                     type="date"
-                    className="w-36"
                     value={toDate}
                     onChange={(e) => setToDate(e.target.value)}
                   />
                 </div>
-                <Button size="sm" onClick={applyDateFilters}>
-                  <Search className="mr-1 size-3" />
-                  Apply dates
-                </Button>
-                {hasActiveFilters && (
-                  <Button size="sm" variant="ghost" onClick={clearFilters}>
-                    <X className="mr-1 size-3" />
-                    Clear
+                <div className="flex gap-2">
+                  <Button size="sm" variant="secondary" className="border" onClick={applyDateFilters}>
+                    Apply dates
                   </Button>
-                )}
+                  {hasActiveFilters && (
+                    <Button size="sm" variant="ghost" onClick={clearFilters}>
+                      <X className="mr-1 size-3" />
+                      Clear
+                    </Button>
+                  )}
+                </div>
               </div>
             </CardContent>
           </Card>
 
-          <Card>
+          <Card className="border-0 shadow-none">
             <CardContent className="p-0">
               {isLoading ? (
                 <div className="space-y-2 p-4">
@@ -1205,69 +1253,50 @@ export function SecuritySettings() {
                 </div>
               ) : logs.length === 0 ? (
                 <div className="flex flex-col items-center justify-center py-12 text-center">
-                  <Shield className="mb-3 size-10 text-muted-foreground/40" />
+                  <Shield className="mb-3 size-10 text-muted-foreground" />
                   <p className="text-sm text-muted-foreground">No audit log entries found</p>
                 </div>
               ) : (
                 <Table>
                   <TableHeader>
-                    <TableRow>
-                      <TableHead>Date</TableHead>
-                      <TableHead>Actor</TableHead>
-                      <TableHead>Action</TableHead>
-                      <TableHead>Target</TableHead>
-                      <TableHead>IP</TableHead>
+                    <TableRow className="border-b border-border/50 bg-muted/80">
+                      <TableHead className="text-muted-foreground type-caption font-medium">Date</TableHead>
+                      <TableHead className="text-muted-foreground type-caption font-medium">Actor</TableHead>
+                      <TableHead className="text-muted-foreground type-caption font-medium">Action</TableHead>
+                      <TableHead className="text-muted-foreground type-caption font-medium">Target</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {logs.map((log) => (
                       <TableRow key={log.id}>
                         <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
-                          {new Date(log.createdAt).toLocaleString()}
+                          {formatDateTime(log.createdAt)}
                         </TableCell>
-                        <TableCell>
+                        <TableCell className="text-sm">
                           {log.actor ? (
-                            <div>
-                              <p className="type-label">{log.actor.name || log.actor.email}</p>
-                              {log.actor.name && (
-                                <p className="type-caption text-muted-foreground">{log.actor.email}</p>
-                              )}
-                            </div>
+                            <span>{log.actor.name || log.actor.email}</span>
                           ) : (
                             <span className="type-caption text-muted-foreground">System</span>
                           )}
                         </TableCell>
                         <TableCell>
                           <Badge
-                            variant={
-                              log.action.startsWith("impersonation") ? "destructive" : "secondary"
-                            }
-                            className="text-xs"
+                            variant="outline"
+                            className={cn("font-mono text-xs", log.action.startsWith("impersonation") ? "border-warning/40 bg-warning/10 text-warning" : "text-muted-foreground")}
                           >
                             {AUDIT_ACTION_LABELS[log.action] ?? log.action}
                           </Badge>
-                          {log.action.startsWith("impersonation") && typeof log.metadata?.impersonator_email === "string" && (
-                            <p className="mt-0.5 text-xs text-muted-foreground">
-                              by {log.metadata.impersonator_email}
-                            </p>
-                          )}
                         </TableCell>
-                        <TableCell className="text-sm">
-                          {log.resourceType ? (
-                            <span className="text-muted-foreground">
-                              {log.resourceType}
-                              {log.resourceId && (
-                                <span className="ml-1 font-mono text-xs opacity-60">
-                                  #{log.resourceId.slice(0, 8)}
-                                </span>
-                              )}
-                            </span>
+                        <TableCell className="text-sm text-muted-foreground">
+                          {log.action.startsWith("impersonation") ? (
+                            (typeof log.metadata?.target_name === "string" && log.metadata.target_name)
+                              ? log.metadata.target_name
+                              : typeof log.metadata?.target_email === "string"
+                                ? log.metadata.target_email
+                                : (log.resourceType ?? <span className="opacity-50">—</span>)
                           ) : (
-                            <span className="text-muted-foreground/50">—</span>
+                            log.resourceType ?? <span className="opacity-50">—</span>
                           )}
-                        </TableCell>
-                        <TableCell className="font-mono text-xs text-muted-foreground">
-                          {log.ipAddress ?? "—"}
                         </TableCell>
                       </TableRow>
                     ))}
@@ -1318,29 +1347,24 @@ export function SecuritySettings() {
 
 export function Settings() {
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="type-h2">Settings</h1>
-        <p className="text-sm text-muted-foreground">
-          Manage your organization settings and preferences
-        </p>
-      </div>
-
-      <div className="flex flex-col gap-8 md:flex-row">
-        <aside className="w-full md:w-48 shrink-0">
-          <SettingsNav />
-        </aside>
-        <div className="flex-1">
-          <Routes>
-            <Route index element={<GeneralSettings />} />
-            <Route path="policies" element={<PolicySettings />} />
-            <Route path="retention" element={<DataRetentionSettings />} />
-            <Route path="alerts" element={<AlertSettings />} />
-            <Route path="pricing" element={<ModelPricingSettings />} />
-            <Route path="security" element={<SecuritySettings />} />
-            <Route path="*" element={<Navigate to={AppRoutes.settings.root} replace />} />
-          </Routes>
+    <div className="flex flex-col gap-8 pt-8 md:flex-row">
+      <aside className="w-full md:w-72 shrink-0">
+        <div className="mb-6">
+          <h1 className="type-h2">Settings</h1>
+          <p className="text-sm text-muted-foreground">
+            Manage your organization settings and preferences
+          </p>
         </div>
+        <SettingsNav />
+      </aside>
+      <div className="flex-1 pt-2">
+        <Routes>
+          <Route index element={<GeneralSettings />} />
+          <Route path="alerts" element={<AlertSettings />} />
+          <Route path="pricing" element={<ModelPricingSettings />} />
+          <Route path="security" element={<SecuritySettings />} />
+          <Route path="*" element={<Navigate to={AppRoutes.settings.root} replace />} />
+        </Routes>
       </div>
     </div>
   );

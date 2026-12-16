@@ -18,9 +18,10 @@ RSpec.describe 'Api::V1::ProjectLookup', type: :request do
            git_remote_url: normalized_url)
   end
 
-  def lookup_get(git_remote:, token: raw_token)
+  def lookup_get(git_remote:, token: raw_token, user_id_header: nil)
     headers = {}
     headers['Authorization'] = "Bearer #{token}" if token
+    headers['X-Aixle-Insights-User-Id'] = user_id_header.to_s if user_id_header
     get '/api/v1/projects/lookup', params: { git_remote: git_remote }, headers: headers
   end
 
@@ -31,6 +32,40 @@ RSpec.describe 'Api::V1::ProjectLookup', type: :request do
         expect(response).to have_http_status(:ok)
         expect(json_data[:project_id]).to eq(matched_project.id)
         expect(json_data[:name]).to eq(matched_project.name)
+      end
+    end
+
+    # AIX-453 TASK 2 — lookup resolves via repositories and returns repository_id.
+    context 'when the remote is backed by a repository row' do
+      let(:repo_remote) { 'git@github.com:org/repo-backed.git' }
+      let(:repo_normalized) { Project.normalize_git_remote(repo_remote) }
+      let!(:repo_project) do
+        create(:project, organization: organization, owner: nil,
+               git_remote_url: repo_normalized)
+      end
+      let!(:repository) do
+        create(:repository, :local, organization: organization, project: repo_project,
+               git_remote_url: repo_normalized, name: 'repo-backed')
+      end
+
+      it 'returns 200 with project_id, repository_id and name' do
+        lookup_get(git_remote: repo_remote)
+        expect(response).to have_http_status(:ok)
+        expect(json_data[:project_id]).to eq(repo_project.id)
+        expect(json_data[:repository_id]).to eq(repository.id)
+        expect(json_data[:name]).to eq(repo_project.name)
+      end
+    end
+
+    # Transitional double-resolve: a project has git_remote_url but no repository
+    # row yet (backfill incomplete / edge case). Lookup still resolves the project,
+    # with repository_id nil. Removed once projects.git_remote_url is dropped.
+    context 'when only the legacy project.git_remote_url matches (no repository row)' do
+      it 'returns 200 with project_id and a nil repository_id' do
+        lookup_get(git_remote: raw_url)
+        expect(response).to have_http_status(:ok)
+        expect(json_data[:project_id]).to eq(matched_project.id)
+        expect(json_data[:repository_id]).to be_nil
       end
     end
 
@@ -204,6 +239,96 @@ RSpec.describe 'Api::V1::ProjectLookup', type: :request do
         lookup_get(git_remote: 'git@github.com:other/repo.git')
         expect(response).to have_http_status(:not_found)
       end
+    end
+  end
+
+  describe 'with an org connector token (AIX-788)' do
+    let!(:otel_connector) { create(:organization_connector, :otel, organization: organization) }
+    let(:connector_token) { otel_connector.plaintext_token }
+
+    it 'resolves an org project without any user claim at all' do
+      lookup_get(git_remote: raw_url, token: connector_token)
+
+      expect(response).to have_http_status(:ok)
+      expect(json_data[:project_id]).to eq(matched_project.id)
+    end
+
+    it 'resolves the identified user\'s personal project' do
+      personal = create(:project, :personal, owner: user,
+                        git_remote_url: Project.normalize_git_remote('git@github.com:me/solo.git'))
+
+      lookup_get(git_remote: 'git@github.com:me/solo.git', token: connector_token,
+                 user_id_header: user.id)
+
+      expect(response).to have_http_status(:ok)
+      expect(json_data[:project_id]).to eq(personal.id)
+    end
+
+    context 'when the claimed user is an org viewer (FR-23)' do
+      let(:viewer) { create(:user) }
+
+      before { create(:organization_membership, user: viewer, organization: organization, role: 'viewer') }
+
+      it 'resolves an org project as if no user was claimed' do
+        lookup_get(git_remote: raw_url, token: connector_token, user_id_header: viewer.id)
+
+        expect(response).to have_http_status(:ok)
+        expect(json_data[:project_id]).to eq(matched_project.id)
+      end
+
+      it 'does not resolve the viewer\'s personal project' do
+        create(:project, :personal, owner: viewer,
+               git_remote_url: Project.normalize_git_remote('git@github.com:viewer/solo.git'))
+
+        lookup_get(git_remote: 'git@github.com:viewer/solo.git', token: connector_token,
+                   user_id_header: viewer.id)
+
+        expect(response).to have_http_status(:not_found)
+      end
+    end
+
+    it 'does not expose a personal project to an unidentified caller' do
+      create(:project, :personal, owner: user,
+             git_remote_url: Project.normalize_git_remote('git@github.com:me/solo.git'))
+
+      lookup_get(git_remote: 'git@github.com:me/solo.git', token: connector_token)
+
+      expect(response).to have_http_status(:not_found)
+    end
+
+    it 'does not expose a personal project belonging to somebody in another org' do
+      outsider = create(:user)
+      create(:organization_membership, user: outsider, organization: create(:organization))
+      create(:project, :personal, owner: outsider,
+             git_remote_url: Project.normalize_git_remote('git@github.com:them/secret.git'))
+
+      lookup_get(git_remote: 'git@github.com:them/secret.git', token: connector_token,
+                 user_id_header: outsider.id)
+
+      expect(response).to have_http_status(:not_found)
+    end
+
+    it 'rejects a disconnected connector\'s token' do
+      otel_connector.mark_disconnected!
+
+      lookup_get(git_remote: raw_url, token: connector_token)
+
+      expect(response).to have_http_status(:unauthorized)
+    end
+
+    it 'rejects a token whose organization has been deactivated' do
+      organization.update!(is_active: false)
+
+      lookup_get(git_remote: raw_url, token: connector_token)
+
+      expect(response).to have_http_status(:unauthorized)
+    end
+
+    it 'still accepts a personal token — this endpoint serves both channels' do
+      lookup_get(git_remote: raw_url)
+
+      expect(response).to have_http_status(:ok)
+      expect(json_data[:project_id]).to eq(matched_project.id)
     end
   end
 end

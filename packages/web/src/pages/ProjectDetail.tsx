@@ -18,17 +18,22 @@ import {
   useDeleteProject,
   useProjectStats,
   useProjectDailyByTool,
+  useProjectStatsByRepository,
   useProjectRepositories,
   useDisconnectRepo,
   useProjectMembers,
   useCurrentUser,
+  useProjectSyncConnectors,
   type ProjectMember,
 } from "@/hooks/useApi";
+import { exportLimitHint } from "@/lib/exportLimits";
 import { useProjectAccess } from "@/hooks/useProjectAccess";
 
 import { useProjectEventsTab } from "@/hooks/useProjectEventsTab";
 import { useFavorites } from "@/hooks/useFavorites";
 import { formatCost, formatCount, formatTokens } from "@/lib/formatters";
+import { bucketGroupLabel } from "@/lib/dashboardUtils";
+import { getDashboardTimezone } from "@/lib/display-timezone";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -59,12 +64,14 @@ import { GroupedBarChart, type GroupedBarSeries } from "@/components/dashboard";
 import { getDaysForRange, type TimeRange, TIME_RANGE_OPTIONS } from "@/lib/chartUtils";
 import {
   ProjectReposSection,
+  ProjectRepoBreakdown,
   ProjectTeamSection,
   ProjectNotFound,
   ConnectRepoSheet,
   ProjectIssuesTab,
   ProjectConnectorsTab,
   ProjectMembersTab,
+  ProjectFeaturesTab,
   ProjectAlertsTab,
 } from "@/components/project";
 import { TabNav } from "@/components/ui/tab-nav";
@@ -133,13 +140,19 @@ export function ProjectDetail() {
     isLoading: isLoadingProject,
     isAccessDenied,
   } = useProjectAccess(id || "");
+  // A project member who is not owner/viewer (PM) sees no usage on the overview (#83, PRD US 5 / A9).
+  // Role comes from the API-resolved project payload; null/undefined fails open (server is the gate).
+  // `!!project` keeps the usage queries disabled while loading, so a PM never fires a request.
+  const showUsagePanels = !!project && project.currentUserRole !== "member";
   const { data: projectMembers, isLoading: isLoadingMembers } = useProjectMembers(id || "");
   const { data: me } = useCurrentUser();
-  const { data: projectStats, isLoading: isLoadingStats } = useProjectStats(id || "", selectedDays);
-  const { data: dailyByToolData, isLoading: isLoadingDailyByTool, isError: isErrorDailyByTool, refetch: refetchDailyByTool } = useProjectDailyByTool(id || "", selectedDays, granularity);
+  const { data: projectStats, isLoading: isLoadingStats } = useProjectStats(id || "", selectedDays, showUsagePanels);
+  const { data: dailyByToolData, isLoading: isLoadingDailyByTool, isError: isErrorDailyByTool, refetch: refetchDailyByTool } = useProjectDailyByTool(id || "", selectedDays, granularity, showUsagePanels);
   const { data: projectRepositories, isLoading: isLoadingRepositories } = useProjectRepositories(id || "");
+  const { data: repoBreakdown, isLoading: isLoadingRepoBreakdown } = useProjectStatsByRepository(id || "", selectedDays, showUsagePanels);
   const disconnectRepo = useDisconnectRepo(id || "");
   const deleteProject = useDeleteProject();
+  const syncConnectors = useProjectSyncConnectors(id || "");
   const { toggleFavorite, favorites } = useFavorites();
   const isFavorited = favorites.some((f) => f.id === id);
 
@@ -147,6 +160,10 @@ export function ProjectDetail() {
     projectId: id || "",
     orgId: currentOrg?.id || "",
     currentRole,
+    ownsOrViewsProject:
+      projectMembers?.some(
+        (m: ProjectMember) => m.userId === me?.id && (m.role === "owner" || m.role === "viewer")
+      ) ?? false,
   });
 
   const toolChartProps = useMemo(() => {
@@ -155,14 +172,9 @@ export function ProjectDetail() {
     const tools = dailyByToolData.tools;
     const rawData = dailyByToolData.data;
 
-    const groups: string[] = rawData.map((item) => {
-      const date = new Date(item.date);
-      if (timeRange === "7d")
-        return date.toLocaleDateString("en-US", { weekday: "short" });
-      if (timeRange === "1y")
-        return date.toLocaleDateString("en-US", { month: "short" });
-      return date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
-    });
+    const groups: string[] = rawData.map((item) =>
+      bucketGroupLabel(item.date, timeRange),
+    );
 
     const data: Record<string, number>[] = rawData.map((item) =>
       Object.fromEntries(tools.map((t) => [t, Number(item[t]) || 0])),
@@ -194,7 +206,14 @@ export function ProjectDetail() {
   // Permission flags (reused by tab gates)
   const myProjectMembership = projectMembers?.find((m: ProjectMember) => m.userId === me?.id);
   const isProjectOwner = hasRole(["owner"]) || myProjectMembership?.role === "owner";
-  const canManageMembers = hasRole(["owner"]);
+  const canManageMembers = isProjectOwner;
+  // Viewers (viewer in both the org and the project) only observe existing usage — they never
+  // send telemetry, so the OTLP setup instructions do not apply to them (AIX-854 QA).
+  const isViewerEverywhere =
+    currentRole === "viewer" && myProjectMembership?.role === "viewer";
+  // Only owners can edit project settings, so the "no git remote" banner (which links there) is
+  // hidden for members and viewers (AIX-869).
+  const canEditProjectSettings = project?.currentUserRole === "owner";
   // Don't rely on the paginated members list to detect membership — it may not include
   // the current user if the list is large and they appear on a later page. Access itself
   // is gated below by the query's error state (a 403/404 denies access), not by presence
@@ -208,6 +227,7 @@ export function ProjectDetail() {
     if (isMemberOfProject) {
       allowed.add("members");
       allowed.add("integrations");
+      allowed.add("features");
     }
     if (isProjectOwner) {
       allowed.add("alerts");
@@ -215,6 +235,19 @@ export function ProjectDetail() {
     if (tabParam && allowed.has(tabParam)) return tabParam;
     return "overview";
   }, [tabParam, isMemberOfProject, isProjectOwner]);
+
+  const handleSyncConnectors = async () => {
+    try {
+      const response = await syncConnectors.mutateAsync();
+      if (response.data.length === 0) {
+        toast.info("No active connectors to sync");
+      } else {
+        toast.success("Connector sync started");
+      }
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, "Failed to sync connectors. Please try again."));
+    }
+  };
 
   const handleDelete = async () => {
     if (!id) return;
@@ -280,7 +313,7 @@ export function ProjectDetail() {
             size="icon"
             className={cn("size-7 transition-colors", isFavorited ? "text-warning" : "text-muted-foreground hover:text-warning")}
             aria-label={isFavorited ? "Remove from favorites" : "Add to favorites"}
-            onClick={() => id && toggleFavorite({ id, name: project.name })}
+            onClick={() => id && toggleFavorite({ id, name: project.name, organization: currentOrg ? { id: currentOrg.id, name: currentOrg.name } : undefined })}
           >
             <Star className={cn("size-4", isFavorited && "fill-current")} />
           </Button>
@@ -296,8 +329,12 @@ export function ProjectDetail() {
                   <Settings className="mr-2 size-4" />
                   Settings
                 </DropdownMenuItem>
-                <DropdownMenuItem>
-                  <RefreshCw className="mr-2 size-4" />
+                <DropdownMenuItem
+                  onSelect={(e) => e.preventDefault()}
+                  onClick={handleSyncConnectors}
+                  disabled={syncConnectors.isPending}
+                >
+                  <RefreshCw className={cn("mr-2 size-4", syncConnectors.isPending && "animate-spin")} />
                   Sync connectors
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
@@ -311,7 +348,7 @@ export function ProjectDetail() {
         </div>
       </div>
 
-      {isGitRemoteMissing(project) && (
+      {canEditProjectSettings && isGitRemoteMissing(project) && (
         <Alert
           className="border-warning/30 bg-warning/10 text-warning-foreground dark:border-warning/25 dark:bg-warning/10 dark:text-warning-foreground [&>svg]:text-warning dark:[&>svg]:text-warning"
         >
@@ -339,6 +376,7 @@ export function ProjectDetail() {
           { label: "Events", key: "events" },
           ...(isMemberOfProject ? [{ label: "Members", key: "members" }] : []),
           ...(isMemberOfProject ? [{ label: "Integrations", key: "integrations" }] : []),
+          ...(isMemberOfProject ? [{ label: "Features", key: "features" }] : []),
           ...(isProjectOwner ? [{ label: "Alerts", key: "alerts" }] : []),
           { label: "Issues", key: "issues" },
         ]}
@@ -348,6 +386,8 @@ export function ProjectDetail() {
 
         {/* ── Overview ── */}
         <TabsContent value="overview" className="space-y-6 mt-4">
+          {showUsagePanels && (
+            <>
           {/* Stat cards */}
           <div className="grid gap-4 grid-cols-2 md:grid-cols-4">
             <StatCard
@@ -395,26 +435,34 @@ export function ProjectDetail() {
                   : undefined
               }
               headerAction={
-                <Select
-                  value={timeRange}
-                  onValueChange={(v) => setTimeRange(v as TimeRange)}
-                >
-                  <SelectTrigger className="h-8 w-[100px] text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {TIME_RANGE_OPTIONS.map((opt) => (
-                      <SelectItem key={opt.value} value={opt.value} className="text-xs">
-                        {opt.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span className="type-caption break-all text-muted-foreground">
+                    Timezone: {getDashboardTimezone()}
+                  </span>
+                  <Select
+                    value={timeRange}
+                    onValueChange={(v) => setTimeRange(v as TimeRange)}
+                  >
+                    <SelectTrigger className="h-8 w-[100px] text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {TIME_RANGE_OPTIONS.map((opt) => (
+                        <SelectItem key={opt.value} value={opt.value} className="text-xs">
+                          {opt.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
               }
               isLoading={isLoadingDailyByTool}
               isError={isErrorDailyByTool}
               onRetry={() => refetchDailyByTool()}
             />
+          )}
+
+            </>
           )}
 
           {/* Repositories + Leaderboard */}
@@ -423,19 +471,40 @@ export function ProjectDetail() {
               repositories={projectRepositories}
               isLoading={isLoadingRepositories}
               onConnectRepo={isProjectOwner ? () => setConnectRepoOpen(true) : undefined}
-              onDisconnect={isProjectOwner ? (repoId) => disconnectRepo.mutateAsync(repoId) : undefined}
+              onDisconnect={
+                isProjectOwner
+                  ? async (repoId) => {
+                      try {
+                        return await disconnectRepo.mutateAsync(repoId);
+                      } catch (error) {
+                        toast.error(
+                          getApiErrorMessage(
+                            error,
+                            "Could not remove this repository. Unlink it from its other projects first.",
+                          ),
+                        );
+                        throw error;
+                      }
+                    }
+                  : undefined
+              }
             />
 
-            <ProjectTeamSection
-              members={projectMembers}
-              isLoading={isLoadingMembers}
-              projectId={id}
-              orgId={currentOrg?.id}
-              canManage={canManageMembers}
-            />
+            {isProjectOwner && (
+              <ProjectTeamSection
+                members={projectMembers}
+                isLoading={isLoadingMembers}
+                projectId={id}
+                orgId={currentOrg?.id}
+              />
+            )}
           </div>
 
-          {(project.sourceControlSummary?.length ?? 0) > 0 && (
+          {showUsagePanels && (
+            <ProjectRepoBreakdown stats={repoBreakdown?.data} totals={repoBreakdown?.meta?.totals} isLoading={isLoadingRepoBreakdown} />
+          )}
+
+          {showUsagePanels && (project.sourceControlSummary?.length ?? 0) > 0 && (
             <Card>
               <CardHeader>
                 <CardTitle className="type-body-lg">Source Control Activity</CardTitle>
@@ -451,7 +520,9 @@ export function ProjectDetail() {
                       <div>
                         <p className="text-sm font-medium capitalize">{summary.provider}</p>
                         <p className="type-caption text-muted-foreground">
-                          {summary.repositoryCount} linked repos
+                          {summary.repositoryCount} repos
+                          {(summary.linkedRepositoryCount ?? 0) > 0 &&
+                            ` · ${summary.linkedRepositoryCount} linked`}
                         </p>
                       </div>
                     </div>
@@ -543,39 +614,37 @@ export function ProjectDetail() {
 
         {/* ── Events ── */}
         <TabsContent value="events" className="space-y-4 mt-4">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-            <EventFilters
-              filters={eventsTab.filters}
-              onFiltersChange={eventsTab.handleFiltersChange}
-              tools={eventsTab.toolFilterOptions}
-            />
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={eventsTab.handleExport}
-              disabled={eventsTab.isExporting}
-              className="shrink-0"
-            >
-              {eventsTab.isExporting ? (
-                <Loader2 className="mr-2 size-4 animate-spin" />
-              ) : (
-                <Download className="mr-2 size-4" />
-              )}
-              <span className="hidden sm:inline">{eventsTab.isExporting ? "Exporting…" : "Export"}</span>
-            </Button>
-          </div>
-
-          {eventsTab.exportQueued && (
-            <p className="text-sm text-muted-foreground">
-              Your export is too large to download immediately. It has been queued — check back shortly.
-            </p>
-          )}
-          {eventsTab.exportError && (
-            <Alert variant="destructive">
-              <AlertCircle className="size-4" />
-              <AlertDescription>Export failed. Please try again.</AlertDescription>
-            </Alert>
-          )}
+          <EventFilters
+            filters={eventsTab.filters}
+            repositories={eventsTab.repositories}
+            onFiltersChange={eventsTab.handleFiltersChange}
+            tools={eventsTab.toolFilterOptions}
+            trailing={
+              isProjectOwner ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={eventsTab.handleExport}
+                  disabled={eventsTab.isExporting || eventsTab.exportQueued}
+                  title={exportLimitHint(eventsTab.exportMaxRows)}
+                >
+                  {eventsTab.isExporting || eventsTab.exportQueued ? (
+                    <Loader2 className="mr-2 size-4 animate-spin" />
+                  ) : (
+                    <Download className="mr-2 size-4" />
+                  )}
+                  <span className="hidden sm:inline">{eventsTab.exportQueued ? "Preparing…" : eventsTab.isExporting ? "Exporting…" : "Export"}</span>
+                </Button>
+              ) : undefined
+            }
+            hint={
+              isProjectOwner ? (
+                <p data-testid="export-limit-hint" className="type-caption max-w-sm text-muted-foreground">
+                  {exportLimitHint(eventsTab.exportMaxRows)}
+                </p>
+              ) : undefined
+            }
+          />
 
           <EventsTable
             events={eventsTab.filteredAndSortedEvents}
@@ -589,6 +658,7 @@ export function ProjectDetail() {
             }}
             selectedEventId={eventsTab.selectedId}
             showUserColumn={eventsTab.showUserCol}
+            showRepositoryColumn={(projectRepositories?.length ?? 0) > 1}
           />
 
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between text-sm text-muted-foreground">
@@ -640,6 +710,7 @@ export function ProjectDetail() {
             onNavigate={eventsTab.handleNavigate}
             hasPrev={eventsTab.selectedIndex > 0}
             hasNext={eventsTab.selectedIndex < eventsTab.filteredAndSortedEvents.length - 1}
+            projectId={id || ""}
           />
         </TabsContent>
 
@@ -658,7 +729,14 @@ export function ProjectDetail() {
         {/* ── Integrations ── */}
         {isMemberOfProject && (
           <TabsContent value="integrations" className="mt-4">
-            <ProjectConnectorsTab projectId={id || ""} orgId={currentOrg?.id || ""} readOnly={!isProjectOwner} />
+            <ProjectConnectorsTab projectId={id || ""} orgId={currentOrg?.id || ""} readOnly={!isProjectOwner} hideOtelSetup={isViewerEverywhere} />
+          </TabsContent>
+        )}
+
+        {/* ── Features ── */}
+        {isMemberOfProject && (
+          <TabsContent value="features" className="mt-4">
+            <ProjectFeaturesTab projectId={id || ""} orgId={currentOrg?.id || ""} />
           </TabsContent>
         )}
 

@@ -1,6 +1,6 @@
 import { useState, useEffect, type ComponentType } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowRight, Bell, Search, Command, Moon, Sun, Monitor } from "lucide-react";
+import { ArrowRight, Search, Command, Moon, Sun, Monitor, LogOut, User } from "lucide-react";
 import { useTheme, type Theme } from "@/contexts/ThemeContext";
 import { useOrg } from "@/contexts/OrgContext";
 import { visibleCommandPaletteNavItems } from "@/lib/nav-items";
@@ -32,7 +32,13 @@ import {
   CommandList,
   CommandSeparator,
 } from "@/components/ui/command";
-import { useNotifications } from "@/contexts/NotificationsContext";
+import { NotificationPopover } from "@/components/notifications";
+import { TimezonePickerPopover } from "./TimezonePickerPopover";
+import { useAuth } from "@/contexts/AuthContext";
+import { useImpersonation } from "@/contexts/ImpersonationContext";
+import { useCurrentUser } from "@/hooks/useApi";
+import { AvatarWithBadge } from "@/components/ui/avatar-with-badge";
+import { RoleBadge } from "@/components/ui/role-badge";
 import { AppRoutes } from "@/lib/routes";
 
 function CommandPalette({
@@ -68,14 +74,18 @@ function CommandPalette({
                 <Search className="mr-2 size-4" />
                 <span>Search events...</span>
               </CommandItem>
-              <CommandItem onSelect={() => runCommand(() => onNavigate(AppRoutes.projects.new))}>
-                <span className="mr-2">+</span>
-                <span>New project</span>
-              </CommandItem>
-              <CommandItem onSelect={() => runCommand(() => onNavigate(AppRoutes.integrations.root))}>
-                <span className="mr-2">+</span>
-                <span>Add integration</span>
-              </CommandItem>
+              {currentRole === "owner" && (
+                <>
+                  <CommandItem onSelect={() => runCommand(() => onNavigate(AppRoutes.projects.new))}>
+                    <span className="mr-2">+</span>
+                    <span>New project</span>
+                  </CommandItem>
+                  <CommandItem onSelect={() => runCommand(() => onNavigate(AppRoutes.integrations.root))}>
+                    <span className="mr-2">+</span>
+                    <span>Add integration</span>
+                  </CommandItem>
+                </>
+              )}
             </CommandGroup>
             <CommandSeparator />
             <CommandGroup heading="Navigation">
@@ -98,126 +108,96 @@ function CommandPalette({
   );
 }
 
-function NotificationBadge({ count }: { count: number }) {
-  if (count === 0) return null;
-  return (
-    <span className="absolute -top-1 -right-1 flex size-4 items-center justify-center rounded-full bg-primary text-[10px] font-medium text-primary-foreground">
-      {count > 9 ? "9+" : count}
-    </span>
-  );
-}
-
-function Notifications() {
-  const { notifications, unreadCount, markAsRead, markAllAsRead } = useNotifications();
-  const displayNotifications = notifications.slice(0, 5);
-
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon" className="relative size-8">
-          <Bell className={unreadCount > 0 ? "size-4 text-primary" : "size-4"} />
-          <NotificationBadge count={unreadCount} />
-          <span className="sr-only">Notifications</span>
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-80">
-        <DropdownMenuLabel className="flex items-center justify-between">
-          Notifications
-          {unreadCount > 0 && (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-auto p-0 text-xs text-primary hover:text-primary/80"
-              onClick={(e) => {
-                e.preventDefault();
-                markAllAsRead();
-              }}
-            >
-              Mark all read
-            </Button>
-          )}
-        </DropdownMenuLabel>
-        <DropdownMenuSeparator />
-        {displayNotifications.length === 0 ? (
-          <div className="py-6 text-center text-sm text-muted-foreground">
-            No notifications
-          </div>
-        ) : (
-          displayNotifications.map((notification) => (
-            <DropdownMenuItem
-              key={notification.id}
-              className="flex cursor-pointer flex-col items-start gap-1 p-3"
-              onClick={() => markAsRead(notification.id)}
-            >
-              <div className="flex w-full items-start justify-between gap-2">
-                <span
-                  className={`text-sm font-medium ${
-                    !notification.read ? "text-foreground" : "text-muted-foreground"
-                  }`}
-                >
-                  {notification.title}
-                </span>
-                {!notification.read && (
-                  <div className="size-2 rounded-full bg-primary" />
-                )}
-              </div>
-              <span className="text-xs text-muted-foreground">
-                {notification.description}
-              </span>
-              <span className="text-xs text-muted-foreground/60">
-                {notification.time}
-              </span>
-            </DropdownMenuItem>
-          ))
-        )}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem asChild className="justify-center">
-          <Link to={AppRoutes.notifications} className="w-full text-center text-sm">
-            View all notifications
-          </Link>
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
 const themeOptions: { value: Theme; label: string; icon: ComponentType<{ className?: string }> }[] = [
   { value: "light", label: "Light", icon: Sun },
   { value: "dark", label: "Dark", icon: Moon },
   { value: "system", label: "System", icon: Monitor },
 ];
 
-function ThemeToggle() {
-  const { theme, resolvedTheme, setTheme } = useTheme();
-  const CurrentIcon = theme === "system" ? Monitor : resolvedTheme === "dark" ? Moon : Sun;
+function UserMenu() {
+  const { profile, logout } = useAuth();
+  const { data: currentUser } = useCurrentUser();
+  const { currentRole } = useOrg();
+  const { isImpersonating } = useImpersonation();
+
+  const displayName = isImpersonating
+    ? (currentUser?.name || "User")
+    : (currentUser?.name || profile?.name || "User");
+  const displayEmail = isImpersonating
+    ? currentUser?.email
+    : (currentUser?.email || profile?.email);
+  const avatarSrc = currentUser
+    ? currentUser.avatarUrl || undefined
+    : isImpersonating
+      ? undefined
+      : profile?.picture;
 
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon" className="size-8">
-          <CurrentIcon className="size-4" />
-          <span className="sr-only">Toggle theme</span>
+        <Button variant="ghost" size="icon" className="size-8 rounded-full" aria-label="User menu">
+          <AvatarWithBadge
+            src={avatarSrc}
+            name={displayName}
+            email={displayEmail}
+            size="md"
+            className="shrink-0"
+          />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        {themeOptions.map(({ value, label, icon: Icon }) => (
-          <DropdownMenuItem
-            key={value}
-            onClick={() => setTheme(value)}
-            className={theme === value ? "bg-accent" : ""}
-          >
-            <Icon className="mr-2 size-4" />
-            {label}
-          </DropdownMenuItem>
-        ))}
+      <DropdownMenuContent align="end" className="min-w-56">
+        <DropdownMenuLabel className="font-normal">
+          <div className="flex flex-col gap-1">
+            <p className="text-sm font-medium">{displayName}</p>
+            {currentRole && <RoleBadge role={currentRole} size="sm" />}
+            {displayEmail && (
+              <p className="text-xs text-muted-foreground">{displayEmail}</p>
+            )}
+          </div>
+        </DropdownMenuLabel>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem asChild>
+          <Link to={AppRoutes.profile.root}>
+            <User className="mr-2 size-4" />
+            My Profile
+          </Link>
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Theme</DropdownMenuLabel>
+        <ThemeToggleItems />
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onClick={logout} className="text-destructive">
+          <LogOut className="mr-2 size-4" />
+          Sign out
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+function ThemeToggleItems() {
+  const { theme, setTheme } = useTheme();
+
+  return (
+    <>
+      {themeOptions.map(({ value, label, icon: Icon }) => (
+        <DropdownMenuItem
+          key={value}
+          onClick={() => setTheme(value)}
+          className={theme === value ? "bg-accent" : ""}
+        >
+          <Icon className="mr-2 size-4" />
+          {label}
+        </DropdownMenuItem>
+      ))}
+    </>
   );
 }
 
 export function Header() {
   const navigate = useNavigate();
   const [commandOpen, setCommandOpen] = useState(false);
+  const { currentOrg } = useOrg();
 
   // Keyboard shortcut for command palette
   useEffect(() => {
@@ -258,8 +238,9 @@ export function Header() {
             </kbd>
           </Button>
 
-          <ThemeToggle />
-          <Notifications />
+          <NotificationPopover />
+          <TimezonePickerPopover orgTimezone={currentOrg?.timezone ?? "UTC"} />
+          <UserMenu />
         </div>
       </header>
 

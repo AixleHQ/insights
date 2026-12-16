@@ -5,8 +5,14 @@ class UserToolAccount < ApplicationRecord
     claude_code cursor windsurf github_copilot
     aider continue cody tabnine amazon_q
     openrouter_api anthropic_api openai_api gemini_api
+    codex gemini_cli kiro
+    otel
+    github gitlab bitbucket jira linear
+    bedrock_api
     custom
   ].freeze
+
+  CONNECTOR_TOOL_NAMES = %w[github gitlab bitbucket jira linear].freeze
 
   belongs_to :organization_membership
   has_one :user, through: :organization_membership
@@ -16,6 +22,7 @@ class UserToolAccount < ApplicationRecord
   validates :tool_name, uniqueness: { scope: :organization_membership_id, message: "account already exists for this membership" }
   validates :connection_state, inclusion: { in: %w[inactive active waiting_for_connection] }
   validates :connector_scope, inclusion: { in: %w[persona] }
+  validate :connector_identity_unique_in_organization, if: :connector_identity?
 
   before_validation :assign_scope, on: :create
   before_validation :assign_default_connection_state, on: :create
@@ -23,7 +30,7 @@ class UserToolAccount < ApplicationRecord
   encrypts :access_token
   encrypts :refresh_token
 
-  INGEST_TOOLS = %w[claude_code cursor].freeze
+  INGEST_TOOLS = %w[claude_code cursor codex gemini_cli kiro otel].freeze
 
   scope :active, -> { where(connection_state: "active") }
   scope :by_tool, ->(tool) { where(tool_name: tool) }
@@ -75,7 +82,32 @@ class UserToolAccount < ApplicationRecord
     token_expires_at < Time.current
   end
 
+  def connector_identity?
+    CONNECTOR_TOOL_NAMES.include?(tool_name) && external_user_id.present?
+  end
+
   private
+
+  def connector_identity_unique_in_organization
+    organization_id = organization_membership&.organization_id
+    return if organization_id.nil?
+
+    # GitHub logins are case-insensitive (matched with LOWER() at lookup); other ids are opaque.
+    same_identity = if tool_name == "github"
+      UserToolAccount.where("LOWER(user_tool_accounts.external_user_id) = ?", external_user_id.downcase)
+    else
+      UserToolAccount.where(external_user_id: external_user_id)
+    end
+
+    taken = same_identity.joins(:organization_membership)
+      .where(tool_name: tool_name)
+      .where(organization_memberships: { organization_id: organization_id })
+      .where.not(organization_membership_id: organization_membership_id)
+      .where.not(id: id)
+      .exists?
+
+    errors.add(:external_user_id, :already_linked, message: "is already linked to another member") if taken
+  end
 
   def assign_scope
     self.connector_scope = "persona"

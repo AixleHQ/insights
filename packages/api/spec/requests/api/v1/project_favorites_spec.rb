@@ -105,6 +105,75 @@ RSpec.describe "Api::V1::ProjectFavorites", type: :request do
       expect(json_data.first[:name]).to eq(project.name)
     end
 
+    it "includes the owning organization as { id, name }" do
+      create(:user_project_favorite, user: user, project: project)
+
+      authenticated_get "/api/v1/users/me/favorites", user: user
+
+      expect_success
+      expect(json_data.first[:organization]).to eq({ id: organization.id, name: organization.name })
+    end
+
+    it "returns favorites across organizations, each with its own organization" do
+      second_org = create(:organization)
+      create(:organization_membership, user: user, organization: second_org, role: "owner")
+      second_project = create(:project, organization: second_org, owner: nil)
+      create(:user_project_favorite, user: user, project: project)
+      create(:user_project_favorite, user: user, project: second_project)
+
+      authenticated_get "/api/v1/users/me/favorites", user: user
+
+      expect_success
+      orgs_by_project = json_data.to_h { |p| [ p[:id], p[:organization][:id] ] }
+      expect(orgs_by_project).to eq(project.id => organization.id, second_project.id => second_org.id)
+    end
+
+    it "returns organization: null for a personal project" do
+      personal = create(:project, :personal, owner: user)
+      create(:user_project_favorite, user: user, project: personal)
+
+      authenticated_get "/api/v1/users/me/favorites", user: user
+
+      expect_success
+      expect(json_data.first[:id]).to eq(personal.id)
+      expect(json_data.first).to have_key(:organization)
+      expect(json_data.first[:organization]).to be_nil
+    end
+
+    it "does not return a favorite from an organization the user has left" do
+      left_org = create(:organization)
+      membership = create(:organization_membership, user: user, organization: left_org, role: "owner")
+      left_project = create(:project, organization: left_org, owner: nil)
+      create(:user_project_favorite, user: user, project: left_project)
+      membership.delete
+
+      authenticated_get "/api/v1/users/me/favorites", user: user
+
+      expect_success
+      expect(json_data.map { |p| p[:id] }).not_to include(left_project.id)
+    end
+
+    it "loads organizations without an N+1" do
+      create(:user_project_favorite, user: user, project: project)
+      queries = ->(&blk) {
+        count = 0
+        counter = ->(*, payload) { count += 1 unless payload[:name] == "SCHEMA" || payload[:cached] }
+        ActiveSupport::Notifications.subscribed(counter, "sql.active_record", &blk)
+        count
+      }
+      authenticated_get "/api/v1/users/me/favorites", user: user # warm-up
+      baseline = queries.call { authenticated_get "/api/v1/users/me/favorites", user: user }
+
+      3.times do
+        org = create(:organization)
+        create(:organization_membership, user: user, organization: org, role: "owner")
+        create(:user_project_favorite, user: user, project: create(:project, organization: org, owner: nil))
+      end
+      with_more = queries.call { authenticated_get "/api/v1/users/me/favorites", user: user }
+
+      expect(with_more).to eq(baseline)
+    end
+
     it "excludes favorites for projects the user no longer has access to" do
       # Use a member-role user: only sees projects they have an explicit membership for
       member = create(:user)

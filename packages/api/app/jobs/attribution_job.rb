@@ -13,6 +13,7 @@ class AttributionJob
 
     batch_size = options["batch_size"] || DEFAULT_BATCH_SIZE
     min_confidence = options["min_confidence"] || MIN_CONFIDENCE
+    scope = scope_options(options)
 
     stats = { organizations_processed: 0, events_attributed: 0, errors: [] }
 
@@ -24,7 +25,7 @@ class AttributionJob
 
     organizations.find_each do |org|
       begin
-        attributed = attribute_organization_events(org, batch_size, min_confidence)
+        attributed = attribute_organization_events(org, batch_size, min_confidence, scope)
         stats[:organizations_processed] += 1
         stats[:events_attributed] += attributed
       rescue => e
@@ -39,17 +40,55 @@ class AttributionJob
 
   private
 
-  def attribute_organization_events(org, batch_size, min_confidence)
+  # The hourly run covers CorrelationService::LOOKBACK (7 days). Billing syncs backfill up to
+  # 90 days and their owner may join the org later, so a daily cron entry re-checks
+  # provider_sync events over a longer window via "lookback_days" + "ingest_channel" (AIX-830).
+  def scope_options(options)
+    scope = {}
+    scope[:since] = options["lookback_days"].to_i.days.ago if options["lookback_days"].present?
+    scope[:ingest_channel] = options["ingest_channel"] if options["ingest_channel"].present?
+    scope
+  end
+
+  def attribute_organization_events(org, batch_size, min_confidence, scope = {})
     org_threshold = OrganizationSetting.get(org, "min_attribution_confidence", default: min_confidence).to_f
 
-    result = Ai::CorrelationService.correlate_unattributed(
-      organization: org,
-      limit: batch_size,
-      min_confidence: org_threshold
-    )
+    result = with_organization_lock(org) do
+      run = AttributionRun.new(org)
+      run.start!
+      begin
+        Ai::CorrelationService.correlate_unattributed(
+          organization: org,
+          batch_size: batch_size,
+          min_confidence: org_threshold,
+          **scope
+        ).tap { |correlation| run.finish!(correlation) }
+      rescue StandardError => e
+        run.finish!({}, error: e.class.name)
+        raise
+      end
+    end
 
-    Rails.logger.info("[AttributionJob] Org #{org.slug}: Correlated #{result[:correlated]}, Failed #{result[:failed]}")
+    unless result
+      Rails.logger.info("[AttributionJob] Org #{org.slug}: previous run still in progress, skipped")
+      return 0
+    end
+
+    Rails.logger.info("[AttributionJob] Org #{org.slug}: Correlated #{result[:correlated]}, Failed #{result[:failed]}, " \
+                      "Projects correlated #{result[:projects_correlated]}")
 
     result[:correlated]
+  end
+
+  def with_organization_lock(org)
+    connection = ActiveRecord::Base.connection
+    key = connection.quote("attribution_job:#{org.id}")
+    return nil unless connection.select_value("SELECT pg_try_advisory_lock(hashtextextended(#{key}, 0))")
+
+    begin
+      yield
+    ensure
+      connection.select_value("SELECT pg_advisory_unlock(hashtextextended(#{key}, 0))")
+    end
   end
 end

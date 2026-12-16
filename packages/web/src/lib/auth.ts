@@ -81,7 +81,13 @@ export function getUserManager(): UserManager {
     });
 
     userManager.events.addSilentRenewError((error) => {
-      console.error("[Auth] Silent renew error:", error);
+      // Benign SSO idle-timeout is expected session end — log at debug, keep real
+      // failures (network/timeout) at error (AIX-858).
+      if (isDeadSessionError(error)) {
+        console.debug("[Auth] Silent renew ended (session expired):", error);
+      } else {
+        console.error("[Auth] Silent renew error:", error);
+      }
     });
 
     userManager.events.addUserLoaded((user) => {
@@ -101,17 +107,46 @@ export function getUserManager(): UserManager {
 }
 
 // Auth helper functions
+
+/** Legacy #212 email-session state; removed on first load, never read again. */
+const LEGACY_DIRECT_SESSION_KEY = "db90.auth.direct";
+const LEGACY_DIRECT_HINT_KEY = "db90.auth.direct-hint";
+
+/**
+ * Delete browser state left by the old password-grant (ROPC) email login so it is never
+ * read again. Safe to drop in a later release.
+ */
+export function purgeLegacyDirectSessionState(): void {
+  try {
+    window.sessionStorage.removeItem(LEGACY_DIRECT_SESSION_KEY);
+  } catch {
+    // storage unavailable — nothing to purge
+  }
+  try {
+    window.localStorage.removeItem(LEGACY_DIRECT_HINT_KEY);
+  } catch {
+    // storage unavailable — nothing to purge
+  }
+}
+
+// returnUrl round-trips through the OIDC `state` param so AuthCallback can
+// restore the page the user was trying to reach (e.g. an invitation link)
+// after the Keycloak redirect — React Router's own location.state cannot
+// survive that external round-trip.
+
+/** Google login: kc_idp_hint must match the IDP alias in Keycloak Admin → Identity Providers. */
 export async function login(returnUrl?: string): Promise<void> {
   const manager = getUserManager();
-  // kc_idp_hint must match the IDP alias in Keycloak Admin → Identity Providers
-  // returnUrl round-trips through the OIDC `state` param so AuthCallback can
-  // restore the page the user was trying to reach (e.g. an invitation link)
-  // after the Keycloak redirect — React Router's own location.state cannot
-  // survive that external round-trip.
   await manager.signinRedirect({
     extraQueryParams: { kc_idp_hint: "google-dbp" },
     state: returnUrl,
   });
+}
+
+/** Email/password login on the Keycloak-hosted login page (no IdP hint). */
+export async function loginWithEmail(returnUrl?: string): Promise<void> {
+  const manager = getUserManager();
+  await manager.signinRedirect({ state: returnUrl });
 }
 
 export async function loginCallback(): Promise<User> {
@@ -119,9 +154,11 @@ export async function loginCallback(): Promise<User> {
   if (signinRedirectCallbackInFlight) {
     return signinRedirectCallbackInFlight;
   }
-  signinRedirectCallbackInFlight = manager.signinRedirectCallback().finally(() => {
-    signinRedirectCallbackInFlight = null;
-  });
+  signinRedirectCallbackInFlight = manager
+    .signinRedirectCallback()
+    .finally(() => {
+      signinRedirectCallbackInFlight = null;
+    });
   return signinRedirectCallbackInFlight;
 }
 
@@ -255,72 +292,6 @@ export async function authFetch(
     ...options,
     headers,
   });
-}
-
-/**
- * Direct login with username and password (Resource Owner Password Grant)
- * Note: Requires Keycloak client to have "Direct Access Grants Enabled"
- */
-export async function directLogin(username: string, password: string): Promise<User> {
-  const tokenUrl = `${keycloakConfig.url}/realms/${keycloakConfig.realm}/protocol/openid-connect/token`;
-
-  const response = await fetch(tokenUrl, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-    },
-    body: new URLSearchParams({
-      grant_type: "password",
-      client_id: keycloakConfig.clientId,
-      username,
-      password,
-      scope: "openid profile email",
-    }),
-  });
-
-  if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}));
-    if (errorData.error === "invalid_grant") {
-      throw new Error("Invalid email or password");
-    }
-    throw new Error(errorData.error_description || "Authentication failed");
-  }
-
-  const tokenResponse = await response.json();
-
-  // Create a User object compatible with oidc-client-ts
-  const manager = getUserManager();
-
-  // Parse the ID token to get user info
-  const idTokenParts = tokenResponse.id_token.split(".");
-  const idTokenPayload = JSON.parse(atob(idTokenParts[1]));
-
-  const user = new User({
-    access_token: tokenResponse.access_token,
-    token_type: tokenResponse.token_type || "Bearer",
-    id_token: tokenResponse.id_token,
-    refresh_token: tokenResponse.refresh_token,
-    profile: {
-      sub: idTokenPayload.sub,
-      iss: idTokenPayload.iss,
-      aud: idTokenPayload.aud,
-      exp: idTokenPayload.exp,
-      iat: idTokenPayload.iat,
-      email: idTokenPayload.email,
-      name: idTokenPayload.name,
-      preferred_username: idTokenPayload.preferred_username,
-      email_verified: idTokenPayload.email_verified,
-      picture: idTokenPayload.picture,
-    },
-    expires_at: Math.floor(Date.now() / 1000) + tokenResponse.expires_in,
-    scope: tokenResponse.scope,
-    session_state: tokenResponse.session_state,
-  });
-
-  // Store the user in the UserManager
-  await manager.storeUser(user);
-
-  return user;
 }
 
 // Export types

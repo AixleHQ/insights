@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 class GithubSyncJob < ApplicationJob
+  include ConnectorActivityFanout
+
   queue_as :connectors
 
   # Recent commits pulled from the GitHub API during connector sync (matches GitLab sync window).
@@ -12,7 +14,6 @@ class GithubSyncJob < ApplicationJob
   end
 
   def perform(connector_id, action = "sync", options = {})
-    @sync_started_at = (Time.current if action.to_s == "sync")
     @options   = options.symbolize_keys
     delivery   = action == "webhook" ? WebhookDelivery.find_by(id: @options[:delivery_id]) : nil
     delivery&.mark_processing!
@@ -23,7 +24,12 @@ class GithubSyncJob < ApplicationJob
 
     case action
     when "sync"
-      sync_repositories
+      @sync_started_at = Time.current
+      @connector.update_column(:activity_sync_started_at, @sync_started_at)
+      ScmIdentityLearningJob.perform_async(@connector.organization_id)
+      fanned_out = sync_repositories
+      # When child jobs were enqueued, mark_synced! is deferred to the last one.
+      return if fanned_out
     when "refresh_token"
       refresh_token
     when "webhook"
@@ -47,8 +53,13 @@ class GithubSyncJob < ApplicationJob
 
   private
 
-  def sync_repositories
-    return unless @connector.sync_repositories?
+  # Fans out one GithubRepositoryActivitySyncJob per project-linked repo onto the
+  # capped :repo_activity queue; mark_synced! is deferred to the last child via a
+  # counter on the connector. Returns true when child jobs were enqueued.
+  # Passing fanout: false runs the inline backfill instead — used by the
+  # installation webhook, which needs history visible synchronously.
+  def sync_repositories(fanout: true)
+    return false unless @connector.sync_repositories?
 
     provider = Oauth::BaseProvider.for(@connector)
     repos = provider.fetch_repositories
@@ -57,7 +68,19 @@ class GithubSyncJob < ApplicationJob
       sync_repository(repo_data)
     end
 
+    return enqueue_activity_jobs(@connector) if fanout
+
     sync_recent_activity(provider)
+    false
+  end
+
+  def activity_job_class
+    GithubRepositoryActivitySyncJob
+  end
+
+  # GitHub only backfills repositories linked to a project.
+  def fanout_repository_scope(connector)
+    connector.repositories.where.not(project_id: nil)
   end
 
   def sync_repository(repo_data)
@@ -98,7 +121,7 @@ class GithubSyncJob < ApplicationJob
     when "pull_request"
       process_pull_request_event(payload)
     when "installation", "installation_repositories"
-      sync_repositories
+      sync_repositories(fanout: false)
     else
       Rails.logger.info("[GithubSyncJob] Ignoring webhook event: #{event_type}")
     end
@@ -111,8 +134,9 @@ class GithubSyncJob < ApplicationJob
     commits = payload["commits"] || []
     return if commits.empty?
 
-    member_by_email = load_member_by_email
-    commits.each { |commit| create_commit_event(repository, commit, member_by_email) }
+    resolver = commit_author_resolver
+    commits.each { |commit| create_commit_event(repository, commit, resolver) }
+    reattribute_if_learned(resolver)
   end
 
   def process_pull_request_event(payload)
@@ -124,18 +148,43 @@ class GithubSyncJob < ApplicationJob
     pr     = payload["pull_request"]
     action = payload["action"]
 
-    ToolEvent.create!(
+    # Same dedup key as GithubRepositoryActivitySyncJob: every delivery for a PR (and the periodic
+    # sync of it) updates one event instead of inserting another. A login is not an email, so the
+    # author resolves through the linked GitHub identity.
+    authors = Scm::AuthorResolver.build(
+      organization_id: @connector.organization_id, tool_name: "github", member_by_email: load_member_by_email
+    )
+    login = pr.dig("user", "login")
+    # A webhook has no commits, so it cannot reach the commit path (login -> commit email -> member)
+    # the repository sync uses. user_id is only written when it resolves here: a nil would wipe the
+    # attribution the sync already stored (ConnectorUpsert treats user_id as mutable).
+    author_id = authors.resolve(login, pr.dig("user", "id"))&.id
+
+    Scm::PullRequestUpsert.call(
+      repository:      repository,
+      ingest_channel:  "webhook",
+      user_resolution: "inferred",
+      unique_key:      "pr_number",
+      number:          pr["number"],
       organization_id: @connector.organization_id,
+      **(author_id ? { user_id: author_id } : {}),
+      project_id:      repository.project_id,
       tool_name:       "github",
       event_type:      "review",
-      occurred_at:     Time.parse(pr["updated_at"]),
+      occurred_at:     Scm::PullRequestUpsert.occurred_at(created_at: pr["created_at"], updated_at: pr["updated_at"]),
       metadata: {
         action:        action,
         pr_number:     pr["number"],
         pr_title:      pr["title"],
         pr_state:      pr["state"],
         repository_id: repository.id,
-        author:        pr.dig("user", "login")
+        author:        login,
+        url:           pr["html_url"],
+        created_at:    pr["created_at"],
+        merged_at:     pr["merged_at"],
+        closed_at:     pr["closed_at"],
+        additions:     pr["additions"],
+        deletions:     pr["deletions"]
       }
     )
   end
@@ -144,14 +193,24 @@ class GithubSyncJob < ApplicationJob
     @connector.repositories.find_by(external_id: external_id.to_s)
   end
 
+  # PR webhooks resolve a login through AuthorResolver, which still indexes members by email
+  # for the commit-identity fallback. Commit ingest uses CommitAuthorResolver instead.
   def load_member_by_email
     @connector.organization.members.index_by { |m| m.email.downcase }
+  end
+
+  def commit_author_resolver
+    Scm::CommitAuthorResolver.new(organization: @connector.organization)
+  end
+
+  def reattribute_if_learned(resolver)
+    ScmIdentityReattributionJob.perform_async(@connector.organization_id, "github") if resolver.learned_count.positive?
   end
 
   # Backfills recent commits for repositories linked to a project. Push webhooks still drive
   # live updates; this makes history visible immediately after linking a repo (GitLab parity).
   def sync_recent_activity(provider)
-    member_by_email = load_member_by_email
+    resolver = commit_author_resolver
 
     @connector.repositories.where.not(project_id: nil).find_each do |repository|
       next if repository.full_name.blank?
@@ -165,18 +224,22 @@ class GithubSyncJob < ApplicationJob
       commits.each do |commit|
         next if commit["timestamp"].blank?
 
-        upsert_commit_event(repository, commit, member_by_email)
+        upsert_commit_event(repository, commit, resolver)
       end
 
       repository.mark_synced!
     end
+    reattribute_if_learned(resolver)
   end
 
-  def upsert_commit_event(repository, commit, member_by_email)
+  def upsert_commit_event(repository, commit, resolver)
     author_email = commit.dig("author", "email")&.downcase
-    user = member_by_email[author_email] if author_email
+    author_login = commit.dig("author", "login")
+    user = resolver.resolve(email: author_email, login: author_login)
 
     ToolEvents::ConnectorUpsert.call(
+      ingest_channel:   "webhook",
+      user_resolution: "inferred",
       unique_key:       "sha",
       unique_value:     commit["id"],
       organization_id:  @connector.organization_id,
@@ -187,18 +250,21 @@ class GithubSyncJob < ApplicationJob
       event_type:       "commit",
       occurred_at:      Time.zone.parse(commit["timestamp"]),
       metadata:         {
-        sha:              commit["id"],
-        message:          commit["message"],
-        author_name:      commit.dig("author", "name"),
-        git_author_email: author_email,
-        url:              commit["url"]
+        sha:                commit["id"],
+        message:            commit["message"],
+        author_name:        commit.dig("author", "name"),
+        git_author_email:   author_email,
+        github_author_login: Scm::GithubAuthorIdentity.login_from(email: author_email, login: author_login),
+        github_author_id:   commit.dig("author", "github_id"),
+        url:                commit["url"]
       }
     )
   end
 
-  def create_commit_event(repository, commit, member_by_email = {})
+  def create_commit_event(repository, commit, resolver)
     author_email = commit.dig("author", "email")&.downcase
-    user = member_by_email[author_email] if author_email
+    author_login = commit.dig("author", "username")
+    user = resolver.resolve(email: author_email, login: author_login)
 
     ToolEvent.create!(
       organization_id: @connector.organization_id,
@@ -208,12 +274,16 @@ class GithubSyncJob < ApplicationJob
       tool_name:       "github",
       event_type:      "commit",
       occurred_at:     Time.parse(commit["timestamp"]),
+      **ToolEvents::CanonicalColumns.for(
+        ingest_channel: "webhook", user_id: user&.id, user_resolution: "inferred"
+      ),
       metadata: {
-        sha:              commit["id"],
-        message:          commit["message"],
-        author_name:      commit.dig("author", "name"),
-        git_author_email: author_email,
-        url:              commit["url"]
+        sha:                commit["id"],
+        message:            commit["message"],
+        author_name:        commit.dig("author", "name"),
+        git_author_email:   author_email,
+        github_author_login: Scm::GithubAuthorIdentity.login_from(email: author_email, login: author_login),
+        url:                commit["url"]
       }
     )
   end

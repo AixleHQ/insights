@@ -66,6 +66,7 @@ RSpec.describe OpenrouterTraceJob, type: :job do
       perform
 
       event = ToolEvent.last
+      expect(event).to have_attributes(ingest_channel: "otlp", schema_version: "v2")
       expect(event.tool_name).to eq("openrouter_api")
       expect(event.event_type).to eq("completion")
       expect(event.model).to eq("openai/gpt-4o")
@@ -91,6 +92,32 @@ RSpec.describe OpenrouterTraceJob, type: :job do
       expect(meta["provider_name"]).to eq("OpenAI")
       expect(meta["synced_from"]).to eq("otlp_webhook")
       expect(meta["reconciled"]).to be true
+    end
+
+    context "when the span carries a user.id (per-actor signal)" do
+      let(:otlp_payload) do
+        base = super()
+        attrs = base["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["attributes"]
+        attrs << { "key" => "user.id", "value" => { "stringValue" => "dev-42" } }
+        attrs << { "key" => "trace.metadata.email", "value" => { "stringValue" => "dev@acme.com" } }
+        base
+      end
+
+      it "stamps external_user_id and email so CorrelationService can attribute it" do
+        perform
+
+        meta = ToolEvent.last.metadata
+        expect(meta["external_user_id"]).to eq("dev-42")
+        expect(meta["email"]).to eq("dev@acme.com")
+      end
+    end
+
+    it "omits external_user_id/email when the span carries no actor signal" do
+      perform
+
+      meta = ToolEvent.last.metadata
+      expect(meta).not_to have_key("external_user_id")
+      expect(meta).not_to have_key("email")
     end
 
     it "computes duration_ms from span timestamps" do

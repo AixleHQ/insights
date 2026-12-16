@@ -165,9 +165,10 @@ RSpec.describe Oauth::BitbucketProvider, type: :service do
             id: 17,
             title: 'Improve CI visibility',
             state: 'MERGED',
+            created_on: '2026-04-20T09:00:00Z',
             updated_on: '2026-04-29T11:21:47Z',
             links: { html: { href: 'https://bitbucket.org/ws/repo/pull-requests/17' } },
-            author: { nickname: 'bbuser' }
+            author: { nickname: 'bbuser', account_id: '557058:abc', uuid: '{u-1}' }
           }
         ]
       }
@@ -187,9 +188,14 @@ RSpec.describe Oauth::BitbucketProvider, type: :service do
           id: 17,
           title: 'Improve CI visibility',
           state: 'MERGED',
+          created_at: '2026-04-20T09:00:00Z',
           updated_at: '2026-04-29T11:21:47Z',
+          merged_at: '2026-04-29T11:21:47Z',
+          closed_at: '2026-04-29T11:21:47Z',
           web_url: 'https://bitbucket.org/ws/repo/pull-requests/17',
-          author_username: 'bbuser'
+          author_username: 'bbuser',
+          author_account_id: '557058:abc',
+          author_uuid: '{u-1}'
         }
       ])
     end
@@ -243,7 +249,7 @@ RSpec.describe Oauth::BitbucketProvider, type: :service do
             message: 'Ship analytics',
             author: {
               raw: 'BB User <bb@example.com>',
-              user: { display_name: 'BB User' }
+              user: { display_name: 'BB User', account_id: '557058:abc-123', uuid: '{abc-123}' }
             },
             links: { html: { href: 'https://bitbucket.org/ws/repo/commits/abc123' } }
           },
@@ -275,10 +281,28 @@ RSpec.describe Oauth::BitbucketProvider, type: :service do
           "url" => 'https://bitbucket.org/ws/repo/commits/abc123',
           "author" => {
             "name" => 'BB User',
-            "email" => 'bb@example.com'
-          }
+            "email" => 'bb@example.com',
+            "account_id" => '557058:abc-123',
+            "uuid" => '{abc-123}'
+          },
+          "parent_count" => nil
         }
       ])
+    end
+
+    it 'normalizes the parent count from parents' do
+      stub_request(:get, 'https://api.bitbucket.org/2.0/repositories/ws/repo/commits/main')
+        .with(query: hash_including('page' => '1'))
+        .to_return(
+          status: 200,
+          body: { values: [ { hash: 'm1', date: '2026-04-29T11:21:47Z', message: 'Merged in x',
+                              author: { raw: 'BB <bb@example.com>' }, parents: [ { hash: 'a' }, { hash: 'b' } ] } ] }.to_json,
+          headers: { 'Content-Type' => 'application/json' }
+        )
+
+      result = provider.fetch_commits('ws', 'repo', branch: 'main', since: Time.zone.parse('2026-04-01T00:00:00Z'))
+
+      expect(result.first['parent_count']).to eq(2)
     end
 
     it 'stops at the first commit older than since and does not include newer commits that follow it' do
@@ -319,6 +343,64 @@ RSpec.describe Oauth::BitbucketProvider, type: :service do
       result = provider.fetch_commits('ws', 'repo', branch: 'main', since: Time.zone.parse('2026-04-01T00:00:00Z'))
 
       expect(result.map { |c| c["id"] }).to eq([ 'new111' ])
+    end
+  end
+
+  describe '#fetch_diffstat' do
+    it 'sums lines_added/lines_removed and counts changed files' do
+      stub_request(:get, %r{\Ahttps://api\.bitbucket\.org/2\.0/repositories/ws/repo/diffstat/abc123})
+        .to_return(
+          status: 200,
+          body: { values: [
+            { lines_added: 10, lines_removed: 2 },
+            { lines_added: 5, lines_removed: 1 }
+          ] }.to_json,
+          headers: { 'Content-Type' => 'application/json' }
+        )
+
+      result = provider.fetch_diffstat('ws', 'repo', 'abc123')
+
+      expect(result).to eq(additions: 15, deletions: 3, changed_files: 2, calls: 1)
+    end
+
+    it 'sums every page of a diffstat that spans more than one page (>100 files)' do
+      next_url = 'https://api.bitbucket.org/2.0/repositories/ws/repo/diffstat/abc123?page=2&pagelen=100'
+      stub_request(:get, 'https://api.bitbucket.org/2.0/repositories/ws/repo/diffstat/abc123')
+        .with(query: { 'pagelen' => '100' })
+        .to_return(status: 200, headers: { 'Content-Type' => 'application/json' },
+                   body: { values: Array.new(100) { { lines_added: 1, lines_removed: 0 } }, next: next_url }.to_json)
+      stub_request(:get, next_url)
+        .to_return(status: 200, headers: { 'Content-Type' => 'application/json' },
+                   body: { values: [ { lines_added: 7, lines_removed: 4 } ] }.to_json)
+
+      result = provider.fetch_diffstat('ws', 'repo', 'abc123')
+
+      expect(result).to eq(additions: 107, deletions: 4, changed_files: 101, calls: 2)
+    end
+
+    it 'marks the result lines_partial when pages remain after the page bound' do
+      stub_const('Oauth::BitbucketProvider::MAX_DIFFSTAT_PAGES', 1)
+      stub_request(:get, %r{\Ahttps://api\.bitbucket\.org/2\.0/repositories/ws/repo/diffstat/abc123})
+        .to_return(status: 200, headers: { 'Content-Type' => 'application/json' },
+                   body: { values: [ { lines_added: 3, lines_removed: 1 } ],
+                           next: 'https://api.bitbucket.org/2.0/repositories/ws/repo/diffstat/abc123?page=2' }.to_json)
+
+      result = provider.fetch_diffstat('ws', 'repo', 'abc123')
+
+      expect(result).to include(additions: 3, deletions: 1, lines_partial: true)
+    end
+
+    it 'raises on a blank sha without hitting the network' do
+      expect { provider.fetch_diffstat('ws', 'repo', '') }.to raise_error(ArgumentError)
+    end
+
+    it 'raises Oauth::BitbucketApiError on a non-success response' do
+      stub_request(:get, %r{\Ahttps://api\.bitbucket\.org/2\.0/repositories/ws/repo/diffstat/abc123})
+        .to_return(status: 500, body: '{}')
+
+      expect {
+        provider.fetch_diffstat('ws', 'repo', 'abc123')
+      }.to raise_error(Oauth::BitbucketApiError)
     end
   end
 

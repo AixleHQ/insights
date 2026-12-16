@@ -37,6 +37,14 @@ class ApplicationPolicy < ActionPolicy::Base
     org_member?(project.organization)
   end
 
+  def project_viewer?(project)
+    return false unless user && project
+    return false unless project.project_memberships.exists?(user_id: user.id, role: "viewer")
+    return true unless project.organization_project?
+
+    org_member?(project.organization)
+  end
+
   def project_admin?(project)
     project_owner?(project) # post-AIX-202: admin == owner; delegate to project_owner?
   end
@@ -57,6 +65,9 @@ class ApplicationPolicy < ActionPolicy::Base
   def project_can_edit?(project)
     return false unless user && project
     return true if project.personal? && project.owner_id == user.id
+    # Org owners are implicit project owners, so they can edit without a membership row (AIX-202)
+    return true if project.organization_project? && org_owner?(project.organization)
+
     membership = project.project_memberships.find_by(user: user)
     return false unless membership&.can_edit?
     return true unless project.organization_project?

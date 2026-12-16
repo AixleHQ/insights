@@ -21,6 +21,18 @@ FactoryBot.define do
       tool_name { 'cursor' }
     end
 
+    trait :codex do
+      tool_name { 'codex' }
+    end
+
+    trait :gemini_cli do
+      tool_name { 'gemini_cli' }
+    end
+
+    trait :otel do
+      tool_name { 'otel' }
+    end
+
     trait :github_copilot do
       tool_name { 'github_copilot' }
     end

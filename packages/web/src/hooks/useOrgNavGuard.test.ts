@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderHook } from "@testing-library/react";
-import { useOrgNavGuard } from "./useOrgNavGuard";
+import { useOrgNavGuard, expectOrgSwitchTo } from "./useOrgNavGuard";
 
 const mockNavigate = vi.fn();
 
@@ -59,5 +59,37 @@ describe("useOrgNavGuard", () => {
     rerender();
 
     expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it("does not navigate when the switch to the new org was announced", () => {
+    const { rerender } = renderHook(() => useOrgNavGuard("/projects"));
+
+    expectOrgSwitchTo("org-2");
+    mockCurrentOrgId = "org-2";
+    rerender();
+
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it("consumes the announcement so a later switch redirects again", () => {
+    const { rerender } = renderHook(() => useOrgNavGuard("/projects"));
+
+    expectOrgSwitchTo("org-2");
+    mockCurrentOrgId = "org-2";
+    rerender();
+    mockCurrentOrgId = "org-3";
+    rerender();
+
+    expect(mockNavigate).toHaveBeenCalledOnce();
+  });
+
+  it("still redirects when the announced org differs from the new one", () => {
+    const { rerender } = renderHook(() => useOrgNavGuard("/projects"));
+
+    expectOrgSwitchTo("org-9");
+    mockCurrentOrgId = "org-2";
+    rerender();
+
+    expect(mockNavigate).toHaveBeenCalledWith("/projects");
   });
 });

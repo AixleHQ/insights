@@ -72,7 +72,7 @@ export function InvitationAccept() {
   const { token } = useParams<{ token: string }>();
   const navigate = useNavigate();
   const { isAuthenticated, profile } = useAuth();
-  const { refreshOrganizations } = useOrg();
+  const { refreshOrganizations, acknowledgeWelcome } = useOrg();
   const acceptedInvitationStorageKey = token ? getAcceptedInvitationStorageKey(token) : null;
 
   const [isAccepting, setIsAccepting] = useState(false);
@@ -86,14 +86,18 @@ export function InvitationAccept() {
   });
   const [copiedInitCommand, setCopiedInitCommand] = useState(false);
 
-  const initCommand = useMemo(() => buildAixleInsightsInitCommand(), []);
-
   // Fetch invitation details
   const {
     data: invitation,
     isLoading,
     error,
   } = useInvitationByToken(token || "");
+
+  const orgId = invitation?.organization.id ?? "";
+  const initCommand = useMemo(
+    () => (orgId ? buildAixleInsightsInitCommand(orgId) : ""),
+    [orgId],
+  );
 
   const acceptInvitation = useAcceptInvitation();
 
@@ -110,12 +114,21 @@ export function InvitationAccept() {
       if (acceptedInvitationStorageKey) {
         window.sessionStorage.setItem(acceptedInvitationStorageKey, "true");
       }
-      setAcceptSuccess(true);
 
-      // Refresh org list and keep the accepted organization as current context.
-      void refreshOrganizations(acceptedOrganization?.id).catch((refreshError) => {
+      // Acknowledge first so welcomedAt is persisted before the org list re-fetch can
+      // overwrite it with a stale null value from the server.
+      if (acceptedOrganization?.id) {
+        await acknowledgeWelcome(acceptedOrganization.id).catch((ackError) => {
+          console.error("Failed to acknowledge organization welcome:", ackError);
+        });
+      }
+
+      // Refresh the org list before enabling Continue so the app never renders with a
+      // stale role / welcomedAt for the freshly joined org. A refresh failure is not fatal.
+      await refreshOrganizations(acceptedOrganization?.id).catch((refreshError) => {
         console.error("Failed to refresh organizations after invitation accept:", refreshError);
       });
+      setAcceptSuccess(true);
     } catch (err) {
       const message =
         err instanceof Error ? err.message : "Failed to accept invitation";
@@ -127,6 +140,8 @@ export function InvitationAccept() {
 
   // Determine the current state for rendering
   const isNotFound = error?.message?.includes("404") || error?.message?.includes("Not Found");
+  // Viewers are never tracked, so the "Link your AI tools" step is irrelevant to them.
+  const isViewerInvitation = invitation?.role === "viewer";
   const isExpired = invitation?.expired || invitation?.status === "expired";
   const isRevoked = invitation?.status === "revoked";
   const isAlreadyAccepted = invitation?.status === "accepted";
@@ -319,9 +334,10 @@ export function InvitationAccept() {
                     <span className="font-medium text-foreground">
                       {invitation?.organization.name}
                     </span>
-                    . Link your AI tools next so Aixle Insights can receive telemetry.
+                    .{!isViewerInvitation && " Link your AI tools next so Aixle Insights can receive telemetry."}
                   </CardDescription>
                 </div>
+                {!isViewerInvitation && (
                 <div className="rounded-lg border bg-muted/40 p-4 text-left space-y-3">
                   <p className="type-label text-foreground">Link your AI tools</p>
                   <p className="text-sm text-muted-foreground">
@@ -352,6 +368,7 @@ export function InvitationAccept() {
                     </Button>
                   </div>
                 </div>
+                )}
                 <Button size="lg" className="w-full" onClick={handleContinueToDashboard}>
                   Continue to dashboard
                   <ArrowRight className="ml-2 size-4" />

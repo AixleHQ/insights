@@ -56,7 +56,7 @@ function repoRoot() {
   try {
     return execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
   } catch {
-    fatal("Could not find repo root via `git rev-parse --show-toplevel`. Run this from inside the db90-rails worktree.");
+    fatal("Could not find repo root via `git rev-parse --show-toplevel`. Run this from inside the insights worktree.");
   }
 }
 

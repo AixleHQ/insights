@@ -3,7 +3,7 @@ require 'rails_helper'
 RSpec.describe OrganizationConnector, type: :model do
   describe 'constants' do
     it 'defines valid connector types' do
-      expect(OrganizationConnector::CONNECTOR_TYPES).to eq(%w[github gitlab bitbucket jira linear openrouter anthropic openai gemini slack github_copilot cursor])
+      expect(OrganizationConnector::CONNECTOR_TYPES).to eq(%w[github gitlab bitbucket jira linear openrouter anthropic openai gemini slack github_copilot cursor bedrock otel email_invoice aixle_flow])
     end
 
     it 'defines valid statuses' do
@@ -11,13 +11,218 @@ RSpec.describe OrganizationConnector, type: :model do
     end
 
     it 'defines multi-instance connector types' do
-      expect(OrganizationConnector::MULTI_INSTANCE_CONNECTOR_TYPES).to eq(%w[github gitlab bitbucket jira linear openrouter openai])
+      expect(OrganizationConnector::MULTI_INSTANCE_CONNECTOR_TYPES).to eq(%w[github gitlab bitbucket jira linear openrouter openai aixle_flow])
+    end
+  end
+
+  describe 'aixle_flow connector' do
+    it 'stores only the hash of its secret and exposes the plaintext once' do
+      connector = create(:organization_connector, :aixle_flow)
+
+      expect(connector.plaintext_token).to start_with('aixle_flow_')
+      expect(connector.token_hash).to eq(Digest::SHA256.hexdigest(connector.plaintext_token))
+      expect(connector.access_token).to be_nil
+      expect(described_class.find(connector.id).plaintext_token).to be_nil
+    end
+
+    it 'is not token bearing' do
+      expect(create(:organization_connector, :aixle_flow)).not_to be_token_bearing
+    end
+
+    describe '#aixle_flow_summary deployment fields' do
+      def connector_for(deployment)
+        create(:organization_connector, :aixle_flow, config: {
+          'flow_deployment_id' => deployment.id, 'flow_company_id' => 'company-1', 'flow_company_name' => 'Acme'
+        })
+      end
+
+      it 'returns the name and kind of a hosted and a self_hosted deployment' do
+        hosted = create(:flow_deployment, name: 'Hosted EU', kind: 'hosted')
+        self_hosted = create(:flow_deployment, name: 'Customer VPC', kind: 'self_hosted')
+
+        expect(connector_for(hosted).aixle_flow_summary).to include(deploymentName: 'Hosted EU', deploymentKind: 'hosted')
+        expect(connector_for(self_hosted).aixle_flow_summary).to include(deploymentName: 'Customer VPC', deploymentKind: 'self_hosted')
+      end
+
+      it 'still returns them after the deployment was disabled' do
+        deployment = create(:flow_deployment, name: 'Old one', kind: 'self_hosted')
+        connector = connector_for(deployment)
+        deployment.disable!
+
+        expect(connector.aixle_flow_summary).to include(deploymentName: 'Old one', deploymentKind: 'self_hosted')
+      end
+
+      it 'returns nil for both when the deployment row is gone, without raising' do
+        connector = create(:organization_connector, :aixle_flow)
+
+        expect(connector.aixle_flow_summary).to include(deploymentName: nil, deploymentKind: nil)
+      end
+
+      it 'never includes secret fields' do
+        deployment = create(:flow_deployment)
+        summary = connector_for(deployment).aixle_flow_summary
+
+        expect(summary.keys.map(&:to_s)).not_to include('secret_hash', 'secretHash', 'tokenHash', 'token_hash')
+        expect(summary.to_s).not_to include(deployment.secret_hash)
+      end
+    end
+
+    it 'requires the deployment and company in config' do
+      connector = build(:organization_connector, :aixle_flow, config: { 'flow_deployment_id' => SecureRandom.uuid })
+
+      expect(connector).not_to be_valid
+      expect(connector.errors[:config]).to include('flow_company_id is required')
+    end
+
+    it 'allows several aixle_flow connectors in one organization' do
+      organization = create(:organization)
+
+      expect {
+        create(:organization_connector, :aixle_flow, organization: organization)
+        create(:organization_connector, :aixle_flow, organization: organization)
+      }.not_to raise_error
+    end
+
+    context 'when the same deployment and company are connected twice' do
+      let(:config) { { 'flow_deployment_id' => SecureRandom.uuid, 'flow_company_id' => 'company-1', 'flow_company_name' => 'Acme' } }
+
+      before { create(:organization_connector, :aixle_flow, config: config) }
+
+      it 'rejects a second active connector in the same organization' do
+        existing = described_class.last
+
+        expect {
+          create(:organization_connector, :aixle_flow, organization: existing.organization, config: config)
+        }.to raise_error(ActiveRecord::RecordNotUnique)
+      end
+
+      it 'rejects a second active connector in another organization' do
+        expect {
+          create(:organization_connector, :aixle_flow, config: config)
+        }.to raise_error(ActiveRecord::RecordNotUnique)
+      end
+
+      it 'allows a new connector once the previous one is disconnected' do
+        described_class.last.update_columns(status: 'disconnected')
+
+        expect { create(:organization_connector, :aixle_flow, config: config) }.not_to raise_error
+      end
+    end
+
+    it 'does not authenticate the OTLP ingest with a Flow secret' do
+      connector = create(:organization_connector, :aixle_flow)
+
+      expect(described_class.find_by_ingest_token(connector.plaintext_token)).to be_nil
+    end
+  end
+
+  describe 'aixle_flow secrets' do
+    let(:connector) { create(:organization_connector, :aixle_flow) }
+    let(:secret) { connector.plaintext_token }
+
+    describe '.find_by_aixle_flow_secret' do
+      it 'finds the active connector by its secret' do
+        expect(described_class.find_by_aixle_flow_secret(secret)).to eq(connector)
+      end
+
+      it 'returns nil for blank, unknown and otel secrets' do
+        otel = create(:organization_connector, :otel)
+
+        expect(described_class.find_by_aixle_flow_secret(nil)).to be_nil
+        expect(described_class.find_by_aixle_flow_secret('aixle_flow_nope')).to be_nil
+        expect(described_class.find_by_aixle_flow_secret(otel.plaintext_token)).to be_nil
+      end
+
+      it 'returns nil once the connector is disconnected or inactive' do
+        secret
+        connector.update_columns(is_active: false)
+
+        expect(described_class.find_by_aixle_flow_secret(secret)).to be_nil
+      end
+
+      it 'accepts the grace secret for an hour and not after' do
+        old_secret = secret
+        connector.rotate_aixle_flow_secret!(old_secret)
+
+        travel_to(59.minutes.from_now) { expect(described_class.find_by_aixle_flow_secret(old_secret)).to eq(connector) }
+        travel_to(61.minutes.from_now) { expect(described_class.find_by_aixle_flow_secret(old_secret)).to be_nil }
+      end
+    end
+
+    describe '#rotate_aixle_flow_secret!' do
+      it 'moves the current hash to grace and returns a new secret' do
+        old_secret = secret
+        old_hash = connector.token_hash
+
+        new_secret = connector.rotate_aixle_flow_secret!(old_secret)
+
+        connector.reload
+        expect(new_secret).to start_with('aixle_flow_')
+        expect(connector.token_hash).to eq(Digest::SHA256.hexdigest(new_secret))
+        expect(connector.config['grace_token_hash']).to eq(old_hash)
+        expect(connector.config['rotated_token_hashes'].map { |h| h['token_hash'] }).to include(old_hash)
+      end
+
+      it 'keeps the same grace hash and drops the unreceived secret when rotated with the grace secret' do
+        old_secret = secret
+        old_hash = connector.token_hash
+        lost = connector.rotate_aixle_flow_secret!(old_secret)
+
+        recovered = connector.rotate_aixle_flow_secret!(old_secret)
+
+        connector.reload
+        expect(connector.config['grace_token_hash']).to eq(old_hash)
+        expect(described_class.find_by_aixle_flow_secret(lost)).to be_nil
+        expect(described_class.find_by_aixle_flow_secret(recovered)).to eq(connector)
+        expect(described_class.find_by_aixle_flow_secret(old_secret)).to eq(connector)
+      end
+
+      it 'raises after 5 rotations in an hour with a retry_after' do
+        token = secret
+        5.times { token = connector.rotate_aixle_flow_secret!(token) }
+
+        expect { connector.rotate_aixle_flow_secret!(token) }
+          .to raise_error(described_class::RotationLimitExceeded) { |e| expect(e.retry_after).to be_between(1, 3600) }
+      end
+
+      it 'counts only rotations inside the last hour' do
+        token = secret
+        5.times { token = connector.rotate_aixle_flow_secret!(token) }
+
+        travel_to(61.minutes.from_now) do
+          expect { connector.rotate_aixle_flow_secret!(token) }.not_to raise_error
+        end
+      end
+    end
+
+    describe '#disconnect_aixle_flow!' do
+      it 'clears the hash and grace, keeps them for attribution, and marks the connector disconnected' do
+        old_secret = secret
+        connector.rotate_aixle_flow_secret!(old_secret)
+
+        connector.disconnect_aixle_flow!
+
+        connector.reload
+        expect(connector.status).to eq('disconnected')
+        expect(connector.is_active).to be(false)
+        expect(connector.token_hash).to be_nil
+        expect(connector.config).not_to include('grace_token_hash', 'grace_token_expires_at')
+        expect(described_class.find_by_rejected_aixle_flow_secret(old_secret)).to eq([ connector, 'connector_disconnected' ])
+      end
+    end
+
+    describe '.find_by_rejected_aixle_flow_secret' do
+      it 'returns nil for a secret that never belonged to a connector' do
+        expect(described_class.find_by_rejected_aixle_flow_secret('aixle_flow_never')).to be_nil
+        expect(described_class.find_by_rejected_aixle_flow_secret(nil)).to be_nil
+      end
     end
   end
 
   describe 'associations' do
     it { should belong_to(:organization) }
     it { should have_many(:repositories).dependent(:destroy) }
+    it { should have_many(:billing_line_items).dependent(:nullify) }
   end
 
   describe 'validations' do
@@ -59,6 +264,13 @@ RSpec.describe OrganizationConnector, type: :model do
     it 'encrypts access_token' do
       connector = create(:organization_connector, access_token: 'secret_token')
       expect(connector.access_token).to eq('secret_token')
+    end
+  end
+
+  describe 'access_token normalization' do
+    it 'strips surrounding whitespace from a pasted key on assignment' do
+      connector = build(:organization_connector, connector_type: 'openai', access_token: "  sk-admin-abc123\n")
+      expect(connector.access_token).to eq('sk-admin-abc123')
     end
   end
 
@@ -175,6 +387,26 @@ RSpec.describe OrganizationConnector, type: :model do
     end
   end
 
+  describe '#bedrock?' do
+    it 'returns true for bedrock' do
+      expect(build(:organization_connector, :bedrock).bedrock?).to be true
+    end
+
+    it 'returns false for anthropic' do
+      expect(build(:organization_connector, connector_type: 'anthropic').bedrock?).to be false
+    end
+
+    it 'is org-scoped and single-instance' do
+      connector = build(:organization_connector, :bedrock)
+      expect(OrganizationConnector::SCOPE_BY_TYPE.fetch('bedrock')).to eq('org')
+      expect(connector.multi_instance?).to be false
+    end
+
+    it 'is not an ai_provider (no access_token, no OAuth flow)' do
+      expect(build(:organization_connector, :bedrock).ai_provider?).to be false
+    end
+  end
+
   describe '#tool_event_name' do
     it 'returns "github_copilot" for a Copilot connector' do
       expect(build(:organization_connector, :github_copilot).tool_event_name).to eq('github_copilot')
@@ -190,6 +422,10 @@ RSpec.describe OrganizationConnector, type: :model do
 
     it 'returns nil for a project management connector' do
       expect(build(:organization_connector, :jira).tool_event_name).to be_nil
+    end
+
+    it 'returns "bedrock_api" for a bedrock connector' do
+      expect(build(:organization_connector, :bedrock).tool_event_name).to eq('bedrock_api')
     end
   end
 
@@ -212,6 +448,17 @@ RSpec.describe OrganizationConnector, type: :model do
 
       expect(connector.synced_event_scope.count).to eq(1)
       expect(connector.synced_event_scope.pick(:tool_name)).to eq('linear')
+    end
+
+    it 'counts only OTLP-ingested events of the org for the push-based otel connector' do
+      connector = create(:organization_connector, :otel, organization: organization)
+      create(:tool_event, organization: organization, tool_name: 'claude_code', ingest_channel: 'otlp')
+      create(:tool_event, organization: organization, tool_name: 'cursor', ingest_channel: 'otlp')
+      create(:tool_event, organization: organization, tool_name: 'claude_code', ingest_channel: 'package')
+      create(:tool_event, organization: create(:organization), tool_name: 'claude_code', ingest_channel: 'otlp')
+
+      expect(connector.synced_event_count).to eq(2)
+      expect(connector.synced_event_last_occurred_at).to be_present
     end
 
     it 'returns none for connectors without a tool event mapping' do
@@ -278,6 +525,55 @@ RSpec.describe OrganizationConnector, type: :model do
       connector.mark_error!('boom')
       expect(connector.testing_started_at).to be_nil
     end
+
+    it 'collapses a raw HTML/Cloudflare 403 body into a short message' do
+      connector = create(:organization_connector)
+      html = 'HTTP 403: <!DOCTYPE html><html><head><title>Just a moment...</title></head>' \
+             '<body><script>challenge</script></body></html>'
+      connector.mark_error!(html)
+      expect(connector.last_error).to eq('HTTP 403 · vendor blocked the request')
+    end
+
+    it 'strips markup and caps plain-text errors' do
+      connector = create(:organization_connector)
+      connector.mark_error!("<b>Timeout</b>   contacting   vendor")
+      expect(connector.last_error).to eq('Timeout contacting vendor')
+    end
+  end
+
+  describe 'auth-revoked error kind' do
+    let(:connector) { create(:organization_connector, :anthropic) }
+
+    before { connector.mark_error!('HTTP 401 revoked', error_kind: OrganizationConnector::ERROR_KIND_AUTH_REVOKED) }
+
+    it 'is recorded by mark_error! with the kind' do
+      expect(connector.reload.auth_revoked?).to be(true)
+    end
+
+    it 'is not set by a plain mark_error!' do
+      connector.mark_error!('HTTP 500')
+      expect(connector.reload.auth_revoked?).to be(false)
+      expect(connector.config).not_to have_key('error_kind')
+    end
+
+    it 'preserves unrelated config keys' do
+      connector.update!(config: connector.config.merge('region' => 'eu'))
+      connector.mark_error!('HTTP 401', error_kind: 'auth_revoked')
+      expect(connector.reload.config['region']).to eq('eu')
+    end
+
+    {
+      mark_testing!: ->(c) { c.mark_testing! },
+      mark_connected!: ->(c) { c.mark_connected! },
+      mark_synced!: ->(c) { c.mark_synced! },
+      reactivate!: ->(c) { c.reactivate! }
+    }.each do |name, action|
+      it "is cleared by #{name}" do
+        action.call(connector)
+        expect(connector.reload.auth_revoked?).to be(false)
+        expect(connector.config).not_to have_key('error_kind')
+      end
+    end
   end
 
   describe '#mark_disconnected!' do
@@ -286,6 +582,19 @@ RSpec.describe OrganizationConnector, type: :model do
       connector.update_columns(testing_started_at: 1.hour.ago)
       connector.mark_disconnected!
       expect(connector.testing_started_at).to be_nil
+    end
+  end
+
+  describe '.generate_unique_inbox_token' do
+    it 'returns a 48-char hex token' do
+      expect(described_class.generate_unique_inbox_token).to match(/\A[0-9a-f]{48}\z/)
+    end
+
+    it 'never returns a token already assigned to another connector' do
+      existing = create(:organization_connector, :email_invoice).webhook_token
+      allow(SecureRandom).to receive(:hex).with(24).and_return(existing, "f" * 48)
+
+      expect(described_class.generate_unique_inbox_token).to eq("f" * 48)
     end
   end
 
@@ -353,6 +662,66 @@ RSpec.describe OrganizationConnector, type: :model do
     end
   end
 
+  describe '.stuck_testing / .reap_stuck_testing!' do
+    it 'selects only connectors testing past the stuck threshold' do
+      stuck = create(:organization_connector, status: 'testing')
+      stuck.update_columns(testing_started_at: 2.hours.ago)
+      fresh = create(:organization_connector, status: 'testing')
+      fresh.update_columns(testing_started_at: 5.minutes.ago)
+      create(:organization_connector, status: 'connected')
+
+      expect(described_class.stuck_testing).to contain_exactly(stuck)
+    end
+
+    it 'falls back to updated_at when testing_started_at is null' do
+      stuck = create(:organization_connector, status: 'testing')
+      stuck.update_columns(testing_started_at: nil, updated_at: 2.hours.ago)
+
+      expect(described_class.stuck_testing).to contain_exactly(stuck)
+    end
+
+    it 'flips stuck connectors to error with a timeout message and returns counts' do
+      stuck = create(:organization_connector, status: 'testing')
+      stuck.update_columns(testing_started_at: 2.hours.ago)
+
+      result = described_class.reap_stuck_testing!
+
+      expect(result).to eq(reaped: 1, failed: 0)
+      stuck.reload
+      expect(stuck.status).to eq('error')
+      expect(stuck.last_error).to match(/timed out/i)
+      expect(stuck.testing_started_at).to be_nil
+    end
+
+    it 'isolates a per-connector failure without aborting the sweep or raising (Rollbar noise guard)' do
+      good = create(:organization_connector, status: 'testing')
+      good.update_columns(testing_started_at: 2.hours.ago)
+      bad = create(:organization_connector, status: 'testing')
+      bad.update_columns(testing_started_at: 2.hours.ago)
+
+      relation = instance_double(ActiveRecord::Relation)
+      allow(described_class).to receive(:stuck_testing).and_return(relation)
+      allow(relation).to receive(:find_each).and_yield(bad).and_yield(good)
+      allow(bad).to receive(:mark_error!).and_raise(ActiveRecord::RecordInvalid.new(bad))
+
+      result = nil
+      expect { result = described_class.reap_stuck_testing! }.not_to raise_error
+      expect(result).to eq(reaped: 1, failed: 1)
+      expect(good.reload.status).to eq('error')
+    end
+
+    it 'leaves fresh testing and connected connectors untouched' do
+      fresh = create(:organization_connector, status: 'testing')
+      fresh.update_columns(testing_started_at: 5.minutes.ago)
+      connected = create(:organization_connector, status: 'connected')
+
+      described_class.reap_stuck_testing!
+
+      expect(fresh.reload.status).to eq('testing')
+      expect(connected.reload.status).to eq('connected')
+    end
+  end
+
   describe '#healthy?' do
     it 'is true for a freshly synced connected connector' do
       connector = create(:organization_connector, connector_type: 'anthropic', status: 'connected')
@@ -369,6 +738,253 @@ RSpec.describe OrganizationConnector, type: :model do
     it 'is false for a non-connected connector' do
       connector = create(:organization_connector, status: 'testing')
       expect(connector.healthy?).to be(false)
+    end
+  end
+
+  describe 'email-invoice ingest stats' do
+    let(:connector) { create(:organization_connector, :email_invoice) }
+
+    def create_invoice(source:, received_at:, message_id:)
+      connector.organization.provider_invoices.create!(
+        provider: "anthropic", message_id: message_id, received_at: received_at,
+        raw_status: "received", source: source, trust: "forwarded",
+        organization_connector: connector
+      )
+    end
+
+    it 'counts only inbound invoices, excluding self-tests' do
+      create_invoice(source: "inbound", received_at: Time.current, message_id: "<a@x>")
+      create_invoice(source: "inbound", received_at: 2.days.ago, message_id: "<b@x>")
+      create_invoice(source: "self_test", received_at: Time.current, message_id: "<t@x>")
+
+      expect(connector.invoice_count).to eq(2)
+    end
+
+    it 'counts inbound invoices received this month' do
+      create_invoice(source: "inbound", received_at: Time.current, message_id: "<now@x>")
+      create_invoice(source: "inbound", received_at: 2.months.ago, message_id: "<old@x>")
+
+      expect(connector.invoice_count_this_month).to eq(1)
+    end
+
+    it 'returns the most recent inbound received_at' do
+      latest = Time.current.change(usec: 0)
+      create_invoice(source: "inbound", received_at: latest, message_id: "<latest@x>")
+      create_invoice(source: "inbound", received_at: 3.days.ago, message_id: "<older@x>")
+
+      expect(connector.last_invoice_received_at).to be_within(1.second).of(latest)
+    end
+  end
+
+  describe 'org-scoped ingest token (AIX-788)' do
+    describe 'generation on create' do
+      it 'mints a token for a token-bearing connector and exposes the plaintext once' do
+        connector = create(:organization_connector, :otel)
+
+        expect(connector.token_hash).to be_present
+        expect(connector.plaintext_token).to start_with('aixle_otel_')
+        expect(connector.token_hash).to eq(Digest::SHA256.hexdigest(connector.plaintext_token))
+        expect(connector.access_token).to eq(connector.plaintext_token)
+      end
+
+      it 'does not mint a token for a non-token-bearing connector' do
+        connector = create(:organization_connector, :github)
+
+        expect(connector.token_hash).to be_nil
+        expect(connector.plaintext_token).to be_nil
+      end
+
+      it 'reloads without the plaintext — it is never recoverable after the request' do
+        connector = create(:organization_connector, :otel)
+
+        expect(OrganizationConnector.find(connector.id).plaintext_token).to be_nil
+      end
+    end
+
+    describe '.find_by_ingest_token' do
+      let!(:connector) { create(:organization_connector, :otel) }
+
+      it 'finds the connector the token belongs to' do
+        expect(described_class.find_by_ingest_token(connector.plaintext_token)).to eq(connector)
+      end
+
+      it 'returns nil for an unknown token' do
+        expect(described_class.find_by_ingest_token('aixle_otel_nope')).to be_nil
+      end
+
+      it 'returns nil for a blank token' do
+        expect(described_class.find_by_ingest_token(nil)).to be_nil
+        expect(described_class.find_by_ingest_token('')).to be_nil
+      end
+
+      it 'returns nil once the connector is disconnected' do
+        raw = connector.plaintext_token
+        connector.mark_disconnected!
+
+        expect(described_class.find_by_ingest_token(raw)).to be_nil
+      end
+    end
+
+    describe '#rotate_ingest_token!' do
+      it 'issues a new token and invalidates the previous one' do
+        connector = create(:organization_connector, :otel)
+        previous = connector.plaintext_token
+
+        connector.rotate_ingest_token!
+
+        expect(connector.plaintext_token).not_to eq(previous)
+        expect(described_class.find_by_ingest_token(previous)).to be_nil
+        expect(described_class.find_by_ingest_token(connector.plaintext_token)).to eq(connector)
+      end
+    end
+
+    describe '#token_bearing?' do
+      it 'is true for otel and false for every other type' do
+        expect(build(:organization_connector, :otel).token_bearing?).to be(true)
+        expect(build(:organization_connector, :github).token_bearing?).to be(false)
+        expect(build(:organization_connector, :openrouter).token_bearing?).to be(false)
+      end
+    end
+  end
+  describe 'ingest token history (AIX-840)' do
+    let(:connector) { create(:organization_connector, :otel) }
+
+    it 'keeps only the last 5 rotated hashes and never the raw token' do
+      hashes = [ connector.token_hash ]
+      6.times do
+        connector.rotate_ingest_token!
+        hashes << connector.token_hash
+      end
+
+      stored = connector.reload.config['rotated_token_hashes'].map { |h| h['token_hash'] }
+      expect(stored).to eq(hashes[1..-2].last(5))
+      expect(connector.config.to_json).not_to include(connector.plaintext_token.to_s)
+    end
+
+    it 'finds the connector for a rotated token but not for the current one' do
+      old_token = connector.plaintext_token
+      connector.rotate_ingest_token!
+
+      expect(described_class.find_by_rejected_token(old_token)).to eq([ connector, 'rotated_token' ])
+      expect(described_class.find_by_rejected_token(connector.plaintext_token)).to be_nil
+    end
+  end
+
+  describe '#record_rejection! / #rejection_summary' do
+    around do |example|
+      original_cache = Rails.cache
+      Rails.cache = ActiveSupport::Cache::MemoryStore.new
+      example.run
+    ensure
+      Rails.cache = original_cache
+    end
+
+    let(:connector) { create(:organization_connector, :aixle_flow) }
+
+    it 'is nil when nothing was rejected' do
+      expect(connector.rejection_summary).to be_nil
+    end
+
+    it 'counts every rejection inside the write window and reports the most recent reason' do
+      connector.record_rejection!('chunk_rejected: first')
+      connector.record_rejection!('payload_too_large')
+      connector.record_rejection!('chunk_rejected: last')
+
+      expect(connector.rejection_summary).to include(count: 3, reason: 'chunk_rejected: last')
+      expect(connector.reload.config['rejected_count']).to eq(1)
+    end
+
+    it 'reads the increment counter raw, as a Redis store only returns it that way' do
+      # Named via stub_const: an anonymous store class has a nil name, which cache instrumentation cannot underscore.
+      redis_like = stub_const('RedisLikeMemoryStore', Class.new(ActiveSupport::Cache::MemoryStore) do
+        def read(name, options = nil)
+          return nil if name.to_s.include?('rejected_pending') && !options&.dig(:raw)
+
+          super
+        end
+      end)
+      Rails.cache = redis_like.new
+
+      3.times { connector.record_rejection!('rate_limited') }
+
+      expect(connector.rejection_summary).to include(count: 3)
+    end
+
+    it 'keeps adding after the window and survives a fresh instance' do
+      3.times { connector.record_rejection!('rate_limited') }
+      travel_to(2.minutes.from_now) { connector.record_rejection!('chunk_rejected: later') }
+
+      summary = described_class.find(connector.id).rejection_summary
+      expect(summary).to include(count: 4, reason: 'chunk_rejected: later')
+    end
+
+    it 'falls back to the persisted config when the cache is cold' do
+      connector.record_rejection!('payload_too_large')
+      Rails.cache.clear
+
+      expect(described_class.find(connector.id).rejection_summary).to include(count: 1, reason: 'payload_too_large')
+    end
+  end
+
+  describe "#record_skipped! / #skipped_summary (FLOW-358)" do
+    around do |example|
+      original = Rails.cache
+      Rails.cache = ActiveSupport::Cache::MemoryStore.new
+      example.run
+    ensure
+      Rails.cache = original
+    end
+
+    let(:connector) { create(:organization_connector, :aixle_flow) }
+
+    it "is nil when nothing was skipped" do
+      expect(connector.skipped_summary).to be_nil
+    end
+
+    it "adds the record count of every call and keeps the latest reason" do
+      connector.record_skipped!("unsupported_runtime: grok", 3)
+      connector.record_skipped!("unsupported_runtime: copilot_cli", 2)
+
+      expect(connector.skipped_summary).to include(count: 5, reason: "unsupported_runtime: copilot_cli")
+      expect(connector.skipped_summary[:lastSkippedAt]).to be_present
+    end
+
+    it "survives a cold cache and is kept apart from rejections" do
+      connector.record_skipped!("unsupported_format: grok", 4)
+      Rails.cache.clear
+
+      reloaded = described_class.find(connector.id)
+      expect(reloaded.skipped_summary).to include(count: 4, reason: "unsupported_format: grok")
+      expect(reloaded.rejection_summary).to be_nil
+      expect(reloaded.config).to include("skipped_count" => 4)
+    end
+
+    it "ignores a zero count" do
+      connector.record_skipped!("unsupported_runtime: grok", 0)
+
+      expect(connector.skipped_summary).to be_nil
+    end
+  end
+
+  describe "#record_rejection! (FLOW-fix)" do
+    around do |example|
+      original = Rails.cache
+      Rails.cache = ActiveSupport::Cache::MemoryStore.new
+      example.run
+      Rails.cache = original
+    end
+
+    it "never writes back a stale copy of config" do
+      connector = create(:organization_connector, :aixle_flow)
+      stale = described_class.find(connector.id)
+      connector.update_columns(config: connector.config.merge("grace_token_hash" => "fresh"))
+
+      stale.record_rejection!("records_rejected: x")
+
+      config = connector.reload.config
+      expect(config).to include("grace_token_hash" => "fresh", "rejected_count" => 1,
+                                "last_reject_reason" => "records_rejected: x")
+      expect(stale.rejection_summary).to include(count: 1, reason: "records_rejected: x")
     end
   end
 end

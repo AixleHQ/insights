@@ -10,7 +10,7 @@ import type { IntegrationProvider, ProviderInfo } from "@/lib/providers";
 import { useCallback } from "react";
 
 type Category = ProviderInfo["category"];
-const CATEGORIES: Category[] = ["code", "project", "ai", "design", "communication"];
+const CATEGORIES: Category[] = ["code", "project", "ai", "design", "billing", "communication"];
 
 const providersByCategory: Record<"all" | Category, ProviderInfo[]> = {
   all: availableProviders,
@@ -18,6 +18,7 @@ const providersByCategory: Record<"all" | Category, ProviderInfo[]> = {
   project: availableProviders.filter((p) => p.category === "project"),
   ai: availableProviders.filter((p) => p.category === "ai"),
   design: availableProviders.filter((p) => p.category === "design"),
+  billing: availableProviders.filter((p) => p.category === "billing"),
   communication: availableProviders.filter((p) => p.category === "communication"),
 };
 

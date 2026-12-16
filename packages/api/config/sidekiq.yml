@@ -11,11 +11,17 @@
   - [ai, 3]
   - [connectors, 2]
   - [exports, 2]
+  # repo_activity is drained by the repo_activity Sidekiq capsule (see sidekiq_capsules.rb)
   - [maintenance, 1]
 
 # Environment-specific settings
 development:
   :concurrency: 2
 
+# Production uses 10 threads here. config/initializers/sidekiq_capsules.rb adds
+# a repo_activity capsule (3 threads) and a tool_event_exports capsule
+# (TOOL_EVENT_EXPORT_CONCURRENCY threads, default 2) in the same process (15 total).
+# The Sidekiq task must set RAILS_MAX_THREADS >= 15; database.yml sizes the
+# connection pool from that env and defaults to 5 when it is unset.
 production:
   :concurrency: 10

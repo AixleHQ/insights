@@ -38,9 +38,44 @@ export function formatDistanceToNow(date: string | Date | undefined | null): str
   if (diffSec < 60) return "just now";
   if (diffMin < 60) return `${diffMin}m ago`;
   if (diffHour < 24) return `${diffHour}h ago`;
-  if (diffDay < 7) return `${diffDay}d ago`;
+  if (diffDay < 14) return `${diffDay}d ago`;
   if (diffDay < 30) return `${Math.floor(diffDay / 7)}w ago`;
-  return target.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+
+  const dateOpts: Intl.DateTimeFormatOptions = { month: "short", day: "numeric" };
+  if (target.getFullYear() !== now.getFullYear()) {
+    dateOpts.year = "numeric";
+  }
+  return target.toLocaleDateString("en-US", dateOpts);
+}
+
+/**
+ * Derive a repository name and full_name from a git remote URL. Supports both
+ * https (`https://host/org/repo.git`) and scp-like ssh (`git@host:org/repo.git`)
+ * forms. `fullName` is "org/repo"; `name` is the last path segment.
+ * Returns null when no repo segment can be parsed.
+ */
+export function parseGitRemoteUrl(remote: string): { name: string; fullName: string } | null {
+  const trimmed = remote.trim().replace(/\.git$/i, "").replace(/\/+$/, "");
+  if (!trimmed) return null;
+
+  // Strip protocol/host: everything after the host becomes the path.
+  let path = trimmed;
+  const scpMatch = trimmed.match(/^[^@/]+@[^:]+:(.+)$/); // git@host:org/repo
+  if (scpMatch) {
+    path = scpMatch[1];
+  } else {
+    const withoutScheme = trimmed.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "");
+    const firstSlash = withoutScheme.indexOf("/");
+    if (firstSlash === -1) return null;
+    path = withoutScheme.slice(firstSlash + 1);
+  }
+
+  const segments = path.split("/").filter(Boolean);
+  if (segments.length === 0) return null;
+
+  const name = segments[segments.length - 1];
+  const fullName = segments.slice(-2).join("/");
+  return { name, fullName };
 }
 
 /**
@@ -92,13 +127,21 @@ const TOOL_NAME_MAP: Record<string, string> = {
   "openai_api": "OpenAI API",
   "openrouter_api": "OpenRouter API",
   "gemini_api": "Gemini API",
-  // Pre-staged for AIX-509 (Bedrock connector); not yet in ToolEvent::TOOL_NAMES.
-  "bedrock_api": "Bedrock API",
+  "bedrock_api": "Amazon Bedrock",
+  "codex": "Codex",
+  "gemini_cli": "Gemini CLI",
+  "gemini-cli": "Gemini CLI",
+  "kiro": "Kiro",
+  "grok": "Grok",
+  "antigravity": "Antigravity",
+  "copilot_cli": "Copilot CLI",
   "anthropic": "Anthropic",
   "anthropic_api": "Anthropic API",
   "jira": "Jira",
   "linear": "Linear",
   "custom": "Custom",
+  // Provider / source for Aixle Flow rows (billing `by_provider`, provider filter).
+  "aixle_flow": "Aixle Flow",
 };
 
 /**
@@ -122,14 +165,75 @@ export function toEventRow(e: ToolEvent) {
     attribution: e.attribution,
     risk_level: e.riskLevel,
     cost_usd: e.costUsd,
-    token_count: (e.inputTokens || 0) + (e.outputTokens || 0),
+    cost_basis: e.costBasis,
+    // Both counts unknown (NULL) stays unknown instead of summing to 0.
+    token_count:
+      e.inputTokens == null && e.outputTokens == null ? null : (e.inputTokens || 0) + (e.outputTokens || 0),
     created_at: e.occurredAt || e.createdAt,
     user: e.user ? { email: e.user.email, name: e.user.name, avatarUrl: e.user.avatarUrl } : undefined,
     suggested_user: e.suggestedUser ? { email: e.suggestedUser.email, name: e.suggestedUser.name, avatarUrl: e.suggestedUser.avatarUrl } : null,
+    unmatched_author: e.unmatchedAuthor ?? null,
     project: e.project ? { name: e.project.name } : undefined,
     project_id: e.project?.id,
+    repository: e.repository
+      ? { id: e.repository.id, name: e.repository.name, fullName: e.repository.fullName }
+      : null,
     model: e.model,
+    ingest_channel: e.ingestChannel,
   };
+}
+
+const UNKNOWN_INITIALS = "U";
+
+// Solid chart fills — /20 tints read as grey on the dark sidebar and failed QA's
+// "initials on colored circle" check.
+const AVATAR_CHART_FALLBACK_CLASSES = [
+  "bg-chart-1 text-white",
+  "bg-chart-2 text-white",
+  "bg-chart-3 text-white",
+  "bg-chart-4 text-white",
+  "bg-chart-5 text-white",
+] as const;
+
+/** Figma default: neutral grey circle when no photo. */
+export const AVATAR_MUTED_FALLBACK_CLASS = "bg-muted text-muted-foreground";
+
+/**
+ * Generate 2-character initials from a display name or email prefix.
+ */
+export function getInitials(name?: string | null, email?: string): string {
+  if (name) {
+    return name
+      .split(" ")
+      .map((w) => w[0])
+      .filter(Boolean)
+      .join("")
+      .toUpperCase()
+      .slice(0, 2);
+  }
+  return email?.slice(0, 2).toUpperCase() ?? UNKNOWN_INITIALS;
+}
+
+export type AvatarFallbackTone = "muted" | "chart";
+
+/**
+ * Initials fallback circle classes.
+ * - `chart` (default): stable hashed chart-token colors (AIX-134 AC)
+ * - `muted`: single grey tone when a surface needs a neutral fallback
+ */
+export function avatarFallbackClass(
+  seed?: string | null,
+  tone: AvatarFallbackTone = "chart",
+): string {
+  if (tone === "muted") return AVATAR_MUTED_FALLBACK_CLASS;
+
+  const value = seed?.trim() || UNKNOWN_INITIALS;
+  let hash = 0;
+  for (let i = 0; i < value.length; i++) {
+    hash = (hash * 31 + value.charCodeAt(i)) | 0;
+  }
+  const index = Math.abs(hash) % AVATAR_CHART_FALLBACK_CLASSES.length;
+  return AVATAR_CHART_FALLBACK_CLASSES[index];
 }
 
 /**
@@ -152,6 +256,14 @@ export function organizationMemberUserId(member: {
  * Humanize a tool name for display
  * Converts snake_case/kebab-case to Title Case with proper casing for known tools
  */
+/**
+ * True for an event received from Aixle Flow: the partner ingest channel, whether Flow sent its own
+ * usage record or relayed the agent's telemetry.
+ */
+export function isFlowEvent(ingestChannel: string | null | undefined): boolean {
+  return ingestChannel === "partner";
+}
+
 export function humanizeToolName(toolName: string | undefined | null): string {
   if (!toolName) return "Unknown Tool";
 
@@ -168,21 +280,23 @@ export function humanizeToolName(toolName: string | undefined | null): string {
     .replace(/\b\w/g, (char) => char.toUpperCase());
 }
 
-const TOOL_COLOR_MAP: Record<string, string> = {
-  claude_code: "var(--color-warning)",
-  "claude-code": "var(--color-warning)",
-  github_copilot: "#7EC4FD",
-  "github-copilot": "#7EC4FD",
-  github: "#7EC4FD",
-  cursor: "#AD96FF",
-  aider: "hsl(142 71% 45%)",
-  windsurf: "hsl(199 89% 48%)",
-  cody: "hsl(339 90% 51%)",
-  other: "hsl(220 9% 46%)",
-};
+// Series colors follow the Chart Color System (provider hue, model-tier shade) — see
+// lib/chart-colors.ts. Re-exported here so existing `@/lib/utils` imports keep working.
+export { getToolColor } from "./chart-colors";
 
-export function getToolColor(toolName: string | undefined | null): string {
-  if (!toolName) return "hsl(220 9% 46%)";
-  const normalized = toolName.toLowerCase().trim();
-  return TOOL_COLOR_MAP[normalized] ?? "hsl(220 9% 46%)";
+/**
+ * Color for a model series. Models are shades of their provider's hue; pass every model shown
+ * in the same chart as `visibleModels` so two versions of one tier get distinct shades.
+ */
+export { getModelColor as getSeriesColor } from "./chart-colors";
+
+// Only allow http/https URLs to prevent javascript: / data: XSS via user-controlled hrefs.
+export function isSafeUrl(url: string | null | undefined): url is string {
+  if (!url) return false;
+  try {
+    const { protocol } = new URL(url);
+    return protocol === "https:" || protocol === "http:";
+  } catch {
+    return false;
+  }
 }

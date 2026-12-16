@@ -2,6 +2,7 @@
 
 > **Audience:** db90 engineers extending the ingest path beyond the current `chat` + `completion` coverage. Companion to [`TOKENS.md`](TOKENS.md) (the May-2026 baseline) and [`DATA-CURRENT.md`](DATA-CURRENT.md) (the validated "what we capture today" view, produced by AIX-235).
 > **Source ticket:** AIX-233.
+> **Research trail:** [`internal design notes`](internal design notes) — 13 WebSearch queries + 3 official-docs WebFetches, dated 2026-05-21.
 >
 > This document maps **what Cursor exposes about AI-assisted activity**, across every surface we identified, so the gap-analysis triage in AIX-235 can compare it against what the db90 CLI actually ingests.
 >
@@ -431,7 +432,8 @@ The single biggest unmonitored surface. 20+ lifecycle events; each hook is a chi
 | **Granularity knobs** | Per-event opt-in (declare only the events you want). Hook can return `permission: "allow" | "deny" | "ask"` to gate execution. |
 | **Common input fields** (every hook) | `conversation_id`, `generation_id`, `model`, `hook_event_name`, `cursor_version`, `workspace_roots`, `user_email`, `transcript_path`. |
 | **Lifecycle events that would emit db90-relevant signal** (selected) | `sessionStart`, `sessionEnd` (session boundaries + reason); `preToolUse` / `postToolUse` (every tool call); `beforeShellExecution` / `afterShellExecution` (shell commands incl. `git commit`); `beforeMCPExecution` / `afterMCPExecution` (MCP traffic — see §2.6); `afterFileEdit` (file edits); `beforeSubmitPrompt` (every prompt **before** redaction — out of scope per epic); `afterAgentResponse` (response text — out of scope); `afterAgentThought` (extended-thinking blocks); `subagentStart` / `subagentStop` (Task tool dispatch); `preCompact` (context-window compaction); `stop` (loop ends). |
-| **Fields read by db90-cursor today** | **None** for ingest. CUR-V13 ships `install:hooks-feasibility` / `verify:hooks-feasibility` to log redacted hook stdin to `~/.cursor/db90-hooks-feasibility.ndjson` (verification only). |
+| **Undocumented token fields (AIX-753, live-verified 2026-09-04)** | `stop` and `afterAgentResponse` **also carry real `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `model_id`, `model_params`** — not listed anywhere in Cursor's own published hooks docs at time of writing, confirmed by installing a real capture hook against a live Cursor 3.19.7 session. See `docs/data-pipeline/CURSOR-HOOKS-SPEND-OTEL-SPIKE.md` for the full investigation and captured payload. |
+| **Fields read by db90-cursor today** | Two independent paths, shipped separately, living in different parts of the repo entirely: (1) **JSON-push** (`aixle-insights init --hooks`, AIX-286, part of the `@aixle/insights` npm package) — `sessionEnd`/`postToolUse` → redacted queue → `POST /api/v1/ingest/events`; carries resolved `model` but hardcodes `tokens_in: 0, tokens_out: 0, cost_usd: 0` (`cursor-hooks-mapper.ts:85-87` — the real token fields above are not read by this path). (2) **OTLP** (`.cursor/scripts/cursor-otel-hook.py`, AIX-753, a standalone script — deliberately *not* part of the npm package, registered as a project-relative path in `.cursor/hooks.json`) — `stop` only → a hand-built OTLP/HTTP+JSON log record → `POST /api/v1/otel/logs` → `OtelEvents::CursorEventBuilder`; this path *does* read the real token fields, and `ToolEvents::Upsert#enrich_cost!` computes `cost_usd` server-side from them. The two paths are independent and unreconciled — no dedup exists between them. |
 | **JSON payload example** (`sessionEnd` hook stdin, anonymized) | See below. |
 
 ```json
@@ -687,15 +689,15 @@ The mapper produces a `Db90Payload` object (`packages/tools/db90-cursor/src/mapp
 
 ## 5. Hidden / undocumented findings
 
-Every entry below is supported by the research search trail.
+Every entry below is supported by the search trail in [`cursor-research-notes.md`](internal design notes).
 
 ### 5.1 Separate `~/.cursor/ai-tracking/ai-code-tracking.db` SQLite store
 
 Confirmed by community discovery during the `state.vscdb` schema query. This is a **second** SQLite database under the Cursor user directory, distinct from the workspaceStorage / globalStorage `state.vscdb` files the current `cursor-reader.ts` enumerates (`findStateVscDbs`, `findCursorDbs`). Schema not documented anywhere we could find. Hypothesis: per-suggestion / per-acceptance log that backs the AI Code Tracking API's on-device signature index. **Recommended next step:** open the DB read-only on a developer laptop and inspect tables.
 
-### 5.2 Cursor Hooks 1.7+ — richest unmonitored surface
+### 5.2 Cursor Hooks 1.7+ — no longer unmonitored (AIX-286, AIX-753)
 
-20+ lifecycle events, each emitting structured JSON with `conversation_id`, `generation_id`, `model`, `tool_name`, `duration_ms`, `cursor_version`, `workspace_roots`, `user_email`. The current CLI installs no hook executable. A db90-installed hook (or a doc nudging engineers to register one) would deliver **per-turn** signal that today's `dailyStats` row flattens into a daily count. The `model` field in hook input would also resolve the Auto-mode opacity gap (§5.4).
+**Superseded.** As of AIX-286 the CLI installs a hook executable (`aixle-insights init --hooks`) delivering per-turn `sessionEnd`/`postToolUse` signal, resolving the Auto-mode opacity gap (§5.4) via `model`. As of AIX-753 a second, independent OTLP-based hook (`.cursor/scripts/cursor-otel-hook.py` — a standalone script, not part of the npm package, registered as a project-relative path in `.cursor/hooks.json`) additionally reads real per-turn token counts off `stop` (§2.11's "Undocumented token fields" row) — the last major gap this section originally flagged (no usage/spend signal from hooks) is closed for tokens, though still not for a vendor-supplied dollar figure. See `docs/data-pipeline/CURSOR-HOOKS-SPEND-OTEL-SPIKE.md` for the full investigation.
 
 ### 5.3 `cursorDiskKV` v3 schema — per-session granularity
 
@@ -774,3 +776,4 @@ All accessed 2026-05-21 unless noted.
 - `packages/tools/db90-cursor/src/mapper.ts` (esp. the line-cost model lines 86-96, the daily-stats mapper lines 164-222, the recent-commit mapper lines 228-283, the model-keyed fallback lines 204-219, the `event_type` tag at line 259)
 - `packages/tools/db90-cursor/src/sync.ts` (orchestration; per-driver pricing lines 28-29)
 - `docs/data-pipeline/TOKENS.md` — baseline this doc deepens
+- `internal design notes` — audit trail

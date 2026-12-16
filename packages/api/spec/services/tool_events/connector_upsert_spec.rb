@@ -27,16 +27,16 @@ RSpec.describe ToolEvents::ConnectorUpsert do
 
     it "creates a ToolEvent and a ConnectorEventDedup row on first call" do
       expect {
-        described_class.call(unique_key: :sha, unique_value: "abc123", **base_attributes)
+        described_class.call(unique_key: :sha, ingest_channel: "webhook", unique_value: "abc123", **base_attributes)
       }.to change(ToolEvent, :count).by(1)
         .and change(ConnectorEventDedup, :count).by(1)
     end
 
     it "updates without duplicating rows on second call" do
-      described_class.call(unique_key: :sha, unique_value: "abc123", **base_attributes)
+      described_class.call(unique_key: :sha, ingest_channel: "webhook", unique_value: "abc123", **base_attributes)
 
       described_class.call(
-        unique_key: :sha,
+        unique_key: :sha, ingest_channel: "webhook",
         unique_value: "abc123",
         **base_attributes.merge(
           occurred_at: Time.zone.parse("2025-03-02 12:00:00"),
@@ -50,32 +50,32 @@ RSpec.describe ToolEvents::ConnectorUpsert do
     end
 
     it "does not create a duplicate ConnectorEventDedup row on second call" do
-      described_class.call(unique_key: :sha, unique_value: "abc123", **base_attributes)
+      described_class.call(unique_key: :sha, ingest_channel: "webhook", unique_value: "abc123", **base_attributes)
       expect {
-        described_class.call(unique_key: :sha, unique_value: "abc123", **base_attributes)
+        described_class.call(unique_key: :sha, ingest_channel: "webhook", unique_value: "abc123", **base_attributes)
       }.not_to change(ConnectorEventDedup, :count)
     end
 
-    describe "auto-membership on connector update" do
+    # AIX-861: ingest never auto-adds the author to the project.
+    describe "project membership on connector update" do
       let(:user) { create(:user) }
 
       before { create(:organization_membership, user: user, organization: organization) }
 
-      it "does not duplicate membership when event with user and project is updated" do
+      it "does not create a membership when an event with user and project is updated" do
         described_class.call(
-          unique_key: :sha,
+          unique_key: :sha, ingest_channel: "webhook",
           unique_value: "xyz999",
           **base_attributes.merge(user_id: user.id)
         )
 
         expect {
           described_class.call(
-            unique_key: :sha,
+            unique_key: :sha, ingest_channel: "webhook",
             unique_value: "xyz999",
             **base_attributes.merge(user_id: user.id, metadata: { sha: "xyz999", message: "v2" })
           )
         }.not_to change(ProjectMembership, :count)
-        expect(ProjectMembership.count).to eq(1)
       end
     end
 
@@ -85,16 +85,16 @@ RSpec.describe ToolEvents::ConnectorUpsert do
 
       before { create(:organization_membership, user: user, organization: organization) }
 
-      it "creates project membership on the update call" do
-        described_class.call(unique_key: :sha, unique_value: "abc123", **initial_attributes)
+      it "does not create a project membership on the update call" do
+        described_class.call(unique_key: :sha, ingest_channel: "webhook", unique_value: "abc123", **initial_attributes)
 
         expect {
           described_class.call(
-            unique_key: :sha,
+            unique_key: :sha, ingest_channel: "webhook",
             unique_value: "abc123",
             **base_attributes.merge(user_id: user.id, project_id: project.id)
           )
-        }.to change(ProjectMembership, :count).by(1)
+        }.not_to change(ProjectMembership, :count)
       end
     end
   end
@@ -142,7 +142,7 @@ RSpec.describe ToolEvents::ConnectorUpsert do
               cv.wait(mutex) until arrived == thread_count
             end
 
-            described_class.call(unique_key: :sha, unique_value: "race-sha", **base_attributes)
+            described_class.call(unique_key: :sha, ingest_channel: "webhook", unique_value: "race-sha", **base_attributes)
           end
         end
       end

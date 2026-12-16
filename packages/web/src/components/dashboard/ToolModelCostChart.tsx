@@ -1,4 +1,4 @@
-import { Bar, BarChart, ResponsiveContainer, XAxis, YAxis } from "recharts";
+import { Bar, BarChart, Cell, ResponsiveContainer, XAxis, YAxis } from "recharts";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   ChartContainer,
@@ -10,6 +10,8 @@ import { ChartSkeleton } from "@/components/ui/skeletons";
 import { ErrorState } from "@/components/ui/error-state";
 import type { ToolModelStat } from "@/lib/types";
 import { formatCost, truncateModelName } from "@/lib/formatters";
+import { getModelDisplayName } from "@/lib/model-names";
+import { getModelColor } from "@/lib/chart-colors";
 
 interface ToolModelCostChartProps {
   models: ToolModelStat[];
@@ -21,22 +23,24 @@ interface ToolModelCostChartProps {
 const chartConfig = {
   costUsd: {
     label: "Cost",
-    color: "var(--chart-2)",
+    color: "var(--color-chart-money-estimate)",
   },
 } satisfies ChartConfig;
 
 function modelLabel(model: ToolModelStat): string {
-  return model.displayName || model.name;
+  return getModelDisplayName(model.name, model.displayName);
 }
 
 export function ToolModelCostChart({ models, isLoading, isError, onRetry }: ToolModelCostChartProps) {
-  const chartData = [...models]
-    .sort((a, b) => b.costUsd - a.costUsd)
-    .slice(0, 10)
-    .map((m) => ({
-      name: truncateModelName(modelLabel(m)),
-      costUsd: m.costUsd,
-    }));
+  const top = [...models].sort((a, b) => b.costUsd - a.costUsd).slice(0, 10);
+  const shownModels = top.map((m) => m.name);
+  // Each bar takes its model's shade of the provider hue (Chart Color System).
+  const chartData = top.map((m) => ({
+    id: m.name,
+    name: truncateModelName(modelLabel(m)),
+    costUsd: m.costUsd,
+    color: getModelColor(m.name, shownModels),
+  }));
 
   const barHeight = 28;
   const minHeight = 120;
@@ -78,7 +82,7 @@ export function ToolModelCostChart({ models, isLoading, isError, onRetry }: Tool
                   type="category"
                   tickLine={false}
                   axisLine={false}
-                  tick={{ fill: "currentColor", fontSize: 11 }}
+                  tick={{ fill: "var(--color-chart-axis)", fontSize: 11 }}
                   width={180}
                 />
                 <ChartTooltip
@@ -90,7 +94,6 @@ export function ToolModelCostChart({ models, isLoading, isError, onRetry }: Tool
                 />
                 <Bar
                   dataKey="costUsd"
-                  fill="var(--chart-2)"
                   radius={[0, 4, 4, 0]}
                   maxBarSize={20}
                   label={{
@@ -99,7 +102,11 @@ export function ToolModelCostChart({ models, isLoading, isError, onRetry }: Tool
                     fill: "currentColor",
                     fontSize: 11,
                   }}
-                />
+                >
+                  {chartData.map((d) => (
+                    <Cell key={d.id} fill={d.color} />
+                  ))}
+                </Bar>
               </BarChart>
             </ResponsiveContainer>
           </ChartContainer>

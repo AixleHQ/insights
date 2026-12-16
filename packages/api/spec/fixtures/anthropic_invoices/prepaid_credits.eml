@@ -1,0 +1,17 @@
+From: invoice+statements@mail.anthropic.com
+To: billing@example.test
+Subject: Your receipt from Anthropic, PBC #0000-0000-0003
+Date: Sun, 31 Aug 2026 12:00:00 +0000
+Message-ID: <synthetic-prepaid-credits@example.test>
+Authentication-Results: mx.example.test; dkim=pass header.i=@mail.anthropic.com; spf=pass; dmarc=pass
+Content-Type: text/plain; charset=UTF-8
+
+Anthropic, PBC  (https://www.anthropic.com/)
+
+Anthropic, PBC
+
+Receipt from Anthropic, PBC $100.00 Paid August 31, 2026 (invoice illustration) Download invoice (https://example.test/invoice.pdf) Download receipt (https://example.test/receipt.pdf) Receipt number 0000-0000-0003 Invoice number CREDACCT-0003 Payment method - 0000
+
+Receipt #0000-0000-0003 Auto-recharge credits Qty 1 $100.00 Total $100.00 Amount paid $100.00 Questions? Visit our support site (https://support.anthropic.com/).
+
+Powered by stripe

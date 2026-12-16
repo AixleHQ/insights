@@ -1,3 +1,4 @@
+import type { ProjectWithStats } from "@/lib/types";
 import { useProjects } from "@/hooks/useApi";
 import {
   Select,
@@ -16,8 +17,12 @@ interface ProjectFilterDropdownProps {
   // w-48 keeps the trigger fixed-width so it doesn't jump when the selected
   // project name changes length (introduced by AIX-607 fix).
   className?: string;
+  /** Pre-filtered project list. If provided, the internal useProjects fetch is ignored. */
+  projects?: ProjectWithStats[];
+  /** When true, hides "All Projects" and "No Project" options (for non-org-owners
+   * who must always have a project_id in stats requests — AIX-843). */
+  hideAllOption?: boolean;
 }
-
 
 export function ProjectFilterDropdown({
   orgId,
@@ -25,8 +30,13 @@ export function ProjectFilterDropdown({
   onChange,
   allLabel = "All Projects",
   className = "w-48",
+  projects: projectsProp,
+  hideAllOption = false,
 }: ProjectFilterDropdownProps) {
-  const { data: projects } = useProjects(orgId);
+  // Skip the internal fetch when a pre-filtered list is provided (avoids a redundant
+  // TanStack Query subscription — the parent already holds this data).
+  const { data: fetchedProjects } = useProjects(projectsProp !== undefined ? "" : orgId);
+  const projects = projectsProp !== undefined ? projectsProp : (fetchedProjects ?? []);
 
   return (
     <Select
@@ -37,9 +47,9 @@ export function ProjectFilterDropdown({
         <SelectValue placeholder={allLabel} />
       </SelectTrigger>
       <SelectContent>
-        <SelectItem value="all">{allLabel}</SelectItem>
-        <SelectItem value="none">No Project</SelectItem>
-        {projects?.map((p) => (
+        {!hideAllOption && <SelectItem value="all">{allLabel}</SelectItem>}
+        {!hideAllOption && <SelectItem value="none">No Project</SelectItem>}
+        {projects.map((p) => (
           <SelectItem key={p.id} value={p.id}>
             {p.name}
           </SelectItem>

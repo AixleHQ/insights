@@ -12,6 +12,7 @@
   --radius-2xl: calc(var(--radius) + 8px);
   --radius-3xl: calc(var(--radius) + 12px);
   --radius-4xl: calc(var(--radius) + 16px);
+  --radius-badge: 0.125rem;
 
   /* Color tokens */
   --color-background: var(--background);
@@ -37,6 +38,63 @@
   --color-chart-3: var(--chart-3);
   --color-chart-4: var(--chart-4);
   --color-chart-5: var(--chart-5);
+  --color-tier-invoice: var(--tier-invoice);
+  --color-tier-invoice-soft: var(--tier-invoice-soft);
+  --color-tier-runtime: var(--tier-runtime);
+  --color-tier-runtime-soft: var(--tier-runtime-soft);
+  --color-tier-fixed: var(--tier-fixed);
+  --color-tier-fixed-soft: var(--tier-fixed-soft);
+  --color-tier-gap: var(--tier-gap);
+  --color-tier-gap-soft: var(--tier-gap-soft);
+
+  /* Chart Color System (AIX-877) — semantic chart roles, see docs/design/chart-colors.md */
+  --color-chart-provider-anthropic: var(--chart-provider-anthropic);
+  --color-chart-provider-openai: var(--chart-provider-openai);
+  --color-chart-provider-google: var(--chart-provider-google);
+  --color-chart-provider-cursor: var(--chart-provider-cursor);
+  --color-chart-provider-bedrock: var(--chart-provider-bedrock);
+  --color-chart-provider-gateway: var(--chart-provider-gateway);
+  --color-chart-provider-other: var(--chart-provider-other);
+  --color-chart-tool-anthropic-api: var(--chart-tool-anthropic-api);
+  --color-chart-tool-claude-ai: var(--chart-tool-claude-ai);
+  --color-chart-model-premium: var(--chart-model-premium);
+  --color-chart-model-standard: var(--chart-model-standard);
+  --color-chart-model-light: var(--chart-model-light);
+  --color-chart-model-openai-mini: var(--chart-model-openai-mini);
+  --color-chart-model-unmapped: var(--chart-model-unmapped);
+  --color-chart-money-billed: var(--chart-money-billed);
+  --color-chart-money-estimate: var(--chart-money-estimate);
+  --color-chart-money-seats: var(--chart-money-seats);
+  --color-chart-seat-premium: var(--chart-seat-premium);
+  --color-chart-seat-standard: var(--chart-seat-standard);
+  --color-chart-metric-cost: var(--chart-metric-cost);
+  --color-chart-metric-commits: var(--chart-metric-commits);
+  --color-chart-metric-prs: var(--chart-metric-prs);
+  --color-chart-metric-lines: var(--chart-metric-lines);
+  --color-chart-token-input: var(--chart-token-input);
+  --color-chart-token-cache-read: var(--chart-token-cache-read);
+  --color-chart-token-cache-write: var(--chart-token-cache-write);
+  --color-chart-token-output: var(--chart-token-output);
+  --color-chart-coverage-metered: var(--chart-coverage-metered);
+  --color-chart-coverage-seats: var(--chart-coverage-seats);
+  --color-chart-coverage-pooled: var(--chart-coverage-pooled);
+  --color-chart-coverage-unattributed: var(--chart-coverage-unattributed);
+  --color-chart-coverage-untracked: var(--chart-coverage-untracked);
+  --color-chart-status-success: var(--chart-status-success);
+  --color-chart-status-warning: var(--chart-status-warning);
+  --color-chart-status-error: var(--chart-status-error);
+  --color-chart-status-critical: var(--chart-status-critical);
+  --color-chart-status-info: var(--chart-status-info);
+  --color-chart-status-inactive: var(--chart-status-inactive);
+  --color-chart-identity-key: var(--chart-identity-key);
+  --color-chart-identity-inferred: var(--chart-identity-inferred);
+  --color-chart-grid: var(--chart-grid);
+  --color-chart-axis: var(--chart-axis);
+  --color-chart-heat-0: var(--chart-heat-0);
+  --color-chart-heat-1: var(--chart-heat-1);
+  --color-chart-heat-2: var(--chart-heat-2);
+  --color-chart-heat-3: var(--chart-heat-3);
+  --color-chart-heat-4: var(--chart-heat-4);
   --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar-primary: var(--sidebar-primary);
@@ -59,6 +117,8 @@
   --color-et-quality: var(--et-quality);
   --color-et-pm: var(--et-pm);
   --color-et-other: var(--et-other);
+  --color-unread-badge: var(--unread-badge);
+  --color-unread-badge-foreground: var(--unread-badge-foreground);
 
   /* Typography — semantic font-size tokens.
      Generates text-h1…text-h4, text-body-lg, text-label, text-caption utilities.
@@ -114,6 +174,93 @@
   --chart-4: oklch(0.75 0.15 85);
   --chart-5: oklch(0.6 0.22 320);
 
+  /* ── Chart Color System (AIX-877) ────────────────────────────────────────
+     Reference: docs/design/chart-colors.md · Figma "Chart Color System — Documentation" (2915:5998).
+     Two layers: --ds-* = DB Design System primitives (theme-independent, named as in Figma);
+     --chart-* = semantic roles, redefined per theme. Components use --chart-* only.
+     Rules: hue = provider, shade = model tier, money keeps its meaning
+     (billed solid green, estimate dashed yellow, seats stepped violet). */
+  --ds-orange-300: #f7b27a;
+  --ds-orange-400: #f38744;
+  --ds-orange-500: #ef6820;
+  --ds-orange-600: #e04f16;
+  --ds-green-400: #3ccb7f;
+  --ds-green-500: #16b364;
+  --ds-blue-400: #53b1fd;
+  --ds-violet-400: #a48afb;
+  --ds-yellow-400: #fac515;
+  --ds-yellow-500: #eaaa08;
+  --ds-red-500: #f63d68;
+  --ds-red-600: #e31b54;
+  --ds-gray-100: #f5f5f5;
+  --ds-gray-300: #d7d7d7;
+  --ds-gray-400: #a5a5a5;
+  --ds-gray-500: #767676;
+  --ds-gray-600: #575757;
+  --ds-gray-700: #444444;
+  --ds-gray-800: #2b2b2b;
+  --ds-gray-900: #1c1c1c;
+  /* Darker steps used only by the light theme. Not in the Figma document (dark-only);
+     hex follows the DB DS ramp (matches Untitled UI) — verify against DB Design System. */
+  --ds-orange-700: #b93815;
+  --ds-green-600: #099250;
+  --ds-green-700: #087443;
+  --ds-blue-600: #1570ef;
+  --ds-violet-500: #875bf7;
+  --ds-yellow-600: #ca8504;
+  --ds-yellow-700: #a15c07;
+  --ds-red-700: #c01048;
+
+  /* Semantic chart roles — LIGHT theme. Proposal (Figma is dark-only): each dark role moved to
+     the nearest shade of the same hue with ≥ 3:1 on the white card. Confirm with design. */
+  --chart-provider-anthropic: var(--ds-orange-700);
+  --chart-provider-openai: var(--ds-green-600);
+  --chart-provider-google: var(--ds-blue-600);
+  --chart-provider-cursor: var(--ds-violet-500);
+  --chart-provider-bedrock: var(--ds-yellow-700);
+  --chart-provider-gateway: var(--ds-gray-600);
+  --chart-provider-other: var(--ds-gray-500);
+  --chart-tool-anthropic-api: var(--ds-orange-600);
+  --chart-tool-claude-ai: var(--ds-orange-500);
+  --chart-model-premium: var(--ds-orange-700);
+  --chart-model-standard: var(--ds-orange-600);
+  --chart-model-light: var(--ds-orange-500);
+  --chart-model-openai-mini: var(--ds-gray-700);
+  --chart-model-unmapped: var(--ds-gray-600);
+  --chart-money-billed: var(--ds-green-600);
+  --chart-money-estimate: var(--ds-yellow-700);
+  --chart-money-seats: var(--ds-violet-500);
+  --chart-seat-premium: var(--ds-violet-500);
+  --chart-seat-standard: var(--ds-green-600);
+  --chart-metric-cost: var(--ds-green-600);
+  --chart-metric-commits: var(--ds-blue-600);
+  --chart-metric-prs: var(--ds-violet-500);
+  --chart-metric-lines: var(--ds-yellow-700);
+  --chart-token-input: var(--ds-blue-600);
+  --chart-token-cache-read: var(--ds-green-600);
+  --chart-token-cache-write: var(--ds-yellow-700);
+  --chart-token-output: var(--ds-gray-600);
+  --chart-coverage-metered: var(--ds-green-600);
+  --chart-coverage-seats: var(--ds-violet-500);
+  --chart-coverage-pooled: var(--ds-orange-600);
+  --chart-coverage-unattributed: var(--ds-gray-700);
+  --chart-coverage-untracked: var(--ds-gray-500);
+  --chart-status-success: var(--ds-green-700);
+  --chart-status-warning: var(--ds-yellow-700);
+  --chart-status-error: var(--ds-red-600);
+  --chart-status-critical: var(--ds-red-700);
+  --chart-status-info: var(--ds-blue-600);
+  --chart-status-inactive: var(--ds-gray-500);
+  --chart-identity-key: var(--ds-blue-600);
+  --chart-identity-inferred: var(--ds-orange-700);
+  --chart-grid: var(--ds-gray-300);
+  --chart-axis: var(--ds-gray-500);
+  --chart-heat-0: var(--ds-gray-100);
+  --chart-heat-1: var(--ds-gray-500);
+  --chart-heat-2: var(--ds-gray-600);
+  --chart-heat-3: var(--ds-gray-700);
+  --chart-heat-4: var(--ds-gray-900);
+
   /* Sidebar — achromatic dark surface regardless of app theme */
   --sidebar: oklch(0.18 0 0);
   --sidebar-foreground: oklch(0.92 0 0);
@@ -141,6 +288,10 @@
   --et-quality: oklch(0.68 0.16 75);
   --et-pm:      oklch(0.58 0.2 305);
   --et-other:   oklch(0.55 0.01 260);
+
+  /* Bell unread chip — sky blue + dark type (Figma Notifications) */
+  --unread-badge: oklch(0.76 0.16 247);
+  --unread-badge-foreground: oklch(0.18 0.04 260);
 }
 
 .dark {
@@ -171,6 +322,56 @@
   --chart-4: oklch(0.8 0.15 85);
   --chart-5: oklch(0.65 0.22 320);
 
+  /* Semantic chart roles — DARK theme, exactly as Figma "Chart Color System" v0.2. */
+  --chart-provider-anthropic: var(--ds-orange-500);
+  --chart-provider-openai: var(--ds-green-400); /* open: Audit frame proposes Gray/100 */
+  --chart-provider-google: var(--ds-blue-400);
+  --chart-provider-cursor: var(--ds-violet-400);
+  --chart-provider-bedrock: var(--ds-yellow-400);
+  --chart-provider-gateway: var(--ds-gray-400);
+  --chart-provider-other: var(--ds-gray-500);
+  --chart-tool-anthropic-api: var(--ds-orange-400);
+  --chart-tool-claude-ai: var(--ds-orange-300);
+  --chart-model-premium: var(--ds-orange-600);
+  --chart-model-standard: var(--ds-orange-400);
+  --chart-model-light: var(--ds-orange-300);
+  --chart-model-openai-mini: var(--ds-gray-300);
+  --chart-model-unmapped: var(--ds-gray-400);
+  --chart-money-billed: var(--ds-green-400);
+  --chart-money-estimate: var(--ds-yellow-400);
+  --chart-money-seats: var(--ds-violet-400);
+  --chart-seat-premium: var(--ds-violet-400);
+  --chart-seat-standard: var(--ds-green-400);
+  --chart-metric-cost: var(--ds-green-400);
+  --chart-metric-commits: var(--ds-blue-400);
+  --chart-metric-prs: var(--ds-violet-400);
+  --chart-metric-lines: var(--ds-yellow-400);
+  --chart-token-input: var(--ds-blue-400);
+  --chart-token-cache-read: var(--ds-green-400);
+  --chart-token-cache-write: var(--ds-yellow-400);
+  --chart-token-output: var(--ds-gray-300);
+  --chart-coverage-metered: var(--ds-green-400);
+  --chart-coverage-seats: var(--ds-violet-400);
+  --chart-coverage-pooled: var(--ds-orange-400);
+  --chart-coverage-unattributed: var(--ds-gray-100);
+  --chart-coverage-untracked: var(--ds-gray-500);
+  --chart-status-success: var(--ds-green-500);
+  --chart-status-warning: var(--ds-yellow-500);
+  --chart-status-error: var(--ds-red-500);
+  --chart-status-critical: var(--ds-red-600);
+  --chart-status-info: var(--ds-blue-400);
+  --chart-status-inactive: var(--ds-gray-500);
+  /* "Identity from" badge — Figma binds DB semantics Foreground/accent and Foreground/error. */
+  --chart-identity-key: var(--ds-blue-400);
+  --chart-identity-inferred: var(--ds-orange-500);
+  --chart-grid: var(--ds-gray-800);
+  --chart-axis: var(--ds-gray-400);
+  --chart-heat-0: var(--ds-gray-800);
+  --chart-heat-1: var(--ds-gray-500);
+  --chart-heat-2: var(--ds-gray-400);
+  --chart-heat-3: var(--ds-gray-300);
+  --chart-heat-4: var(--ds-gray-100);
+
   /* Sidebar — achromatic, slightly darker than card */
   --sidebar: oklch(0.1 0 0);
   --sidebar-foreground: oklch(0.92 0 0);
@@ -198,6 +399,27 @@
   --et-quality: oklch(0.78 0.15 75);
   --et-pm:      oklch(0.72 0.18 305);
   --et-other:   oklch(0.7 0.01 260);
+
+  /* Bell unread chip — sky blue on dark chrome, matching Figma */
+  --unread-badge: oklch(0.76 0.16 247);
+  --unread-badge-foreground: oklch(0.16 0.03 260);
+}
+
+/* Billing trust tiers (AIX-719) — DEPRECATED aliases of the Chart Color System money/coverage
+   roles. No component on this branch uses them any more (AIX-877); they stay only so code
+   still on staging keeps its colors through the back-merge. Remove once staging and develop
+   have converged. -soft = tint fill. Declared on both selectors so a nested .dark
+   (e.g. AuthLayout) re-resolves the var(). */
+:root,
+.dark {
+  --tier-invoice: var(--chart-money-billed);
+  --tier-invoice-soft: color-mix(in oklch, var(--chart-money-billed) 14%, transparent);
+  --tier-runtime: var(--chart-money-estimate);
+  --tier-runtime-soft: color-mix(in oklch, var(--chart-money-estimate) 16%, transparent);
+  --tier-fixed: var(--chart-money-seats);
+  --tier-fixed-soft: color-mix(in oklch, var(--chart-money-seats) 14%, transparent);
+  --tier-gap: var(--chart-coverage-untracked);
+  --tier-gap-soft: color-mix(in oklch, var(--chart-coverage-untracked) 14%, transparent);
 }
 
 @layer base {
@@ -294,6 +516,103 @@
   background: linear-gradient(135deg, var(--card) 0%, oklch(from var(--card) l c h / 0.8) 100%);
 }
 
+/* ── Insights Dashboard surface (AIX-719) ──────────────────────────────
+   Scoped re-theme that matches the Aixle Insights prototype WITHOUT touching
+   the rest of the app. Applied by wrapping the Dashboard in `.insights-surface`.
+   Figma dark surface: translucent (not blurred) cards over the page bg,
+   three border strengths, and a slightly larger radius. Light mode mirrors the
+   language with a dark-on-light glass so both themes stay coherent.
+   Only tokens the Card/border/radius utilities already read are overridden, so
+   existing components pick the new look up with no markup changes. */
+.insights-surface {
+  --radius: 0.75rem;
+
+  /* Light glass: faint dark film on the page, layered borders */
+  --card: oklch(0.21 0 0 / 0.03);
+  --card-foreground: var(--foreground);
+  --border: oklch(0.21 0 0 / 0.12);
+  --border-subtle: oklch(0.21 0 0 / 0.08);
+  --border-strong: oklch(0.21 0 0 / 0.24);
+  --muted: oklch(0.21 0 0 / 0.04);
+  --secondary: oklch(0.21 0 0 / 0.06);
+  --accent: oklch(0.21 0 0 / 0.06);
+}
+
+.dark .insights-surface {
+  /* Prototype dark glass: translucent white over #000, layered borders */
+  --card: oklch(1 0 0 / 0.04);
+  --card-foreground: oklch(0.99 0 0);
+  --border: oklch(1 0 0 / 0.12);
+  --border-subtle: oklch(1 0 0 / 0.08);
+  --border-strong: oklch(1 0 0 / 0.24);
+  --muted: oklch(1 0 0 / 0.04);
+  --secondary: oklch(1 0 0 / 0.08);
+  --accent: oklch(1 0 0 / 0.08);
+}
+
+/* Figma card surface (AIX-877, Team view → Billing Models, Dev Mode):
+   fill Alpha-light/4 rgba(255,255,255,.04), 1px Border/default rgba(255,255,255,.12),
+   radius 12, no shadow, no blur. The tokens above already carry these values;
+   cards only drop the default shadow. */
+.insights-surface [data-slot="card"] {
+  box-shadow: none;
+}
+
+/* Two extra border strengths as utilities, scoped to the surface. */
+.insights-surface .border-subtle { border-color: var(--border-subtle); }
+.insights-surface .border-strong { border-color: var(--border-strong); }
+
+/* Section eyebrow — the prototype labels sections with a small, muted,
+   letter-spaced uppercase caption (PERIOD TOTALS, CHARTS, …) rather than a
+   heading. */
+.insights-surface .section-eyebrow {
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+
+/* Small uppercase KPI label inside metric cards. */
+.insights-surface .kpi-eyebrow {
+  font-size: 0.625rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+
+/* Scope the metric-card label to the prototype's tiny uppercase eyebrow without
+   touching the shared MetricCard component (used elsewhere with normal labels). */
+.insights-surface [data-slot="card"] .type-label {
+  font-size: 0.625rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* Table headers in dashboard cards: Figma "Mono/Sm" — 12px medium monospace, secondary. */
+.insights-surface [data-slot="card"] [data-slot="table-head"] {
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+
+/* Compact KPI cards (Period totals) to match the mockup: the metric value is a touch
+   smaller than the shared type-h1 metric, and the decorative hover gradient line is
+   dropped. Both selectors are MetricCard-specific, so other surface cards (charts,
+   tables) keep their default treatment. */
+.insights-surface [data-slot="card"] .font-mono-display.type-h1 {
+  font-size: 1.375rem;
+  line-height: 1.15;
+}
+
+.insights-surface [data-slot="card"] .bg-gradient-to-r {
+  display: none;
+}
+
+
 /* Risk level colors */
 .risk-critical { color: var(--risk-critical); }
 .risk-high { color: var(--risk-high); }
@@ -330,3 +649,52 @@
 .text-et-quality { color: var(--et-quality); }
 .text-et-pm      { color: var(--et-pm); }
 .text-et-other   { color: var(--et-other); }
+
+/* Sonner: Figma toast — check/title row, description under the title, X top-right. */
+.toaster[data-sonner-toaster] [data-sonner-toast][data-styled="true"] {
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 1rem 2.5rem 1rem 1rem;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.toaster[data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-icon] {
+  margin-top: 0.125rem;
+}
+
+.toaster[data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-content] {
+  gap: 0.125rem;
+  min-width: 0;
+}
+
+.toaster[data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-title],
+.toaster[data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-description] {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.toaster[data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-description] {
+  color: var(--muted-foreground);
+}
+
+.toaster[data-sonner-toaster] [data-sonner-toast][data-type="success"][data-styled="true"] {
+  border-color: oklch(from var(--success) l c h / 0.4);
+}
+
+.toaster[data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-close-button] {
+  left: auto;
+  right: 0.5rem;
+  top: 0.75rem;
+  transform: none;
+  border: none;
+  background: transparent;
+  color: var(--muted-foreground);
+}
+
+.toaster[data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-close-button]:hover,
+.toaster[data-sonner-toaster] [data-sonner-toast][data-styled="true"]:hover [data-close-button]:hover {
+  background: transparent;
+  border: none;
+  color: var(--foreground);
+}

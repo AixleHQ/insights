@@ -36,6 +36,17 @@ The package is designed so a teammate can run a single `init` flow and then rely
 - Aixle Insights backend processing/storage internals after `POST /api/v1/ingest/events`.
 - UI/reporting concerns.
 - Server-side auth policies (handled by Aixle Insights API + Keycloak).
+- **Claude Code's native OpenTelemetry export** (`CLAUDE_CODE_ENABLE_TELEMETRY=1`) — a second,
+  entirely separate ingest channel for Claude Code usage, added AIX-742. This package has **zero
+  involvement**: the exporter is Claude Code itself (via a local OTel Collector), posting directly to
+  `Api::V1::OtelController` (`POST /api/v1/otel/logs|metrics|traces`) on the Aixle Insights backend. Don't assume
+  this CLI/MCP package is the only way Aixle Insights learns about Claude Code activity — see
+  `docs/data-pipeline/DATA-CLAUDE.md` §2.13 for the OTLP path's design.
+  **Auth model (FLOW-222):** the OTLP receiver authenticates a **personal `otel` token** (one
+  `UserToolAccount` per person per org, shown once in the product), so the user comes from the token and
+  the `X-Aixle-Insights-User-Id` header / `user_id` attribute are gone; the org role is re-checked per
+  request. The org-level OTLP connector token is transitional only — accepted until a Super Admin
+  switches it off, after which it gets 401 and the rejection is shown to the org owner.
 
 ## 3) High-Level Architecture
 
@@ -121,6 +132,13 @@ The package is designed so a teammate can run a single `init` flow and then rely
     resolves to a real directory, and against that canonical real path.
 - Spawn-boundary rejection drops project attribution only; the telemetry event is still sent.
   Scope-containment rejection skips the turn/payload/event outright.
+- **Project attribution is resolved per item (AIX-538).** Each Claude turn / Cursor payload
+  resolves its project from its own `cwd` / workspace git remote (`/projects/lookup`, cached per
+  path for one sync run). The process-cwd resolution (`projectId`) is only the explicit
+  (`--project-id` / config) override (and the value for batch payloads); a usable `cwd` that
+  resolves to nothing is sent unattributed, never with another repo's project, and an item with
+  no usable `cwd` under `scopeDir` is skipped rather than attributed to the scope project. The
+  `.claude/aixle-project-id` marker fallback stays server-side (OTLP receiver).
 - Mirrors the containment already applied to Cursor SQLite reads
   (`src/readers/cursor-sqlite.ts`).
 
@@ -174,7 +192,9 @@ none is trusted on read.
 
 **Dependency advisories.** `aixle_insights_audit` in `.github/workflows/ci.yml`
 runs `npm audit --audit-level=high` and `npm audit signatures` over
-`packages/tools` on every push, installing with `--ignore-scripts`. It is
+`packages/tools` whenever `packages/tools/` changes (job `changes` decides; it
+always runs on `develop`, `staging`, `main` and tags), installing with
+`--ignore-scripts`. It is
 deliberately absent from `migrate.needs`: Brakeman analyses our own source and is
 deterministic, whereas `npm audit` reads a live upstream feed and can go red with
 no change on our side, so gating deploys on it would let a third-party advisory
@@ -186,6 +206,17 @@ reach for `overrides` by reflex. Overrides go in the private, unpublished
 `packages/tools/package.json`, so they fix our CI signal and **not** what
 consumers install. If upstream has no fix at all, that is a deliberate,
 time-boxed exception recorded here — never a lowered `--audit-level`.
+
+*No active exceptions.* The `aixle_insights_audit` gate step runs
+`aixle-insights/scripts/audit-gate.mjs`: the same high/critical level as
+`npm audit --audit-level=high`, except that a named advisory ID (never a package
+name or severity) listed in `EXEMPT` is excused until its `expires` date. After
+that date, or on an `npm audit` error / non-JSON output, the step fails; when npm
+stops reporting an exempted advisory the gate prints a "stale exemption" notice
+and the entry should be deleted. `EXEMPT` is currently empty: the last entry,
+GHSA-fc5q-39xc-vjpf (picomatch ReDoS), was removed when the patched release
+shipped (card #338, together with the cross-spawn GHSA-ghv9-86vm-4v8m bump).
+Do not run plain `npm audit fix` here: it downgrades vite.
 
 **Security linting.** `eslint.config.js` enables `eslint-plugin-security` with
 explicit severities; `security.configs.recommended` sets every rule to `warn`,
@@ -273,6 +304,89 @@ runs resolve `CHANNEL_INPUT` to `staging`, so moving the production `latest`
 dist-tag stays a deliberate human dispatch. Add `stable` to the cron only once
 `develop` genuinely reflects what should reach production.
 
+**Exception, added by AIX-756: a production app-release tag (`vX.Y.Z`, on
+`main`) also fires `stable`, unattended.** This is a different trigger class,
+not a contradiction of the paragraph above — the cron risk is *time-based*
+(any given day, `develop` might be stale relative to what QA validated on
+`staging`), while a production app-release tag is *event-based*: at the
+moment it lands, `develop` (post-back-merge) genuinely IS what just shipped,
+so the staleness argument doesn't apply. Cherry-picked or diverged releases
+are structurally prevented by the GitFlow process itself, not by anything in
+this workflow — confirmed by the developer who runs releases: `main` only
+ever receives `--no-ff` merges of a whole `release/X.Y.Z` branch cut from
+`develop`, guarded by a pre-merge `git diff release/X.Y.Z --stat` check (see
+`docs/RELEASE.md` Step 5). That process guarantee is *not* why the workflow
+sources from the tag rather than `develop`, though — the actual reason is
+that a release branch can live for weeks (alpha → beta → rc → final), during
+which `develop`'s tip keeps moving and can outpace what has actually been cut
+into that in-flight release. Building from the tag's own commit, not
+`develop`, avoids attributing not-yet-shipped package work to a production
+event. The skip-check's ancestry logic (see the "off-branch by construction"
+note below) depends on `main`/`develop` merges always being real merge
+commits, never squash — now a confirmed process fact, not an assumption.
+Concurrency is keyed only on channel (`concurrency: group:
+npm-nightly-${{ matrix.channel }}`, `cancel-in-progress: false`), so a
+tag-triggered `stable` run queues behind — never cancels — a concurrent
+manual `stable` dispatch. Release-cadence caveat: GitHub evaluates a
+`push`-triggered workflow's YAML from the tag's own target commit, so this
+trigger activates starting with the *next* production release cut after this
+change merges to `develop` — it does not retroactively fire for already-
+shipped tags or for a release branch already cut before this merged.
+
+**The version-alignment policy: npm `stable`'s version now permanently
+tracks the app's production version for tag-triggered publishes.** This is
+deliberately non-incremental — e.g. jumping from `0.2.1` straight to `1.3.0`
+in one publish, not a patch bump. It does NOT apply to `staging`, and does
+NOT apply to `workflow_dispatch`/`schedule`-triggered `stable` runs — those
+have no app tag to align to and keep the independent per-channel counter
+described above. Prerelease app tags are excluded before the resolver ever
+runs: the workflow's gate step skips any `push`-triggered `stable` leg whose
+`github.ref_name` contains a `-` (an app tag like `v1.0.0-alpha.9`), because
+`release-cli.yml`'s own channel-guard hard-rejects any prerelease identifier
+other than an exact `-staging` suffix — a prerelease app tag must never reach
+the resolver in this mode. The gate step also rejects any tag whose shape
+isn't a recognized `vX.Y.Z` (e.g. `v2`, `vnext`, `vfinal` — no dots, not
+numeric) before it can reach the resolver at all, so a stray non-version tag
+skips cleanly instead of throwing an uncaught exception out of
+`compareVersions`. `assertForwardTarget` (in `nightly-release-resolve.ts`)
+guards against a genuine backward move, refusing to move `latest` to a
+version strictly less than what is already published — but explicitly
+**allows equality**: re-running this mode at the same already-published
+target (e.g. a sibling job failed and the whole workflow got re-run) must
+fall through to the normal classifier, which already resolves that case
+correctly (published + dist-tag correct + Release exists -> up-to-date/no-op;
+Release missing -> creates just the Release; dist-tag elsewhere -> drift).
+Only a strict backward move is a hard failure needing a human to reconcile.
+The same function also rejects a malformed or leading-zero version shape
+(`01.3.0`) before it can ever reach `npm publish` or a git tag. The most
+surprising point, stated explicitly so a future reader doesn't assume it's a
+bug: this mode **unconditionally republishes even when the release made zero
+changes to the npm package**, deliberately bypassing the ordinary skip-check
+— "always in sync" was confirmed (2026-09-09) to mean unconditionally, not
+"only when the package changed." Because of that, the release-notes step
+does NOT fall back to `--generate-notes` when this mode's path-filtered
+`git log` is empty (the expected, common case here) — it emits an explicit
+"no changes, version aligned to app release" body instead, since a
+repo-wide generated changelog for a release that touched nothing in the
+package would be actively misleading.
+
+**`--latest` release-flag decision (AIX-756):** a tag-triggered final
+release publishes two GitHub Releases in the same workflow run — the app's
+own `vX.Y.Z` Release (`create-app-release` job) and the npm-package's
+`cli-mcp-v*` Release (this job's `stable` leg) — and GitHub only lets one
+Release be "Latest release" at a time. The app Release is left as the
+default "latest"; the npm-package Release is explicitly created with
+`--latest=false`. Rationale: a repo visitor landing on the GitHub repo
+homepage almost certainly wants to see the production app release first,
+not a secondary, same-event npm-package publish — the npm-package Release
+remains fully discoverable (still tagged, still linked from the workflow
+run, still installable), it just does not win the "Latest release" badge.
+This flag is added only for `push`-triggered runs (`GITHUB_EVENT_NAME ==
+push`, i.e. when `create-app-release` also fires in the same run);
+ordinary `workflow_dispatch`/`schedule` `stable`/`staging` publishes are
+unaffected and still become "latest" normally, since there is no competing
+app-level Release in those runs.
+
 It deliberately reuses
 `release-cli.yml`'s guards unmodified rather than duplicating any of them;
 the only change to that file is a `concurrency:` group (defense-in-depth,
@@ -315,6 +429,36 @@ of the same version string).
   is on-branch (human-cut releases), otherwise the tag's **parent**, which is
   the branch commit the release was really built from. It still fails loud on
   genuine nonlinear history — verified including a case that must fail.
+
+  **History rewrites (AIX-829): `staging` self-heals, `stable` stays
+  strict.** After the 2026-09-25 staging reset the check above failed every
+  staging nightly and froze `@staging` for 16 days. AIX-824 made the
+  failure explain itself, but recovery still took a hand-cut baseline. The
+  check only protects the commit-range release notes, not the publish, and
+  what the team does to the `staging` branch isn't the pipeline's call. So on
+  `staging` a failed check now publishes the next version as a **baseline**.
+  Its GitHub Release body (first line `## Baseline after a staging history
+  rewrite`, a contract with the Slack step) lists the package files added,
+  removed and modified against the previous release, using a tree diff, which
+  needs no shared history. The Release step re-runs the check itself rather
+  than reading a flag, because it also runs on resumed paths where the bump
+  step didn't. `stable` keeps failing loudly: moving `latest` onto a different
+  lineage is the one case where stopping for a human is worth it. Covered by
+  `scripts/nightly-workflow-rewrite.test.ts`, which runs the workflow's real
+  `run:` blocks against throwaway git repos.
+
+  **Known latent edge case (AIX-756), not fixed here:** a manual `stable`
+  `workflow_dispatch` that runs after a `release/X.Y.Z` branch has been cut
+  from `develop`, but before the next production app tag lands, produces a
+  tag-only bump commit whose parent has `develop`-lineage. If that parent is
+  not yet an ancestor of `main` by the time the next app tag fires (the
+  release branch merge hasn't happened yet), the tag-triggered `stable` run's
+  ancestry check above can hit the "nonlinear history (force-push or
+  rebase?)" error even though nothing was actually force-pushed or rebased —
+  it is a pre-existing property of this branch-topology check, not something
+  AIX-756 introduces or needs to fix in code. Documented so a future
+  session investigating that specific error message knows this is one
+  possible, benign cause, not necessarily a real history-integrity problem.
 
   For the same reason, anything else deriving a commit range from a previous
   tag must tolerate an off-branch tag. Two such consumers were checked and are
@@ -423,6 +567,66 @@ of the same version string).
   includes a pre-filled `npm dist-tag add` rollback command, which is never
   run automatically. `npm unpublish` is never used, matching the existing
   manual-release runbook's stance.
+
+**Slack notifications (AIX-739/AIX-756).** Two steps in the `nightly`
+job post to Slack, each gated on the same success/failure conditions as the
+GitHub artifact it mirrors: `Notify Slack of release` (right after `Create
+GitHub Release`) fires on a successful stable **or** staging npm publish;
+`Notify Slack of failure` (`if: failure()`) fires on any failed publish
+attempt, either channel. The app-level GitHub Release (`create-app-release`)
+does not post to Slack (FLOW-351): pushing `vX.Y.Z` still creates the
+Release, and it no longer sends the `:label: App release published` /
+`App prerelease published` message. The locked message format for the npm
+notifications — header, bullet shape, icon-per-channel, footer — is defined
+in `internal design notes`; that plan is
+not duplicated here.
+
+The target channel is entirely determined by the `SLACK_WEBHOOK_URL`
+secret's value, held as an Environment secret on a dedicated `slack-notify`
+GitHub Environment — nothing in the workflow YAML names or hardcodes a
+channel. Repointing notifications to a different channel is a two-step,
+zero-code-change operation: regenerate the Incoming Webhook for the new
+channel in Slack, then swap the `SLACK_WEBHOOK_URL` secret's value.
+
+`environment:` is job-scoped, not step-scoped: `slack-notify` is attached at
+the top of the `nightly` job only (`create-app-release` dropped it with its
+Slack step in FLOW-351), so any protection rule added to it (required
+reviewers, branch/tag restrictions) would gate the ENTIRE `nightly` job —
+including the actual npm publish/release logic — not just the notification
+steps within it. Someone hardening this environment later, reasonably
+assuming it only affects notifications, could silently break real npm
+releases. `slack-notify` must therefore stay unprotected (no required
+reviewers, no branch/tag restrictions) for exactly this reason.
+
+**Incoming Webhook, not a Bot Token + `chat.postMessage`, deliberately
+diverging from the plan.md Phase 2 design.** The plan originally specced a
+bot token because the target channel was still undecided at design time; by
+implementation the real requirement had resolved to a single, fixed channel
+(`eng-channel` at the time; moved on 2026-10-02 to channel
+`C0000000000` by creating a new webhook, because a webhook URL can't be
+re-pointed), not a dynamic or multi-channel destination. An
+Incoming Webhook is the better least-privilege fit for that narrower
+requirement: it is structurally bounded to the one channel it was created
+for and can never post anywhere else, whereas a bot token scoped to
+`chat:write` could post to any channel the bot is later invited to — a
+strictly larger blast radius for a capability this feature never needs. The
+Bot Token that Slack auto-generates alongside the webhook's app install is
+deliberately left unused rather than deleted: revoking OAuth tokens on that
+app would also kill the webhook, since both share the same install grant.
+
+**The 🟢-only simplification.** An earlier plan.md draft called for a 🟠
+"had to wait for npm's scanning window" signal, read from the timing of the
+post-publish smoke-test step. In job order, `Notify Slack of release` runs
+immediately after `Create GitHub Release` — **before** the smoke-test step —
+so that timing data does not exist yet at notify time. The shipped
+implementation always uses 🟢 (`:large_green_circle:`) for a successful
+publish, dropping the 🟠 nuance. This costs nothing real: a successful
+publish that had to wait out npm's scanning window is already a normal,
+non-degraded outcome by design (see the availability-window discussion
+above), so losing the distinction between "clean" and "had to wait" reports
+no less information about actual release health. 🔴 (`Notify Slack of
+failure`) is a separate step keyed off `if: failure()`, unaffected by this
+simplification.
 
 ### K. Default-org resolution on `init` is explicit, never silent
 

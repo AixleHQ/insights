@@ -47,6 +47,7 @@ import { ApiError } from "@/lib/api";
 import { AppRoutes } from "@/lib/routes";
 import type { OrganizationMember } from "@/lib/types";
 import { RANGE_OPTIONS, RANGE_SUBTITLE } from "@/lib/memberStatsRange";
+import { UnattributedAssignDialog } from "./UnattributedAssignDialog";
 
 const ROLES = ["member", "owner", "viewer"];
 
@@ -72,6 +73,7 @@ export function ProjectMembersTab({
   const [removeError, setRemoveError] = useState<string | null>(null);
   const [roleError, setRoleError] = useState<string | null>(null);
   const [range, setRange] = useState<MemberStatsRange>("30d");
+  const [assignOpen, setAssignOpen] = useState(false);
 
   const { data: members = [] } = useProjectMembers(projectId);
   const { data: stats } = useProjectMemberStats(projectId, range, isProjectOwner);
@@ -83,13 +85,37 @@ export function ProjectMembersTab({
   const updateMember = useUpdateProjectMember(projectId);
 
   const statsById = useMemo(
-    () => new Map(stats?.map((s) => [s.userId, s]) ?? []),
+    () => new Map(stats?.filter((s) => s.userId != null).map((s) => [s.userId, s]) ?? []),
     [stats]
   );
+
+  // AIX-861: usage from non-contributor authors (project viewers / people
+  // outside the project) is folded by the API into a single row with userId=null.
+  // Surfaced as an "Unattributed" row so member rows + this row equal the
+  // project total; managers can assign its events by adding the author as a
+  // project member.
+  const unattributedStat = useMemo(
+    () => stats?.find((s) => s.userId == null && s.eventCount > 0) ?? null,
+    [stats]
+  );
+  const unattributedAuthors = unattributedStat?.authors ?? [];
+  const canAssignUnattributed =
+    canManageMembers && unattributedAuthors.some((a) => a.assignable);
 
   const existingUserIds = useMemo(
     () => new Set(members.map((m: ProjectMember) => m.userId)),
     [members]
+  );
+
+  // Org owners are contributors without a project membership row; the stats
+  // endpoint returns their usage as role "owner" rows that the roster lacks.
+  const ownersWithoutMembership = useMemo(
+    () =>
+      stats?.filter(
+        (s): s is typeof s & { userId: string } =>
+          s.userId != null && !existingUserIds.has(s.userId)
+      ) ?? [],
+    [stats, existingUserIds]
   );
 
   const availableToAdd = useMemo(
@@ -188,13 +214,12 @@ export function ProjectMembersTab({
             <TableHead className="type-caption font-medium uppercase tracking-wider text-muted-foreground">Name</TableHead>
             <TableHead className="type-caption font-medium uppercase tracking-wider text-muted-foreground">Email</TableHead>
             <TableHead className="type-caption font-medium uppercase tracking-wider text-muted-foreground">Type</TableHead>
-            <TableHead className="w-10" />
           </TableRow>
         </TableHeader>
         <TableBody>
           {filtered.length === 0 && (
             <TableRow>
-              <TableCell colSpan={4} className="py-8 text-center type-caption text-muted-foreground">
+              <TableCell colSpan={3} className="py-8 text-center type-caption text-muted-foreground">
                 No members found.
               </TableCell>
             </TableRow>
@@ -202,8 +227,7 @@ export function ProjectMembersTab({
           {filtered.map((m: ProjectMember) => (
             <TableRow
               key={m.id}
-              className="group cursor-pointer border-b border-border/30 hover:bg-muted/30 transition-colors"
-              onClick={() => navigate(`${AppRoutes.members.detail(m.userId)}?projectId=${projectId}`)}
+              className="border-b border-border/30"
             >
               <TableCell>
                 <div className="flex items-center gap-2.5">
@@ -223,22 +247,6 @@ export function ProjectMembersTab({
               </TableCell>
               <TableCell>
                 <RoleBadge role={m.role as MemberRole} />
-              </TableCell>
-              <TableCell onClick={(e) => e.stopPropagation()}>
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button variant="ghost" size="icon" className="size-7 opacity-0 group-hover:opacity-100 transition-opacity">
-                      <MoreHorizontal className="size-3.5" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem
-                      onClick={() => navigate(`${AppRoutes.members.detail(m.userId)}?projectId=${projectId}`)}
-                    >
-                      View profile
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
               </TableCell>
             </TableRow>
           ))}
@@ -447,6 +455,11 @@ export function ProjectMembersTab({
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
+                      <DropdownMenuItem
+                        onClick={() => navigate(`${AppRoutes.members.detail(m.userId)}?projectId=${projectId}`)}
+                      >
+                        View profile
+                      </DropdownMenuItem>
                       {canManageMembers && (
                         <DropdownMenuItem
                           className="text-destructive"
@@ -461,8 +474,119 @@ export function ProjectMembersTab({
               </TableRow>
             );
           })}
+          {!search &&
+            ownersWithoutMembership.map((stat) => (
+              <TableRow
+                key={`owner-${stat.userId}`}
+                className="group cursor-pointer border-b border-border/30 hover:bg-muted/30 transition-colors"
+                onClick={() => navigate(`${AppRoutes.members.detail(stat.userId)}?projectId=${projectId}`)}
+              >
+                <TableCell>
+                  <div className="flex items-center gap-2.5">
+                    <Avatar className="size-7 shrink-0">
+                      <AvatarFallback className="type-caption">
+                        {(stat.name || stat.email || "?").charAt(0).toUpperCase()}
+                      </AvatarFallback>
+                    </Avatar>
+                    <span className="type-label font-medium text-foreground">
+                      {stat.name || stat.email}
+                    </span>
+                  </div>
+                </TableCell>
+                <TableCell>
+                  <span className="type-caption text-muted-foreground">Org owner</span>
+                </TableCell>
+                <TableCell>
+                  <span className="font-mono-display type-caption tabular-nums text-muted-foreground">
+                    {`${formatTokens(stat.inputTokens)} / ${formatTokens(stat.outputTokens)}`}
+                  </span>
+                </TableCell>
+                <TableCell className="text-right">
+                  <span className="font-mono-display type-caption tabular-nums">
+                    {formatCount(stat.eventCount)}
+                  </span>
+                </TableCell>
+                <TableCell className="text-right">
+                  <span className="font-mono-display type-label font-semibold tabular-nums text-foreground">
+                    {formatCost(stat.costUsd)}
+                  </span>
+                </TableCell>
+                <TableCell>
+                  <span className="type-caption text-muted-foreground">
+                    {stat.lastEventAt ? formatDistanceToNow(stat.lastEventAt) : "—"}
+                  </span>
+                </TableCell>
+                <TableCell />
+              </TableRow>
+            ))}
+          {unattributedStat && (
+            <TableRow className="border-b border-border/30 bg-muted/20">
+              <TableCell>
+                <div className="flex items-center gap-2.5">
+                  <Avatar className="size-7 shrink-0">
+                    <AvatarFallback className="type-caption">?</AvatarFallback>
+                  </Avatar>
+                  <div className="flex flex-col">
+                    <span className="type-label font-medium text-muted-foreground">
+                      Unattributed
+                    </span>
+                    <span className="type-caption text-muted-foreground">
+                      Could not match the user to the project's members
+                    </span>
+                  </div>
+                </div>
+              </TableCell>
+              <TableCell>
+                {canAssignUnattributed ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-7 type-caption"
+                    onClick={() => setAssignOpen(true)}
+                  >
+                    Assign…
+                  </Button>
+                ) : (
+                  <span className="type-caption text-muted-foreground">—</span>
+                )}
+              </TableCell>
+              <TableCell>
+                <span className="font-mono-display type-caption tabular-nums text-muted-foreground">
+                  {`${formatTokens(unattributedStat.inputTokens)} / ${formatTokens(unattributedStat.outputTokens)}`}
+                </span>
+              </TableCell>
+              <TableCell className="text-right">
+                <span className="font-mono-display type-caption tabular-nums">
+                  {formatCount(unattributedStat.eventCount)}
+                </span>
+              </TableCell>
+              <TableCell className="text-right">
+                <span className="font-mono-display type-label font-semibold tabular-nums text-foreground">
+                  {formatCost(unattributedStat.costUsd)}
+                </span>
+              </TableCell>
+              <TableCell>
+                <span className="type-caption text-muted-foreground">
+                  {unattributedStat.lastEventAt
+                    ? formatDistanceToNow(unattributedStat.lastEventAt)
+                    : "—"}
+                </span>
+              </TableCell>
+              <TableCell />
+            </TableRow>
+          )}
         </TableBody>
       </Table>
+
+      {canAssignUnattributed && (
+        <UnattributedAssignDialog
+          projectId={projectId}
+          orgId={orgId}
+          authors={unattributedAuthors}
+          open={assignOpen}
+          onOpenChange={setAssignOpen}
+        />
+      )}
     </div>
   );
 }

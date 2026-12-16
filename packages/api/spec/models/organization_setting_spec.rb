@@ -10,7 +10,26 @@ RSpec.describe OrganizationSetting, type: :model do
 
     it { should validate_presence_of(:key) }
     it { should validate_uniqueness_of(:key).scoped_to(:organization_id) }
-    it { should validate_presence_of(:value) }
+    it "rejects nil value" do
+      subject.value = nil
+      expect(subject).not_to be_valid
+      expect(subject.errors[:value]).to include("must be provided")
+    end
+
+    it "allows false as a value (boolean toggle off)" do
+      subject.value = false
+      expect(subject).to be_valid
+    end
+
+    it "allows 0 as a value" do
+      subject.value = 0
+      expect(subject).to be_valid
+    end
+
+    it "allows empty string as a value" do
+      subject.value = ""
+      expect(subject).to be_valid
+    end
   end
 
   describe '.get' do
@@ -27,6 +46,11 @@ RSpec.describe OrganizationSetting, type: :model do
 
     it 'returns nil when setting does not exist and no default' do
       expect(OrganizationSetting.get(organization, 'missing')).to be_nil
+    end
+
+    it 'returns false when stored value is false, not the default' do
+      OrganizationSetting.set(organization, 'toggle', false)
+      expect(OrganizationSetting.get(organization, 'toggle', default: true)).to eq(false)
     end
   end
 

@@ -1,6 +1,6 @@
 import { useNavigate } from "react-router-dom";
 import { CheckCircle } from "lucide-react";
-import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState } from "@/components/ui/error-state";
 import {
@@ -14,8 +14,7 @@ import {
 import { ProviderLogo } from "@/components/icons";
 import { useOrgRiskAlerts } from "@/hooks/useApi";
 import { humanizeToolName } from "@/lib/utils";
-import { formatCost, formatTokens, formatCount, periodLabel } from "@/lib/formatters";
-import { projectScopeLabel } from "@/lib/dashboardUtils";
+import { formatCost, formatTokens, formatCount } from "@/lib/formatters";
 import { cn } from "@/lib/utils";
 import { AppRoutes } from "@/lib/routes";
 import type { DashboardPeriod } from "@/lib/types";
@@ -28,11 +27,10 @@ interface RiskAlertsTableProps {
   className?: string;
 }
 
-/** Figma Eng Lead Risk Alerts: muted mixed-case headers, 16×8 cell padding. */
-const HEAD_CLASS = "text-xs font-medium text-muted-foreground";
+const HEAD_CLASS = "type-body text-muted-foreground";
 const CELL_CLASS = "py-4 px-2";
-const NUMERIC_CLASS = "text-right text-sm tabular-nums";
-const TOOL_NAME_CLASS = "text-sm";
+const NUMERIC_CLASS = "text-right type-body tabular-nums";
+const TOOL_NAME_CLASS = "type-body";
 
 function SkeletonRow() {
   return (
@@ -53,7 +51,7 @@ function SkeletonRow() {
   );
 }
 
-export function RiskAlertsTable({ orgId, projectId, projects, period, className }: RiskAlertsTableProps) {
+export function RiskAlertsTable({ orgId, projectId, period, className }: RiskAlertsTableProps) {
   const navigate = useNavigate();
   const { data: rows, isLoading, isError, refetch } = useOrgRiskAlerts(orgId, projectId, period);
 
@@ -61,18 +59,10 @@ export function RiskAlertsTable({ orgId, projectId, projects, period, className 
     navigate(`${AppRoutes.events.root}?tool_name=${encodeURIComponent(toolName)}&risk_level=not_none`);
   };
 
-  const scopeLabel = projects ? projectScopeLabel(projectId, projects, "Risk alerts") : undefined;
-
   return (
     <Card className={cn(className)}>
       <CardHeader className="pb-2">
         <span className="type-body-lg font-medium">Risk Alerts</span>
-        {scopeLabel && (
-          <CardDescription className="text-xs">
-            {scopeLabel}
-            {period && ` · ${periodLabel(period)}`}
-          </CardDescription>
-        )}
       </CardHeader>
       <CardContent>
         <Table>
@@ -102,7 +92,7 @@ export function RiskAlertsTable({ orgId, projectId, projects, period, className 
               <TableRow>
                 <TableCell colSpan={4} className="h-24 text-center">
                   <div className="flex flex-col items-center gap-2 text-muted-foreground">
-                    <CheckCircle className="size-6 text-green-500" />
+                    <CheckCircle className="size-6 text-chart-status-success" />
                     <span className="text-sm">No risk events detected</span>
                   </div>
                 </TableCell>
@@ -141,5 +131,6 @@ export function RiskAlertsTable({ orgId, projectId, projects, period, className 
         </Table>
       </CardContent>
     </Card>
+
   );
 }

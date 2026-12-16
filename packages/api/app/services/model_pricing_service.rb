@@ -8,7 +8,10 @@ class ModelPricingService
   # cache_write / cache_read are optional (Anthropic prompt caching); when absent,
   # cache tokens are not priced separately and fall back to 0.
   MODEL_PRICING = {
-    # OpenAI models (longer/specific patterns before shorter/generic ones)
+    "gpt-5-codex" => { input: 1.25, output: 10.00, cache_read: 0.125 },
+    "gpt-5-mini" => { input: 0.25, output: 2.00, cache_read: 0.025 },
+    "gpt-5-nano" => { input: 0.05, output: 0.40, cache_read: 0.005 },
+    "gpt-5" => { input: 1.25, output: 10.00, cache_read: 0.125 },
     "gpt-4o-mini" => { input: 0.15, output: 0.60 },
     "gpt-4o" => { input: 2.50, output: 10.00 },
     "gpt-4.1-mini" => { input: 0.40, output: 1.60 },
@@ -23,17 +26,17 @@ class ModelPricingService
     "o1" => { input: 15.00, output: 60.00 },
 
     # Anthropic models
-    "claude-fable-5" => { input: 10.00, output: 50.00 },
-    "claude-opus-4-8" => { input: 5.00, output: 25.00 },
-    "claude-opus-4-7" => { input: 5.00, output: 25.00 },
-    "claude-opus-4-6" => { input: 5.00, output: 25.00 },
-    "claude-opus-4-5" => { input: 5.00, output: 25.00 },
-    "claude-opus-4-1" => { input: 15.00, output: 75.00 },
+    "claude-fable-5" => { input: 10.00, output: 50.00, cache_write: 12.50, cache_read: 1.00 },
+    "claude-opus-4-8" => { input: 5.00, output: 25.00, cache_write: 6.25, cache_read: 0.50 },
+    "claude-opus-4-7" => { input: 5.00, output: 25.00, cache_write: 6.25, cache_read: 0.50 },
+    "claude-opus-4-6" => { input: 5.00, output: 25.00, cache_write: 6.25, cache_read: 0.50 },
+    "claude-opus-4-5" => { input: 5.00, output: 25.00, cache_write: 6.25, cache_read: 0.50 },
+    "claude-opus-4-1" => { input: 15.00, output: 75.00, cache_write: 18.75, cache_read: 1.50 },
     "claude-opus-4" => { input: 15.00, output: 75.00, cache_write: 18.75, cache_read: 1.50 },
     "claude-sonnet-5" => { input: 3.00, output: 15.00, cache_write: 3.75, cache_read: 0.30 },
-    "claude-sonnet-4-6" => { input: 3.00, output: 15.00 },
+    "claude-sonnet-4-6" => { input: 3.00, output: 15.00, cache_write: 3.75, cache_read: 0.30 },
     "claude-sonnet-4" => { input: 3.00, output: 15.00, cache_write: 3.75, cache_read: 0.30 },
-    "claude-haiku-4-5" => { input: 1.00, output: 5.00 },
+    "claude-haiku-4-5" => { input: 1.00, output: 5.00, cache_write: 1.25, cache_read: 0.10 },
     "claude-3-5-sonnet" => { input: 3.00, output: 15.00, cache_write: 3.75, cache_read: 0.30 },
     "claude-3-5-haiku" => { input: 0.80, output: 4.00, cache_write: 1.00, cache_read: 0.08 },
     "claude-3-opus" => { input: 15.00, output: 75.00, cache_write: 18.75, cache_read: 1.50 },
@@ -41,6 +44,10 @@ class ModelPricingService
     "claude-3-haiku" => { input: 0.25, output: 1.25, cache_write: 0.3125, cache_read: 0.025 },
 
     # Google models
+    "gemini-3.1-pro" => { input: 2.00, output: 12.00 },
+    "gemini-3-pro"   => { input: 2.00, output: 12.00 },
+    "gemini-3-flash" => { input: 0.50, output: 3.00 },
+    "gemini-3" => { input: 0.50, output: 3.00 },
     "gemini-2.5-pro"   => { input: 1.25, output: 10.00 },
     "gemini-2.5-flash" => { input: 0.30, output: 2.50 },
     "gemini-2.0-flash" => { input: 0.10, output: 0.40 },
@@ -49,7 +56,7 @@ class ModelPricingService
     "gemini-1.0-pro"   => { input: 0.50, output: 1.50 },
 
     # Default for unknown models
-    "default" => { input: 1.00, output: 3.00 }
+    "default" => { input: 1.00, output: 3.00, cache_write: 1.25, cache_read: 0.10 }
   }.freeze
 
   # Tool-based pricing (estimated averages when model is unknown)
@@ -67,6 +74,11 @@ class ModelPricingService
     "anthropic_api" => { input: 3.00, output: 15.00 },
     "openai_api" => { input: 2.50, output: 10.00 },
     "gemini_api" => { input: 0.50, output: 2.00 },
+    "codex" => { input: 1.25, output: 10.00 },
+    "gemini_cli" => { input: 0.50, output: 3.00 },
+    # Token fallback only: Kiro reports credits, not tokens, and is priced per credit in
+    # OtelEvents::KiroEventBuilder (USD_PER_INCLUDED_CREDIT).
+    "kiro" => { input: 1.00, output: 4.00 },
     "custom" => { input: 1.00, output: 3.00 }
   }.freeze
 
@@ -101,6 +113,18 @@ class ModelPricingService
       end
 
       MODEL_PRICING["default"]
+    end
+
+    # True when pricing_for_model resolves to something other than the "default"
+    # fallback: an org override, an exact key or a pattern match. "unknown" is
+    # never known.
+    def known_model?(model_name, organization: nil)
+      return false if model_name.blank? || model_name.to_s.casecmp?("unknown")
+
+      normalized = model_name.to_s.downcase
+      return true if pricing_override_for_model(normalized, organization: organization).present?
+
+      MODEL_PRICING.except("default").any? { |pattern, _| normalized.include?(pattern) }
     end
 
     def pricing_override_for_model(model_name, organization: nil)

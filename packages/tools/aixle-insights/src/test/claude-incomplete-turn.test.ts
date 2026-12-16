@@ -47,6 +47,8 @@ function makeTurn(overrides: Partial<ClaudeTranscriptTurn> = {}): ClaudeTranscri
     navToolCalls: 0,
     totalToolCalls: 0,
     contentHash: "",
+    messageIds: [],
+    requestIds: [],
     ...overrides,
   };
 }

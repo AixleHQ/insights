@@ -48,8 +48,9 @@ class OpenrouterTraceJob
       next if event_data.nil?
 
       ToolEvents::ConnectorUpsert.call(
-        unique_key:   "external_id",
-        unique_value: event_data.dig(:metadata, :external_id),
+        unique_key:     "external_id",
+        unique_value:   event_data.dig(:metadata, :external_id),
+        ingest_channel: "otlp",
         **event_data
       )
       upserted += 1
@@ -83,6 +84,14 @@ class OpenrouterTraceJob
     tokens_in  = attrs["gen_ai.usage.prompt_tokens"].to_i
     tokens_out = attrs["gen_ai.usage.completion_tokens"].to_i
 
+    # OpenRouter maps the request's `user` field to the `user.id` span attribute
+    # (Broadcast Webhook OTLP). When the calling app sets it per developer, it is our
+    # only per-actor signal on this org-level webhook stream. Carried as external_user_id
+    # so CorrelationService resolves it to a User via UserToolAccount(openrouter_api, user.id)
+    # — never guessed. Absent -> the dollar stays honestly pooled.
+    external_user_id = attrs["user.id"].presence
+    email = attrs["trace.metadata.email"].presence
+
     # OpenRouter stores cost in USD directly in the trace
     cost_usd = (attrs["openrouter.generation.cost"] ||
                 attrs["gen_ai.usage.cost"] ||
@@ -106,6 +115,8 @@ class OpenrouterTraceJob
       duration_ms: parse_duration_ms(span["startTimeUnixNano"], span["endTimeUnixNano"]),
       metadata: {
         external_id: external_id,
+        external_user_id: external_user_id,
+        email: email,
         provider: provider_slug,
         routed_model: model_raw,
         provider_name: provider_name,

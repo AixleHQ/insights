@@ -20,6 +20,7 @@ RSpec.describe GithubCopilotSyncJob, type: :job do
     allow(Oauth::GithubCopilotProvider).to receive(:new).with(connector).and_return(provider_double)
     allow(provider_double).to receive(:fetch_seats).and_return(seats_fixture)
     allow(provider_double).to receive(:fetch_billing_usage).and_return({})
+    allow(provider_double).to receive(:fetch_closed_months).and_return([])
   end
 
   describe "#perform — usage sync" do
@@ -66,6 +67,14 @@ RSpec.describe GithubCopilotSyncJob, type: :job do
 
       ToolEvent.where(tool_name: "github_copilot").each do |event|
         expect(event.event_type).to eq("completion")
+      end
+    end
+
+    it "stamps the v2 provider_sync canonical columns" do
+      described_class.new.perform(connector.id)
+
+      ToolEvent.where(tool_name: "github_copilot").each do |event|
+        expect(event).to have_attributes(schema_version: "v2", ingest_channel: "provider_sync")
       end
     end
 
@@ -177,6 +186,90 @@ RSpec.describe GithubCopilotSyncJob, type: :job do
         .and_return(billing_result)
 
       described_class.new.perform(connector.id)
+    end
+  end
+
+  describe "#perform — closed-month backfill (AIX-886)" do
+    let(:closed_months) do
+      [ { "overage_cost_usd" => 4.5, "billing_model" => "ai_credits",
+          "billing_period_start" => "2026-05-01", "billing_period_end" => "2026-05-31" } ]
+    end
+
+    before do
+      allow(provider_double).to receive(:fetch_usage).and_return([])
+      allow(provider_double).to receive(:fetch_closed_months).and_return(closed_months)
+    end
+
+    it "stores closed months on the first sync" do
+      described_class.new.perform(connector.id)
+
+      expect(connector.reload.config["closed_cycles"]).to eq(closed_months)
+    end
+
+    it "does not refetch history once it is stored" do
+      2.times { described_class.new.perform(connector.id) }
+
+      expect(provider_double).to have_received(:fetch_closed_months).once
+    end
+
+    it "leaves closed_cycles unset after a transient billing failure so the next sync retries" do
+      allow(provider_double).to receive(:fetch_closed_months)
+        .and_raise(Oauth::GithubCopilotProvider::TransientBillingError, "HTTP 503")
+      allow(Rails.logger).to receive(:warn)
+
+      described_class.new.perform(connector.id)
+
+      expect(connector.reload.config).not_to have_key("closed_cycles")
+    end
+
+    it "keeps the current-month sync when the backfill fails, and retries next sync" do
+      allow(provider_double).to receive(:fetch_closed_months).and_raise(RuntimeError, "billing down")
+      allow(Rails.logger).to receive(:warn)
+
+      described_class.new.perform(connector.id)
+
+      connector.reload
+      expect(connector.config).not_to have_key("closed_cycles")
+      expect(connector.status).to eq("connected")
+      expect(Rails.logger).to have_received(:warn).with(/Closed-month backfill failed.*billing down/)
+    end
+
+    context "month rollover after the backfill" do
+      around { |ex| travel_to(Date.new(2026, 11, 3)) { ex.run } }
+
+      let(:final_oct) do
+        { "overage_cost_usd" => 21.0, "billing_model" => "ai_credits",
+          "billing_period_start" => "2026-10-01", "billing_period_end" => "2026-10-31" }
+      end
+
+      before do
+        allow(provider_double).to receive(:fetch_month).and_return(final_oct)
+        connector.update!(config: { "billing_period_start" => "2026-10-01", "overage_cost_usd" => 18.0,
+                                    "closed_cycles" => closed_months })
+      end
+
+      it "refetches the month that just closed and records it as final" do
+        described_class.new.perform(connector.id)
+
+        expect(provider_double).to have_received(:fetch_month).with("2026-10-01")
+        expect(connector.reload.config["closed_cycles"]).to eq([ final_oct, *closed_months ])
+      end
+
+      it "does not refetch a month that is already final" do
+        connector.update!(config: connector.config.merge("closed_cycles" => [ final_oct ]))
+
+        described_class.new.perform(connector.id)
+
+        expect(provider_double).not_to have_received(:fetch_month)
+      end
+
+      it "does nothing while the stored month is the current one" do
+        connector.update!(config: connector.config.merge("billing_period_start" => "2026-11-01"))
+
+        described_class.new.perform(connector.id)
+
+        expect(provider_double).not_to have_received(:fetch_month)
+      end
     end
   end
 

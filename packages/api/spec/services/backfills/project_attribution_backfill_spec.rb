@@ -139,5 +139,53 @@ RSpec.describe Backfills::ProjectAttributionBackfill do
         expect { described_class.run(dry_run: false) }.to output(/user_id NULL/).to_stdout
       end
     end
+
+    # AIX-453 TASK 2 — after attributing project_id, stamp repository_id from the
+    # project's linked repository so historical local-git events resolve to a repo.
+    context "repository_id stamping" do
+      let(:project) { create(:project, organization: organization) }
+
+      before { create(:project_membership, user: user, project: project) }
+
+      context "when the project has exactly one linked repository" do
+        let!(:repository) do
+          create(:repository, :local, organization: organization, project: project,
+                 git_remote_url: "https://github.com/org/backfilled")
+        end
+
+        it "sets repository_id on the attributed events" do
+          events = create_list(:tool_event, 2, user: user, organization: organization, project: nil, repository: nil)
+
+          described_class.run(dry_run: false)
+
+          expect(ToolEvent.where(id: events.map(&:id)).distinct.pluck(:repository_id)).to eq([ repository.id ])
+        end
+
+        it "is idempotent on repository_id for a second run" do
+          create_list(:tool_event, 2, user: user, organization: organization, project: nil, repository: nil)
+
+          2.times { described_class.run(dry_run: false) }
+
+          expect(ToolEvent.where(organization: organization, user: user).where.not(repository_id: nil).count).to eq(2)
+        end
+      end
+
+      context "when the project has multiple linked repositories" do
+        before do
+          create(:repository, :local, organization: organization, project: project,
+                 git_remote_url: "https://github.com/org/repo-a")
+          create(:repository, :local, organization: organization, project: project,
+                 git_remote_url: "https://github.com/org/repo-b")
+        end
+
+        it "leaves repository_id nil (ambiguous)" do
+          ev = create(:tool_event, user: user, organization: organization, project: nil, repository: nil)
+
+          described_class.run(dry_run: false)
+
+          expect(ev.reload.repository_id).to be_nil
+        end
+      end
+    end
   end
 end

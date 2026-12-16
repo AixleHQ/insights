@@ -5,6 +5,8 @@ module Api
     class IngestController < ActionController::API
       include IngestTokenAuthentication
       include IngestRateLimiter
+      include ProjectContributionEnforcement
+      include ToolAccountActivation
 
       # POST /api/v1/ingest/events
       def create
@@ -21,11 +23,9 @@ module Api
         event_params[:user_id] = @tool_account.user.id
         event_params[:tool_name] = @tool_account.tool_name
         event_params[:event_type] = event_params[:event_type].presence || "other"
-
-        # Reject when the user lacks Owner/Member role on a project they can
-        # otherwise see; strip project_id that is invalid or from another scope
-        # (attribution is additive, never blocking) — see AIX-503.
-        enforce_project_contribution!(event_params)
+        event_params[:ingest_channel] = "package"
+        event_params[:project_id] = resolve_project_id!(event_params[:project_id])
+        enforce_repository_attribution!(event_params)
 
         raw_key = store_raw_event(request.raw_post, org)
         workflow_result = start_ingestion_workflow(raw_key, event_params, org)
@@ -35,7 +35,7 @@ module Api
         data[:workflowId] = workflow_result[:workflow_id] if workflow_result[:workflow_id]
         data[:fallback] = true if workflow_result[:fallback]
         render json: { data: data }, status: :accepted
-      rescue ProjectContributionDenied
+      rescue ProjectContributionEnforcement::ProjectContributionDenied
         render json: { error: "Forbidden", code: "project_role_required" }, status: :forbidden
       rescue ActiveRecord::RecordInvalid => e
         Rails.logger.warn "[Ingest] Validation failed: #{e.message}"
@@ -44,7 +44,8 @@ module Api
           errors: e.record.errors.to_hash(true).transform_values { |msgs| msgs.map { |m| m.is_a?(Hash) ? m[:message] : m } }
         }, status: :unprocessable_content
       rescue ActionController::ParameterMissing, JSON::ParserError => e
-        Rails.logger.warn "[Ingest] Bad request: #{e.message}"
+        # A JSON parser message quotes the body; the missing-parameter message names a key only.
+        Rails.logger.warn "[Ingest] Bad request: #{e.is_a?(JSON::ParserError) ? e.class.name : e.message}"
         render json: { error: "Bad Request", message: e.message }, status: :bad_request
       end
 
@@ -54,47 +55,35 @@ module Api
       # bugs are silently masked as 422 responses and ingest clients incorrectly
       # treat them as their own bad input.
 
-      class ProjectContributionDenied < StandardError; end
+      private
 
       private
 
-      # Enforce the project-level contribution rule (AIX-503):
-      #   - malformed / cross-scope / unknown project_id → stripped (additive attribution)
-      #   - project the user CAN reach but only as a Viewer → reject (403)
-      #   - project where the user is Owner/Member → passes through
-      def enforce_project_contribution!(event_params)
-        pid = event_params[:project_id]
-        return unless pid.present?
+      # Repository attribution is additive, never blocking (mirrors project_id):
+      # a malformed or out-of-scope repository_id is silently stripped so a stale
+      # CLI never gets a hard failure over attribution metadata.
+      def enforce_repository_attribution!(event_params)
+        rid = event_params[:repository_id]
+        return if rid.blank?
 
-        if pid !~ /\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i
-          event_params.delete(:project_id)
-          Rails.logger.warn("[Ingest] project_id #{pid.inspect} is not a valid UUID — stripped")
+        if rid !~ /\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i
+          event_params.delete(:repository_id)
+          Rails.logger.warn("[Ingest] repository_id #{rid.inspect} is not a valid UUID — stripped")
           return
         end
 
-        project = accessible_projects.find_by(id: pid)
-        if project.nil?
-          event_params.delete(:project_id)
-          Rails.logger.warn("[Ingest] project_id #{pid} not accessible — stripped")
-          return
-        end
+        return if accessible_repositories.exists?(id: rid)
 
-        return if can_contribute_to_project?(project)
-
-        Rails.logger.warn("[Ingest] project_id #{pid} rejected — user lacks Owner/Member role")
-        raise ProjectContributionDenied
+        event_params.delete(:repository_id)
+        Rails.logger.warn("[Ingest] repository_id #{rid} not accessible — stripped")
       end
 
-      # Owner/Member contribution rights on a specific project. Personal-project
-      # owners always qualify; org owners are implicit contributors to every org
-      # project; otherwise an explicit Owner/Member project membership is required.
-      def can_contribute_to_project?(project)
+      # Repositories the token principal may attribute events to: those in the
+      # token's organization or owned by the token user.
+      def accessible_repositories
+        org = @tool_account.organization
         user = @tool_account.user
-        return true if project.personal? && project.owner_id == user.id
-        return true if project.organization_project? && user.role_in(project.organization) == "owner"
-
-        membership = project.project_memberships.find_by(user_id: user.id)
-        membership&.can_edit? || false
+        Repository.where(organization_id: org.id).or(Repository.where(owner_id: user.id))
       end
 
       def store_raw_event(raw_payload, org)
@@ -126,8 +115,8 @@ module Api
           return fallback_direct_insert(event_params, org)
         end
 
-        unless Temporal::Client.workers_polling?
-          log_fallback!(reason: "no_workers_polling", organization_id: org.id)
+        unless Temporal::Client.accepting_workflows?
+          log_fallback!(reason: "temporal_not_accepting", organization_id: org.id)
           return fallback_direct_insert(event_params, org)
         end
 
@@ -153,7 +142,7 @@ module Api
           reason: "temporal_unavailable",
           organization_id: org.id,
           error_class: e.class.name,
-          message: e.message
+          log_only: { message: e.message }
         )
         Rollbar.error(e, component: "ingest", stage: "temporal_start", organization_id: org.id)
         fallback_direct_insert(event_params, org)
@@ -164,13 +153,20 @@ module Api
       # ops can detect prolonged degraded ingest. Every fallback emits a structured
       # WARN log with a stable event key (`ingest_fallback_taken`) plus a Rollbar
       # warning so the on-call team can see fallback volume and trends.
-      def log_fallback!(reason:, organization_id:, **extra)
+      # AIX-714: `log_only` never reaches Rollbar. A String first argument makes
+      # rollbar-gem build body.message (item.rb:272-278) rather than body.trace, and
+      # RollbarPrivacySanitizer walks only :trace/:trace_chain — so anything passed
+      # here as `extra` is egressed verbatim. Exception text goes in `log_only`; the
+      # adjacent Rollbar.error(e, ...) already reports the exception itself through
+      # the channel the sanitizer does cover.
+      def log_fallback!(reason:, organization_id:, log_only: {}, **extra)
         Rails.logger.warn(
           structured_log_line(
             "ingest_fallback_taken",
             reason: reason,
             organization_id: organization_id,
-            **extra
+            **extra,
+            **log_only
           )
         )
         Rollbar.warning(
@@ -190,7 +186,9 @@ module Api
           organization_id: org.id,
           user_id: event_params[:user_id],
           project_id: event_params[:project_id],
+          repository_id: event_params[:repository_id],
           tool_name: event_params[:tool_name],
+          ingest_channel: event_params[:ingest_channel],
           event_type: event_params[:event_type],
           model: event_params[:model],
           tokens_in: event_params[:tokens_in],
@@ -201,6 +199,7 @@ module Api
           occurred_at: event_params[:occurred_at] || Time.current,
           metadata: event_params[:metadata] || {}
         }
+        attributes.merge!(event_params.slice(:cache_read_tokens, :cache_write_tokens, :base_input_tokens))
         result = ToolEvents::Upsert.call(attributes)
         tool_event = result[:tool_event]
 
@@ -213,20 +212,11 @@ module Api
         { workflow_id: nil, tool_event_id: tool_event.id, fallback: true }
       end
 
-      def activate_tool_account_if_needed!
-        return unless @tool_account.may_activate_connection?
-
-        @tool_account.activate_connection!
-      rescue AASM::InvalidTransition
-        # A concurrent ingest request already activated the account — reload to get
-        # current state and continue normally; the transition is idempotent.
-        @tool_account.reload
-      end
-
       def permitted_params
         params.permit(
           :tool_name, :event_type, :model, :tokens_in, :tokens_out, :tokens_total,
-          :cost_usd, :duration_ms, :occurred_at, :project_id, :user_id,
+          :cost_usd, :duration_ms, :occurred_at, :project_id, :repository_id,
+          :cache_read_tokens, :cache_write_tokens, :base_input_tokens,
           metadata: {}
         ).to_h.symbolize_keys
       end

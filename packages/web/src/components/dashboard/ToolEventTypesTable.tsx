@@ -10,7 +10,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState } from "@/components/ui/error-state";
 import { formatCost, formatTokens, formatCount } from "@/lib/formatters";
 import { getEventTypeMeta } from "@/lib/event-types";
+import { cn } from "@/lib/utils";
 import type { ToolEventTypeStat } from "@/lib/types";
+
+const HEAD_CLASS = "type-caption text-muted-foreground font-normal";
 
 interface ToolEventTypesTableProps {
   eventTypes: ToolEventTypeStat[];
@@ -33,15 +36,15 @@ function SkeletonRow() {
 
 export function ToolEventTypesTable({ eventTypes, isLoading, isError, onRetry }: ToolEventTypesTableProps) {
   return (
-    <div className="rounded-md border">
+    <div>
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead>Type</TableHead>
-            <TableHead className="text-right">Events</TableHead>
-            <TableHead className="hidden sm:table-cell text-right">Tokens In</TableHead>
-            <TableHead className="hidden sm:table-cell text-right">Tokens Out</TableHead>
-            <TableHead className="text-right">Cost</TableHead>
+            <TableHead className={HEAD_CLASS}>Type</TableHead>
+            <TableHead className={cn(HEAD_CLASS, "text-right")}>Events</TableHead>
+            <TableHead className={cn(HEAD_CLASS, "hidden sm:table-cell text-right")}>Tokens In</TableHead>
+            <TableHead className={cn(HEAD_CLASS, "hidden sm:table-cell text-right")}>Tokens Out</TableHead>
+            <TableHead className={cn(HEAD_CLASS, "text-right")}>Cost</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -67,17 +70,11 @@ export function ToolEventTypesTable({ eventTypes, isLoading, isError, onRetry }:
           ) : (
             eventTypes.filter((row) => row.eventCount > 0).map((row) => {
               const meta = getEventTypeMeta(row.name);
-              const Icon = meta.icon;
 
               return (
                 <TableRow key={row.name}>
-                  <TableCell className="font-medium">
-                    <span className="inline-flex items-center gap-1.5">
-                      <Icon className="size-3.5 text-muted-foreground" />
-                      {meta.label}
-                    </span>
-                  </TableCell>
-                  <TableCell className="text-right font-mono text-sm">
+                  <TableCell className="font-medium">{meta.label}</TableCell>
+                  <TableCell className="text-right font-mono text-sm text-muted-foreground">
                     {formatCount(row.eventCount)}
                   </TableCell>
                   <TableCell className="hidden sm:table-cell text-right font-mono text-sm text-muted-foreground">
@@ -86,7 +83,7 @@ export function ToolEventTypesTable({ eventTypes, isLoading, isError, onRetry }:
                   <TableCell className="hidden sm:table-cell text-right font-mono text-sm text-muted-foreground">
                     {formatTokens(row.tokensOut)}
                   </TableCell>
-                  <TableCell className="text-right font-mono text-sm">
+                  <TableCell className="text-right font-mono text-sm text-muted-foreground">
                     {formatCost(row.costUsd)}
                   </TableCell>
                 </TableRow>

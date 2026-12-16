@@ -17,14 +17,29 @@ puts "  Host: #{TEMPORAL_HOST}"
 puts "  Namespace: #{TEMPORAL_NAMESPACE}"
 puts "  Task Queue: #{TASK_QUEUE}"
 
-client = Temporalio::Client.connect(TEMPORAL_HOST, TEMPORAL_NAMESPACE)
+require_relative "../lib/temporal/payload_encryption_codec"
+
+# Same codec as the Rails client (packages/api/app/services/temporal/client.rb): payloads
+# and failure messages are encrypted, so workflow history holds no prompt text (FLOW-fix).
+DATA_CONVERTER = Temporalio::Converters::DataConverter.new(
+  payload_codec: Temporal::PayloadEncryptionCodec.new,
+  failure_converter: Temporalio::Converters::FailureConverter.new(
+    encode_common_attributes: Temporal::PayloadEncryptionCodec.enabled?
+  )
+)
+
+client = Temporalio::Client.connect(TEMPORAL_HOST, TEMPORAL_NAMESPACE, data_converter: DATA_CONVERTER)
 
 worker = Temporalio::Worker.new(
   client: client,
   task_queue: TASK_QUEUE,
+  # Required by the SDK once the client has a payload codec: without it Worker.new raises
+  # ArgumentError and the worker never starts (FLOW-fix).
+  workflow_payload_codec_thread_pool: Temporalio::Worker::ThreadPool.default,
   workflows: [
     Workflows::HelloWorkflow,
-    Workflows::IngestionSanitizationWorkflow
+    Workflows::IngestionSanitizationWorkflow,
+    Workflows::ExistingEventSanitizationWorkflow
   ],
   activities: [
     Activities::GreetingActivity.new,
@@ -33,6 +48,7 @@ worker = Temporalio::Worker.new(
     Activities::ClassificationActivity.new,
     Activities::SanitizationActivity.new,
     Activities::PersistenceActivity.new,
+    Activities::AuditExistingEventActivity.new,
     Activities::PersistPromptActivity.new,
     Activities::AlertActivity.new,
     Activities::BroadcastActivity.new

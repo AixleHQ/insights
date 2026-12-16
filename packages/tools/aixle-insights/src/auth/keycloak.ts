@@ -243,10 +243,12 @@ export function defaultKeycloakIssuer(ingestHost?: string): string {
 
 export function defaultKeycloakClientId(): string {
   return (
+    process.env["KEYCLOAK_CLIENT_ID"]?.trim() ||
     readEnvWithDeprecatedAlias({
       current: "AIXLE_INSIGHTS_KEYCLOAK_CLIENT_ID",
       deprecated: "DB90_KEYCLOAK_CLIENT_ID",
       onDeprecatedUse: warnDeprecatedEnvVar,
-    }) || "db90-web"
+    }) ||
+    "db90-web"
   );
 }

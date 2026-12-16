@@ -24,13 +24,13 @@ namespace :admin do
       get :export
     end
   end
-
   # Full CRUD - manually define to include new/edit in API-only mode
   # new/edit routes have no `as:` here — named helpers are registered below
   # outside the namespace block to get the correct new_admin_*/edit_admin_* names.
   %w[invitations organizations organization_connectors organization_memberships
      organization_retention_policies projects project_memberships
-     repositories sanitization_policies users user_tool_accounts].each do |res|
+     repositories sanitization_policies users user_tool_accounts
+     bedrock_subproduct_mappings flow_deployments].each do |res|
     singular = res.singularize
     get res, to: "#{res}#index", as: res.to_sym
     get "#{res}/export", to: "#{res}#export"
@@ -51,6 +51,10 @@ namespace :admin do
   post "organization_connectors/:id/force_sync", to: "organization_connectors#force_sync", as: :force_sync_organization_connector
   post "organization_connectors/:id/revoke", to: "organization_connectors#revoke", as: :revoke_organization_connector
 
+  post "flow_deployments/:id/rotate_secret", to: "flow_deployments#rotate_secret", as: :rotate_secret_flow_deployment
+  post "flow_deployments/:id/disable", to: "flow_deployments#disable", as: :disable_flow_deployment
+  post "flow_deployments/:id/enable", to: "flow_deployments#enable", as: :enable_flow_deployment
+
   # Special sanitization policy actions
   post "sanitization_policies/:id/activate", to: "sanitization_policies#activate", as: :activate_sanitization_policy
   post "sanitization_policies/:id/deactivate", to: "sanitization_policies#deactivate", as: :deactivate_sanitization_policy
@@ -70,7 +74,8 @@ end
 scope path: "/admin", module: "admin" do
   %w[invitations organizations organization_connectors organization_memberships
      organization_retention_policies projects project_memberships
-     repositories sanitization_policies users user_tool_accounts].each do |res|
+     repositories sanitization_policies users user_tool_accounts
+     bedrock_subproduct_mappings flow_deployments].each do |res|
     singular = res.singularize
     get "#{res}/new", to: "#{res}#new", as: :"new_admin_#{singular}"
     get "#{res}/:id/edit", to: "#{res}#edit", as: :"edit_admin_#{singular}"

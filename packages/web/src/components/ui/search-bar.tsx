@@ -1,5 +1,5 @@
 import * as React from "react"
-import { Search, X } from "lucide-react"
+import { Search, X, Command } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Input } from "@/components/ui/input"
 
@@ -27,6 +27,11 @@ function SearchBar({
     }
   }
 
+  const isCmdK =
+    shortcutHint === "⌘K" ||
+    shortcutHint === "Cmd+K" ||
+    shortcutHint === "cmd+k"
+
   return (
     <div className={cn("relative", className)}>
       <Search className="absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground pointer-events-none" />
@@ -49,8 +54,18 @@ function SearchBar({
           <X className="size-3.5" />
         </button>
       ) : shortcutHint ? (
-        <kbd className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 hidden sm:inline-flex items-center rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground select-none">
-          {shortcutHint}
+        <kbd
+          aria-hidden
+          className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 hidden h-5 select-none items-center gap-0.5 rounded border border-border bg-muted px-1.5 font-mono text-[10px] font-medium text-muted-foreground sm:inline-flex"
+        >
+          {isCmdK ? (
+            <>
+              <Command className="size-3" />
+              K
+            </>
+          ) : (
+            shortcutHint
+          )}
         </kbd>
       ) : null}
     </div>

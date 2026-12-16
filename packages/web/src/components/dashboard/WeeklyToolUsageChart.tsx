@@ -6,9 +6,8 @@ import {
   ResponsiveContainer,
   XAxis,
   YAxis,
-  Legend,
 } from "recharts";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Select,
   SelectContent,
@@ -16,7 +15,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Button } from "@/components/ui/button";
 import {
   ChartContainer,
   ChartTooltip,
@@ -25,143 +23,189 @@ import {
 import type { ChartConfig } from "@/components/ui/chart";
 import { ChartSkeleton } from "@/components/ui/skeletons";
 import { ErrorState } from "@/components/ui/error-state";
-import { cn, getToolColor, humanizeToolName } from "@/lib/utils";
-import { formatCount, periodLabel } from "@/lib/formatters";
-import { useDailyByTool, useDailyByModel } from "@/hooks/useApi";
+import { cn, getToolColor, getSeriesColor, humanizeToolName } from "@/lib/utils";
+import { getModelDisplayName } from "@/lib/model-names";
+import { useDailyByTool, useDailyByModel, useMemberDailyByTool, useMemberDailyByModel } from "@/hooks/useApi";
+import type { DailyByToolOpts, DailyByToolResponse, DailyByModelResponse } from "@/hooks/useApi";
 import type { DashboardPeriod } from "@/lib/types";
-import { currentMonth, formatWeekRange, getLast12Months, projectScopeLabel } from "@/lib/dashboardUtils";
+import { currentMonth, formatWeekRange, getLast12Months } from "@/lib/dashboardUtils";
+import { formatBucketDate } from "@/lib/display-timezone";
+import { formatCount } from "@/lib/formatters";
+import { RangeSegmentedControl } from "./RangeSegmentedControl";
+import { MEMBER_PERIOD_LABELS, type MemberPeriod } from "./memberPeriods";
+
+type GroupBy = "tool" | "model";
+
+const GROUP_BY_OPTIONS = [
+  { value: "tool", label: "Tool" },
+  { value: "model", label: "Model" },
+] as const;
+
+// Member dashboard window → stats query. Buckets keep the bar count readable: days for a
+// week, weeks for 30/90 days, months over all time (Figma Personal View "Usage by tool").
+const MEMBER_PERIOD_QUERY: Record<MemberPeriod, Omit<DailyByToolOpts, "projectId" | "enabled">> = {
+  "7d": { days: 7, period: "day" },
+  "30d": { days: 30, period: "week" },
+  "90d": { days: 90, period: "week" },
+  all_time: { allTime: true, period: "month" },
+};
 
 interface WeeklyToolUsageChartProps {
   orgId: string;
   projectId?: string;
-  projects?: { id: string; name: string }[];
+  // "tool" (default) groups by coding tool (stats/daily_by_tool); "model" groups by model
+  // (stats/daily_by_model). The member view ignores it and owns a Tool | Model toggle.
+  groupBy?: GroupBy;
+  // When present, the chart pulls this member's own usage (spec §3.4) via the per-member
+  // endpoints instead of the org-wide ones. Org path is unchanged when absent.
+  userId?: string;
+  // Member view: the page's period (shared with the KPI cards) and its event total for the
+  // "N Events · Last 30 days" subtitle. The member view has no month picker of its own.
+  memberPeriod?: MemberPeriod;
+  totalEvents?: number;
   externalPeriod?: DashboardPeriod;
   className?: string;
+  // Full-screen chart pages put the title in the page header (Figma Usage Breakdown), so the
+  // card drops its own header row.
+  hideHeader?: boolean;
   selectedMonth?: string;
   onMonthChange?: (month: string) => void;
 }
 
-const MODEL_PALETTE = [
-  "hsl(221 83% 53%)",
-  "hsl(142 71% 45%)",
-  "hsl(339 90% 51%)",
-  "hsl(32 95% 55%)",
-  "hsl(271 91% 65%)",
-  "hsl(199 89% 48%)",
-  "hsl(0 72% 51%)",
-  "hsl(60 100% 38%)",
-];
-
-function getModelColor(index: number): string {
-  return MODEL_PALETTE[index % MODEL_PALETTE.length];
+// "Other" is always the provider-other gray; tools take their provider hue, models a tier shade.
+function seriesColor(key: string, keys: string[], byModel: boolean): string {
+  if (key === OTHER_SERIES_KEY) return "var(--color-chart-provider-other)";
+  return byModel ? getSeriesColor(key, keys) : getToolColor(key);
 }
 
-function formatMonthLabel(monthValue: string): string {
-  return periodLabel({ type: "month", value: monthValue });
-}
+// Figma shows at most four series: the three largest over the window plus a gray "Other".
+const MAX_NAMED_SERIES = 3;
+const OTHER_SERIES_KEY = "Other";
 
-export function WeeklyToolUsageChart({
-  orgId,
-  projectId,
-  projects,
-  externalPeriod,
-  className,
-  selectedMonth: selectedMonthProp,
-  onMonthChange,
-}: WeeklyToolUsageChartProps) {
-  const [groupBy, setGroupBy] = useState<"tool" | "model">("tool");
+export function WeeklyToolUsageChart({ orgId, projectId, groupBy: groupByProp = "tool", userId, memberPeriod = "30d", totalEvents, externalPeriod, className, hideHeader = false, selectedMonth: selectedMonthProp, onMonthChange }: WeeklyToolUsageChartProps) {
+  // Usage is grouped by tool (stats/daily_by_tool) or model (stats/daily_by_model); the chart
+  // shape is identical, only the series keys differ.
   const [internalMonth, setInternalMonth] = useState(currentMonth);
 
   const months = useMemo(() => getLast12Months(), []);
 
-  const controlled = !!externalPeriod;
-  const isAllTime = externalPeriod?.type === "all_time";
+  const isMember = !!userId;
+  const [memberGroupBy, setMemberGroupBy] = useState<GroupBy>("tool");
+  const groupBy = isMember ? memberGroupBy : groupByProp;
+
+  const controlled = !!externalPeriod || isMember;
+  const isAllTime = isMember ? memberPeriod === "all_time" : externalPeriod?.type === "all_time";
 
   const selectedMonth = selectedMonthProp ?? internalMonth;
   const setSelectedMonth = onMonthChange ?? setInternalMonth;
-  const activeMonth = externalPeriod?.type === "month" ? externalPeriod.value : selectedMonth;
 
-  const opts = useMemo(() => {
-    if (isAllTime) return { allTime: true, period: "month" as const, projectId };
-    // Figma Team dashboard: Tool and Model both use weekly grouped bars.
-    return { period: "week" as const, month: activeMonth, projectId };
-  }, [isAllTime, activeMonth, projectId]);
+  const opts = useMemo((): DailyByToolOpts => {
+    if (isMember) return { ...MEMBER_PERIOD_QUERY[memberPeriod], projectId };
+    if (externalPeriod?.type === "all_time") return { allTime: true, period: "month", projectId };
+    const month = externalPeriod?.value ?? selectedMonth;
+    return { period: "week", month, projectId };
+  }, [isMember, memberPeriod, externalPeriod, selectedMonth, projectId]);
 
-  const { data: toolData, isLoading: isLoadingTool, isError: isErrorTool, refetch: refetchTool } =
-    useDailyByTool(orgId, opts);
-  const { data: modelData, isLoading: isLoadingModel, isError: isErrorModel, refetch: refetchModel } =
-    useDailyByModel(orgId, opts);
+  const byModel = groupBy === "model";
 
-  const isLoading = groupBy === "tool" ? isLoadingTool : isLoadingModel;
-  const isError = groupBy === "tool" ? isErrorTool : isErrorModel;
-  const refetch = groupBy === "tool" ? refetchTool : refetchModel;
+  const orgToolQuery = useDailyByTool(orgId, { ...opts, enabled: !isMember && !byModel });
+  const orgModelQuery = useDailyByModel(orgId, { ...opts, enabled: !isMember && byModel });
+  const memberToolQuery = useMemberDailyByTool(orgId, userId ?? "", { ...opts, enabled: isMember && !byModel });
+  const memberModelQuery = useMemberDailyByModel(orgId, userId ?? "", { ...opts, enabled: isMember && byModel });
+  const { data: toolData, isLoading, isError, refetch } = isMember
+    ? byModel
+      ? memberModelQuery
+      : memberToolQuery
+    : byModel
+      ? orgModelQuery
+      : orgToolQuery;
 
-  const { keys, chartData, chartConfig, totalEvents } = useMemo(() => {
-    const formatLabel = (dateStr: string) => {
-      if (isAllTime) {
-        return new Date(dateStr + "T00:00:00").toLocaleDateString("en-US", {
-          month: "short",
-          year: "numeric",
-        });
-      }
-      return formatWeekRange(dateStr);
-    };
+  const bucket = opts.period ?? "week";
 
-    type ChartRow = { date: string; dateLabel: string; [key: string]: string | number };
+  const { keys, chartData, chartConfig } = useMemo(() => {
+    const formatLabel = (dateStr: string) =>
+      bucket === "month"
+        ? formatBucketDate(dateStr, { month: "short", year: "numeric" })
+        : bucket === "day"
+          ? formatBucketDate(dateStr, { month: "short", day: "numeric" })
+          : formatWeekRange(dateStr);
 
-    if (groupBy === "tool") {
-      const tools = toolData?.tools ?? [];
-      const data: ChartRow[] = (toolData?.data ?? []).map((row) => ({
-        ...row,
-        dateLabel: formatLabel(row.date),
-      }));
-      const config: ChartConfig = {};
-      tools.forEach((tool) => {
-        config[tool] = { label: humanizeToolName(tool), color: getToolColor(tool) };
-      });
-      const events = data.reduce(
-        (sum, row) => sum + tools.reduce((s, tool) => s + (Number(row[tool]) || 0), 0),
-        0
-      );
-      return { keys: tools, chartData: data, chartConfig: config, totalEvents: events };
-    }
+    const allSeries: string[] = (byModel
+      ? (toolData as DailyByModelResponse | undefined)?.models
+      : (toolData as DailyByToolResponse | undefined)?.tools) ?? [];
+    const rows = (toolData?.data ?? []) as Record<string, unknown>[];
+    const valueOf = (row: Record<string, unknown>, key: string) => Number(row[key] ?? 0) || 0;
 
-    const models = modelData?.models ?? [];
-    const data: ChartRow[] = (modelData?.data ?? []).map((row) => ({
-      ...row,
-      dateLabel: formatLabel(row.date),
-    }));
-    const config: ChartConfig = {};
-    models.forEach((model, i) => {
-      config[model] = { label: model, color: getModelColor(i) };
-    });
-    const events = data.reduce(
-      (sum, row) => sum + models.reduce((s, model) => s + (Number(row[model]) || 0), 0),
-      0
+    // Rank series by their total over the window; everything past the top three folds into
+    // "Other" so the legend and the bar groups stay readable (Figma Usage Breakdown).
+    // A server-side "Other" bucket always sorts last, as in the Figma legend.
+    const ranked = [...allSeries].sort(
+      (a, b) =>
+        Number(a === OTHER_SERIES_KEY) - Number(b === OTHER_SERIES_KEY) ||
+        rows.reduce((s, r) => s + valueOf(r, b), 0) - rows.reduce((s, r) => s + valueOf(r, a), 0)
     );
-    return { keys: models, chartData: data, chartConfig: config, totalEvents: events };
-  }, [groupBy, toolData, modelData, isAllTime]);
+    const folds = ranked.length > MAX_NAMED_SERIES + 1;
+    const named = folds ? ranked.slice(0, MAX_NAMED_SERIES) : ranked;
+    const folded = folds ? ranked.slice(MAX_NAMED_SERIES) : [];
+    const series = folds ? [...named, OTHER_SERIES_KEY] : named;
 
-  const getColor = (key: string, index: number) =>
-    groupBy === "tool" ? getToolColor(key) : getModelColor(index);
+    const data = rows.map((row) => {
+      const out: Record<string, unknown> = { ...row, dateLabel: formatLabel(String(row.date)) };
+      if (folds) {
+        folded.forEach((k) => delete out[k]);
+        out[OTHER_SERIES_KEY] = folded.reduce((s, k) => s + valueOf(row, k), 0);
+      }
+      return out;
+    });
+    const config: ChartConfig = {};
+    series.forEach((key) => {
+      config[key] = {
+        label: byModel ? getModelDisplayName(key) : key === OTHER_SERIES_KEY ? key : humanizeToolName(key),
+        color: seriesColor(key, series, byModel),
+      };
+    });
+    // Weeks with every series at zero are an empty period, not a chart with a legend and no bars.
+    const hasValues = rows.some((row) => allSeries.some((k) => valueOf(row, k) > 0));
+    return { keys: series, chartData: hasValues ? data : [], chartConfig: config };
+  }, [toolData, bucket, byModel]);
 
-  const scopeLabel = projects ? projectScopeLabel(projectId, projects, "Usage data") : undefined;
-  const chartTitle = groupBy === "tool" ? "Usage by tool" : "Usage by model";
-  const periodSubtitle = isAllTime ? "all time" : formatMonthLabel(activeMonth);
-  const chartSubtitle = [scopeLabel, `${formatCount(totalEvents)} events`, periodSubtitle]
-    .filter(Boolean)
-    .join(" · ");
+  // Chart Color System: tools take their provider's hue, models a shade of it (by tier). The
+  // full model list is passed so two versions of one tier stay distinguishable.
+  const colorOf = (key: string) => seriesColor(key, keys, byModel);
+  const labelOf = (key: string) =>
+    byModel ? getModelDisplayName(key) : key === OTHER_SERIES_KEY ? key : humanizeToolName(key);
 
   return (
     <Card className={cn("col-span-full", className)}>
-      <CardHeader className="flex flex-row items-start justify-between space-y-0 pb-2">
-        <div className="space-y-1">
-          <CardTitle className="text-base font-medium">{chartTitle}</CardTitle>
-          {!isLoading && !isError && chartData.length > 0 && (
-            <p className="text-sm text-muted-foreground">{chartSubtitle}</p>
-          )}
-        </div>
+      {!hideHeader && (
+      <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+        {isMember ? (
+          // Figma Personal View: "Usage by tool" + "N Events · <page period>", Tool | Model.
+          <div className="space-y-1">
+            <CardTitle className="text-base font-medium">
+              {byModel ? "Usage by model" : "Usage by tool"}
+            </CardTitle>
+            <CardDescription>
+              {[
+                totalEvents !== undefined ? `${formatCount(totalEvents)} Events` : null,
+                memberPeriod === "all_time" ? "All time" : `Last ${MEMBER_PERIOD_LABELS[memberPeriod]}`,
+              ].filter(Boolean).join(" · ")}
+            </CardDescription>
+          </div>
+        ) : (
+          <CardTitle className="text-base font-medium">
+            {isAllTime ? "Monthly Usage" : "Weekly Usage"}
+          </CardTitle>
+        )}
         <div className="flex items-center gap-2">
+          {isMember && (
+            <RangeSegmentedControl
+              value={memberGroupBy}
+              options={GROUP_BY_OPTIONS}
+              onChange={setMemberGroupBy}
+              aria-label="Group usage by"
+            />
+          )}
           {!controlled && (
             <Select value={selectedMonth} onValueChange={setSelectedMonth}>
               <SelectTrigger className="h-8 w-36 text-xs">
@@ -176,26 +220,9 @@ export function WeeklyToolUsageChart({
               </SelectContent>
             </Select>
           )}
-          <div className="flex rounded-md border overflow-hidden">
-            <Button
-              size="sm"
-              variant={groupBy === "tool" ? "default" : "ghost"}
-              className="rounded-none border-0 h-8 text-xs"
-              onClick={() => setGroupBy("tool")}
-            >
-              Tool
-            </Button>
-            <Button
-              size="sm"
-              variant={groupBy === "model" ? "default" : "ghost"}
-              className="rounded-none border-0 h-8 text-xs"
-              onClick={() => setGroupBy("model")}
-            >
-              Model
-            </Button>
-          </div>
         </div>
       </CardHeader>
+      )}
       <CardContent>
         {isError ? (
           <div className="flex h-[280px] items-center justify-center">
@@ -216,18 +243,18 @@ export function WeeklyToolUsageChart({
           <ChartContainer config={chartConfig} className="h-[280px] w-full">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={chartData} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" className="stroke-muted" vertical={false} />
+                <CartesianGrid strokeDasharray="3 3" className="stroke-chart-grid" vertical={false} />
                 <XAxis
                   dataKey="dateLabel"
                   tickLine={false}
                   axisLine={false}
                   tickMargin={8}
-                  tick={{ fill: "currentColor", fontSize: 11 }}
+                  tick={{ fill: "var(--color-chart-axis)", fontSize: 11 }}
                 />
                 <YAxis
                   tickLine={false}
                   axisLine={false}
-                  tick={{ fill: "currentColor", fontSize: 11 }}
+                  tick={{ fill: "var(--color-chart-axis)", fontSize: 11 }}
                   width={40}
                 />
                 <ChartTooltip
@@ -237,46 +264,35 @@ export function WeeklyToolUsageChart({
                         <span className="flex items-center gap-2">
                           <span
                             className="size-2 rounded-full"
-                            style={{
-                              backgroundColor: getColor(
-                                name as string,
-                                keys.indexOf(name as string)
-                              ),
-                            }}
+                            style={{ backgroundColor: colorOf(name as string) }}
                           />
                           <span>
-                            {groupBy === "tool"
-                              ? humanizeToolName(name as string)
-                              : (name as string)}
-                            : {value}
+                            {labelOf(name as string)}: {value}
                           </span>
                         </span>
                       )}
                     />
                   }
                 />
-                <Legend
-                  verticalAlign="bottom"
-                  align="center"
-                  wrapperStyle={{ paddingTop: "10px" }}
-                  iconType="circle"
-                  iconSize={8}
-                  formatter={(value) => (
-                    <span className="text-xs text-muted-foreground">
-                      {groupBy === "tool"
-                        ? humanizeToolName(value as string)
-                        : (value as string)}
-                    </span>
-                  )}
-                />
-                {keys.map((key, i) => (
-                  <Bar key={key} dataKey={key} fill={getColor(key, i)} radius={[4, 4, 0, 0]} />
+                {keys.map((key) => (
+                  <Bar key={key} dataKey={key} fill={colorOf(key)} radius={[4, 4, 0, 0]} />
                 ))}
               </BarChart>
             </ResponsiveContainer>
           </ChartContainer>
         )}
       </CardContent>
+      {!isError && !isLoading && chartData.length > 0 && (
+        // Legend under a divider, centered, square swatches (Figma chart chrome).
+        <ul className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 border-t px-6 pt-4 text-xs text-muted-foreground">
+          {keys.map((key) => (
+            <li key={key} className="flex items-center gap-1.5">
+              <span aria-hidden className="size-2 rounded-[1px]" style={{ backgroundColor: colorOf(key) }} />
+              {labelOf(key)}
+            </li>
+          ))}
+        </ul>
+      )}
     </Card>
   );
 }

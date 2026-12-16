@@ -1,0 +1,57 @@
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+  headers_setter:
+    headers:
+      - action: upsert
+        key: Authorization
+        from_context: authorization
+      - action: upsert
+        key: X-Aixle-Insights-Project-Id
+        from_context: x-aixle-insights-project-id
+      - action: upsert
+        key: X-Aixle-Insights-User-Id
+        from_context: x-aixle-insights-user-id
+      - action: upsert
+        key: X-Aixle-Insights-Git-Remote
+        from_context: x-aixle-insights-git-remote
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+        include_metadata: true
+      http:
+        endpoint: 0.0.0.0:4318
+        include_metadata: true
+
+exporters:
+  debug:
+    verbosity: detailed
+  file:
+    path: /data/otel-output.jsonl
+  otlp_http:
+    encoding: json
+    traces_endpoint: http://api:3000/api/v1/otel/traces
+    metrics_endpoint: http://api:3000/api/v1/otel/metrics
+    logs_endpoint: http://api:3000/api/v1/otel/logs
+    auth:
+      authenticator: headers_setter
+
+service:
+  telemetry:
+    logs:
+      level: debug
+  extensions: [health_check, headers_setter]
+  pipelines:
+    metrics:
+      receivers: [otlp]
+      exporters: [debug, file, otlp_http]
+    logs:
+      receivers: [otlp]
+      exporters: [debug, file, otlp_http]
+    traces:
+      receivers: [otlp]
+      exporters: [debug, file, otlp_http]

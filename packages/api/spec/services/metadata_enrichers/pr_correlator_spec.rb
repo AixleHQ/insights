@@ -86,6 +86,24 @@ RSpec.describe MetadataEnrichers::PrCorrelator do
       end
     end
 
+    context "when the commit is not on the remote (422)" do
+      before do
+        stub_request(:get, api_url).to_return(status: 422, body: '{"message":"No commit found for SHA"}')
+      end
+
+      it "returns not_found instead of raising" do
+        result = described_class.call(commit_hash: commit_hash, repository: repository)
+        expect(result).to eq(pr_lookup_status: "not_found")
+      end
+
+      it "negative-caches the 422 so a missing commit stops re-hitting GitHub (AIX-858)" do
+        described_class.call(commit_hash: commit_hash, repository: repository)
+        described_class.call(commit_hash: commit_hash, repository: repository)
+
+        expect(WebMock).to have_requested(:get, api_url).once
+      end
+    end
+
     context "with distinct commits" do
       it "caches per (repository, commit_hash)" do
         other_url = "https://api.github.com/repos/octocat/hello-world/commits/fff999/pulls"

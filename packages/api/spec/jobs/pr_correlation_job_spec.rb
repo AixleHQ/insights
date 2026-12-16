@@ -195,6 +195,18 @@ RSpec.describe PrCorrelationJob, type: :job do
           described_class.perform_now(event.id)
         }.not_to have_enqueued_job(described_class)
       end
+
+      it "discards on Oauth::CommitNotFoundError without retrying (no Rollbar noise, AIX-858)" do
+        event = create_commit_event(repository: repository)
+        allow(MetadataEnrichers::PrCorrelator).to receive(:call)
+          .and_raise(Oauth::CommitNotFoundError, "commit not found on remote")
+
+        expect {
+          expect {
+            described_class.perform_now(event.id)
+          }.not_to raise_error
+        }.not_to have_enqueued_job(described_class)
+      end
     end
 
     it "preserves existing metadata keys when merging" do

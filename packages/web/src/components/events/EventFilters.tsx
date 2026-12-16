@@ -21,7 +21,8 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { cn, formatLocalDate, organizationMemberUserId, getMemberDisplayName } from "@/lib/utils";
+import { getDatePreset } from "@/lib/display-timezone";
+import { cn, organizationMemberUserId, getMemberDisplayName } from "@/lib/utils";
 import { humanizeToolName } from "@/lib/utils";
 import type { EventsToolFilterOption } from "@/lib/eventsToolFilters";
 import {
@@ -32,6 +33,8 @@ import {
   EVENT_TYPE_META,
 } from "@/lib/event-types";
 import type { ProjectWithStats, EventType, OrganizationMember } from "@/lib/types";
+import type { ProjectRepository } from "@/hooks/useApi";
+import { NO_REPOSITORY } from "@/lib/eventRepositoryFilter";
 
 export interface EventFiltersState {
   search?: string;
@@ -44,6 +47,8 @@ export interface EventFiltersState {
   dateTo?: string;
   /** Organization project UUIDs. */
   projectIds?: string[];
+  /** Repository UUID, or the literal `"none"` for events without a repository. Needs exactly one project in scope. */
+  repositoryId?: string;
   /** Minimum correlation confidence (0–1). Only used in "Not Assigned" mode. */
   minConfidence?: number;
   /** Member user UUID — set via the User filter dropdown, or from a "View all" deep-link on a member's profile. */
@@ -58,6 +63,11 @@ interface EventFiltersProps {
   tools: readonly EventsToolFilterOption[];
   /** When provided, shows a project sub-menu in the filter panel. */
   projects?: ProjectWithStats[];
+  /**
+   * Repositories of the single in-scope project. The Repository sub-menu renders only when
+   * this has 2+ entries; the caller passes it only when exactly one project is in scope.
+   */
+  repositories?: ProjectRepository[];
   /** When provided (non-empty), shows a User sub-menu. Caller is responsible for admin/owner gating. */
   members?: OrganizationMember[];
   /** Node rendered to the left of the search bar (e.g. tab switcher). */
@@ -68,6 +78,12 @@ interface EventFiltersProps {
   hideAdvancedFilters?: boolean;
   /** Node rendered to the right of the Filters button (e.g. bulk-assign action). */
   trailing?: React.ReactNode;
+  /**
+   * Caption rendered on its own row below the toolbar, right-aligned (e.g. the export-limit note).
+   * Keep captions here, never inside `trailing`: a wide `trailing` pushes the Filter button
+   * away from the action buttons and makes the toolbar differ between pages.
+   */
+  hint?: React.ReactNode;
   className?: string;
 }
 
@@ -80,6 +96,8 @@ const riskLevelOptions = [
 ];
 
 
+const repositoryLabel = (r: ProjectRepository) => r.fullName || r.name;
+
 function toggleArray<T extends string>(
   current: T[] | undefined,
   value: T,
@@ -88,31 +106,6 @@ function toggleArray<T extends string>(
   const arr = current ?? [];
   const next = checked ? [...arr, value] : arr.filter((v) => v !== value);
   return next.length > 0 ? next : undefined;
-}
-
-const fmtDate = formatLocalDate;
-
-function getDatePreset(preset: "today" | "yesterday" | "this_week" | "this_month") {
-  const now = new Date();
-  switch (preset) {
-    case "today":
-      return { from: fmtDate(now), to: fmtDate(now) };
-    case "yesterday": {
-      const y = new Date(now);
-      y.setDate(now.getDate() - 1);
-      return { from: fmtDate(y), to: fmtDate(y) };
-    }
-    case "this_week": {
-      const start = new Date(now);
-      const day = now.getDay();
-      start.setDate(now.getDate() - (day === 0 ? 6 : day - 1));
-      return { from: fmtDate(start), to: fmtDate(now) };
-    }
-    case "this_month": {
-      const start = new Date(now.getFullYear(), now.getMonth(), 1);
-      return { from: fmtDate(start), to: fmtDate(now) };
-    }
-  }
 }
 
 export function FilterChip({
@@ -151,9 +144,11 @@ export function EventFilters({
   onFiltersChange,
   tools,
   projects,
+  repositories,
   members,
   leading,
   trailing,
+  hint,
   showConfidence,
   hideAdvancedFilters,
   className,
@@ -167,6 +162,7 @@ export function EventFilters({
     filters.riskLevels?.length,
     filters.eventTypes?.length,
     filters.projectIds?.length,
+    filters.repositoryId ? 1 : 0,
     (filters.dateFrom || filters.dateTo) ? 1 : 0,
     filters.minConfidence != null ? 1 : 0,
     filters.userId ? 1 : 0,
@@ -236,7 +232,22 @@ export function EventFilters({
       key: "projects",
       label: "Project",
       value: names.join(", "),
-      onRemove: () => onFiltersChange({ ...filters, projectIds: undefined }),
+      onRemove: () => onFiltersChange({ ...filters, projectIds: undefined, repositoryId: undefined }),
+    });
+  }
+
+  if (filters.repositoryId) {
+    const repo = repositories?.find((r) => r.id === filters.repositoryId);
+    chips.push({
+      key: "repository",
+      label: "Repository",
+      value:
+        filters.repositoryId === NO_REPOSITORY
+          ? "No repository"
+          : repo
+            ? repositoryLabel(repo)
+            : filters.repositoryId,
+      onRemove: () => onFiltersChange({ ...filters, repositoryId: undefined }),
     });
   }
 
@@ -294,11 +305,11 @@ export function EventFilters({
             onFiltersChange({ ...filters, search: value || undefined })
           }
           shortcutHint="⌘K"
-          className="w-full sm:w-64 [&_input]:!h-8 [&_input]:text-sm"
+          className="w-full sm:w-96 [&_input]:!h-8 [&_input]:text-sm"
         />
 
         {/* Right actions: Filter funnel + trailing (Refresh / Download) */}
-        <div className="flex items-center gap-2 sm:ml-auto">
+        <div data-testid="event-filters-actions" className="flex items-center gap-2 sm:ml-auto">
         {/* Filter dropdown */}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -422,12 +433,46 @@ export function EventFilters({
                         onFiltersChange({
                           ...filters,
                           projectIds: toggleArray(filters.projectIds, p.id, checked),
+                          repositoryId: undefined,
                         })
                       }
                     >
                       {p.name}
                     </DropdownMenuCheckboxItem>
                   ))}
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            )}
+
+            {/* Repository (single project with 2+ repositories) */}
+            {!hideAdvancedFilters && repositories && repositories.length >= 2 && (
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger className="text-sm">
+                  Repository
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="max-h-80 overflow-y-auto">
+                  {repositories.map((r) => (
+                    <DropdownMenuCheckboxItem
+                      key={r.id}
+                      checked={filters.repositoryId === r.id}
+                      onSelect={(e) => e.preventDefault()}
+                      onCheckedChange={(checked) =>
+                        onFiltersChange({ ...filters, repositoryId: checked ? r.id : undefined })
+                      }
+                    >
+                      {repositoryLabel(r)}
+                    </DropdownMenuCheckboxItem>
+                  ))}
+                  <DropdownMenuSeparator />
+                  <DropdownMenuCheckboxItem
+                    checked={filters.repositoryId === NO_REPOSITORY}
+                    onSelect={(e) => e.preventDefault()}
+                    onCheckedChange={(checked) =>
+                      onFiltersChange({ ...filters, repositoryId: checked ? NO_REPOSITORY : undefined })
+                    }
+                  >
+                    No repository
+                  </DropdownMenuCheckboxItem>
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
             )}
@@ -554,6 +599,12 @@ export function EventFilters({
         {trailing}
         </div>
       </div>
+
+      {hint && (
+        <div data-testid="event-filters-hint" className="flex justify-end text-right">
+          {hint}
+        </div>
+      )}
 
       {/* Active filter chips */}
       {chips.length > 0 && (

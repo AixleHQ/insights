@@ -10,12 +10,13 @@
  * exact-match lookup against the dist-tag's own version string.
  *
  * The pure functions below (bumpPatch, computeNextVersion, findExactMatchTag,
- * classifyPhase) are unit tested in nightly-release-resolve.test.ts. main()
+ * classifyPhase, assertForwardTarget) are unit tested in
+ * nightly-release-resolve.test.ts. main()
  * is the CLI wrapper that does the real git/npm/gh shelling-out and is not
  * unit tested, matching this package's existing scripts/ convention
  * (audit-local-stores.ts, verify-cursor-dry-run.ts are untested wrappers over
  * tested logic) — its correctness is instead verified by a real dry run
- * against live branch state.
+ * against live branch state (see internal design notes).
  *
  * Usage:
  *   tsx scripts/nightly-release-resolve.ts --channel stable
@@ -56,11 +57,34 @@ export function bumpPatch(version: string): string {
 }
 
 /**
+ * Bare X.Y.Z numeric comparison only — by the time this is called, the
+ * caller has already guaranteed neither input carries a prerelease suffix
+ * (the workflow's gate step skips prerelease app tags before the resolver
+ * ever runs). Returns <0, 0, or >0 like Array.prototype.sort's comparator.
+ */
+export function compareVersions(a: string, b: string): number {
+  const parse = (v: string): [number, number, number] => {
+    const parts = v.split(".").map(Number);
+    if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) {
+      throw new Error(`compareVersions: not a valid X.Y.Z version: "${v}"`);
+    }
+    return parts as [number, number, number];
+  };
+  const [aMaj, aMin, aPatch] = parse(a);
+  const [bMaj, bMin, bPatch] = parse(b);
+  if (aMaj !== bMaj) return aMaj - bMaj;
+  if (aMin !== bMin) return aMin - bMin;
+  return aPatch - bPatch;
+}
+
+/**
  * Each channel's next version is derived from that channel's own current
  * dist-tag only — the two channels have independent version counters, not a
  * shared version space (confirmed against real tag history: stable stayed at
  * 0.2.1 while staging independently incremented 0.2.1-staging -> 0.2.7-staging
- * six times with no corresponding stable movement).
+ * six times with no corresponding stable movement). Exception: when driven by
+ * `--target-version` (AIX-756 version-alignment mode), the stable channel's
+ * version is set to the target directly, aligned with the production app release.
  */
 export function computeNextVersion(
   currentDistTagVersion: string,
@@ -77,6 +101,38 @@ export function computeNextVersion(
 export function findExactMatchTag(tags: string[], version: string): string | null {
   const target = `cli-mcp-v${version}`;
   return tags.includes(target) ? target : null;
+}
+
+/**
+ * Guards `--target-version` (AIX-756 version-alignment mode) before it can
+ * ever reach `npm publish` or a git tag.
+ *
+ * Two independent checks:
+ *  1. Shape: must be a bare X.Y.Z with no leading-zero component (`01.3.0`
+ *     is syntactically "valid" digits-and-dots but is not a normalized
+ *     semver and must never be published or tagged as one).
+ *  2. Direction: must not be a genuine backward move relative to what is
+ *     currently published. Equality is explicitly allowed here — re-running
+ *     this mode at the SAME already-published target (e.g. a sibling job
+ *     failed and the whole workflow got re-run) must fall through to the
+ *     normal classifier, which already resolves that case correctly
+ *     (published + dist-tag correct + Release exists -> up-to-date/no-op;
+ *     Release missing -> creates just the Release; dist-tag elsewhere ->
+ *     drift). Only a strictly-less-than move is a hard failure — that
+ *     needs a human to reconcile, never a guessed fallback.
+ */
+export function assertForwardTarget(targetVersion: string, currentPublished: string): void {
+  if (!/^\d+\.\d+\.\d+$/.test(targetVersion) || /(^|\.)0\d/.test(targetVersion)) {
+    throw new Error(
+      `assertForwardTarget: not a valid X.Y.Z version (no leading zeros): "${targetVersion}"`
+    );
+  }
+  if (compareVersions(targetVersion, currentPublished) < 0) {
+    throw new Error(
+      `assertForwardTarget: ${targetVersion} is not greater than or equal to the currently published ` +
+        `${currentPublished} — refusing to move 'latest' backward. This needs a human to reconcile.`
+    );
+  }
 }
 
 export type Classification =
@@ -176,6 +232,15 @@ function parseChannelArg(argv: string[]): Channel {
   throw new Error("Missing required --channel <stable|staging> argument");
 }
 
+function parseTargetVersionArg(argv: string[]): string | null {
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--target-version" && argv[i + 1]) {
+      return argv[i + 1];
+    }
+  }
+  return null;
+}
+
 function sh(cmd: string, args: string[]): string {
   return execFileSync(cmd, args, { encoding: "utf-8" }).trim();
 }
@@ -259,6 +324,13 @@ function main(): void {
   const channel = parseChannelArg(process.argv.slice(2));
   const config = CHANNELS[channel];
 
+  const targetVersion = parseTargetVersionArg(process.argv.slice(2));
+  if (targetVersion !== null && channel !== "stable") {
+    throw new Error(
+      `--target-version is only valid for --channel stable (production-tag version alignment); got --channel ${channel}`
+    );
+  }
+
   const repoRoot = sh("git", ["rev-parse", "--show-toplevel"]);
 
   // `--prefer-online` on every registry read in this file, not just for tidiness:
@@ -282,12 +354,32 @@ function main(): void {
     previousTag = findExactMatchTag(tags, channelDistTagVersion);
     exactMatchTagExists = previousTag !== null;
     if (exactMatchTagExists) {
+      // `--no-merges` is required for parity with the release-notes step in
+      // npm-nightly-builds.yml, which excludes merges. Without it the two
+      // disagree: a merge commit that touches PACKAGE_PATHS only as a merge
+      // artifact (zero real changes) satisfies this skip-check, the workflow
+      // then builds notes over a range that is empty once merges are dropped,
+      // and falls through to repo-wide `--generate-notes`. That is exactly how
+      // 0.2.22-staging shipped with no package content and release notes
+      // advertising an unrelated docs commit (phantom merge 30a74788d).
       const log = git(
-        ["log", `${previousTag}..HEAD`, "--oneline", "--", ...PACKAGE_PATHS],
+        ["log", `${previousTag}..HEAD`, "--oneline", "--no-merges", "--", ...PACKAGE_PATHS],
         repoRoot
       );
       hasNewCommitsSincePreviousTag = log.length > 0;
     }
+  }
+
+  if (targetVersion !== null) {
+    // Version-alignment (production-tag) mode always republishes, even when
+    // this specific release didn't touch the npm package at all — the point
+    // is that npm's stable version stays in lockstep with the app's version
+    // at every final production release, not conditional on package changes.
+    // Confirmed user decision, 2026-09-09 ("always in sync") — this
+    // deliberately overrides the ordinary skip-check semantics, but ONLY for
+    // this mode; staging and workflow_dispatch/schedule stable runs are
+    // unaffected and keep the real skip-check.
+    hasNewCommitsSincePreviousTag = true;
   }
 
   let computedNextVersion = "";
@@ -297,7 +389,19 @@ function main(): void {
   let releaseExists = false;
 
   if (channelDistTagVersion !== null && exactMatchTagExists) {
-    computedNextVersion = computeNextVersion(channelDistTagVersion, config.suffix);
+    if (targetVersion !== null) {
+      try {
+        assertForwardTarget(targetVersion, channelDistTagVersion);
+      } catch (err) {
+        console.error(`[stable] ${(err as Error).message}`);
+        process.exit(1);
+      }
+    }
+
+    computedNextVersion = targetVersion !== null
+      ? targetVersion
+      : computeNextVersion(channelDistTagVersion, config.suffix);
+
     nextVersionTagExists = tags.includes(`cli-mcp-v${computedNextVersion}`);
     nextVersionPublished =
       shOrNull("npm", [

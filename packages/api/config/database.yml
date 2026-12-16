@@ -1,6 +1,10 @@
 default: &default
   adapter: postgresql
   encoding: unicode
+  # Sidekiq production concurrency is 10, the repo_activity capsule adds 3 and the
+  # tool_event_exports capsule adds TOOL_EVENT_EXPORT_CONCURRENCY (default 2) threads in
+  # that same process. Set RAILS_MAX_THREADS >= 15 on the Sidekiq
+  # task. When the env is unset the pool falls back to 5 and checkouts time out.
   pool: <%= ENV.fetch("RAILS_MAX_THREADS") { 5 } %>
   host: <%= ENV.fetch("DATABASE_HOST") { "localhost" } %>
   port: <%= ENV.fetch("DATABASE_PORT") { 5432 } %>

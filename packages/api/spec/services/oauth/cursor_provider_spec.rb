@@ -91,11 +91,25 @@ RSpec.describe Oauth::CursorProvider do
       expect(result[:seat_count]).to eq(0)
     end
 
-    it "raises on API error" do
+    it "raises ConnectorAuthError on 401 (dead key — non-retryable)" do
       stub_request(:get, "https://api.cursor.com/teams/members")
         .to_return(status: 401, body: '{"error":"unauthorized"}')
 
-      expect { provider.fetch_seats }.to raise_error(RuntimeError, /HTTP 401/)
+      expect { provider.fetch_seats }.to raise_error(Oauth::ConnectorAuthError, /HTTP 401/)
+    end
+
+    it "raises ConnectorAuthError on 403" do
+      stub_request(:get, "https://api.cursor.com/teams/members")
+        .to_return(status: 403, body: '{"error":"forbidden"}')
+
+      expect { provider.fetch_seats }.to raise_error(Oauth::ConnectorAuthError, /HTTP 403/)
+    end
+
+    it "raises a generic RuntimeError on a non-auth API error (e.g. 500)" do
+      stub_request(:get, "https://api.cursor.com/teams/members")
+        .to_return(status: 500, body: '{"error":"boom"}')
+
+      expect { provider.fetch_seats }.to raise_error(RuntimeError, /HTTP 500/)
     end
   end
 
@@ -107,8 +121,8 @@ RSpec.describe Oauth::CursorProvider do
           "totalMembers" => 2,
           "subscriptionCycleStart" => 1_748_736_000_000,
           "teamMemberSpend" => [
-            { "email" => "alice@example.com", "spendCents" => 350.5,  "overallSpendCents" => 2000.0, "fastPremiumRequests" => 150 },
-            { "email" => "bob@example.com",   "spendCents" => 125.25, "overallSpendCents" => 1500.0, "fastPremiumRequests" => 80 }
+            { "email" => "alice@example.com", "spendCents" => 350.5,  "includedSpendCents" => 2000.0, "fastPremiumRequests" => 150 },
+            { "email" => "bob@example.com",   "spendCents" => 125.25, "includedSpendCents" => 1500.0, "fastPremiumRequests" => 80 }
           ]
         }.to_json
       end
@@ -124,9 +138,14 @@ RSpec.describe Oauth::CursorProvider do
         expect(result[:overage_spend_cents]).to be_within(0.001).of(475.75)
       end
 
-      it "sums overallSpendCents as overall_spend_cents" do
+      it "sums includedSpendCents as included_spend_cents (the pool allowance)" do
         result = provider.fetch_spend
-        expect(result[:overall_spend_cents]).to be_within(0.001).of(3500.0)
+        expect(result[:included_spend_cents]).to be_within(0.001).of(3500.0)
+      end
+
+      it "derives overall_spend_cents as included + overage (no overallSpendCents in the API)" do
+        result = provider.fetch_spend
+        expect(result[:overall_spend_cents]).to be_within(0.001).of(3975.75)
       end
 
       it "sums fastPremiumRequests" do
@@ -158,7 +177,7 @@ RSpec.describe Oauth::CursorProvider do
           "totalMembers" => 3,
           "subscriptionCycleStart" => 1_748_736_000_000,
           "teamMemberSpend" => [
-            { "email" => "a@x.com", "spendCents" => 100.0, "overallSpendCents" => 500.0, "fastPremiumRequests" => 10 }
+            { "email" => "a@x.com", "spendCents" => 100.0, "includedSpendCents" => 500.0, "fastPremiumRequests" => 10 }
           ]
         }.to_json
       end
@@ -169,8 +188,8 @@ RSpec.describe Oauth::CursorProvider do
           "totalMembers" => 3,
           "subscriptionCycleStart" => 1_748_736_000_000,
           "teamMemberSpend" => [
-            { "email" => "b@x.com", "spendCents" => 200.0, "overallSpendCents" => 800.0, "fastPremiumRequests" => 20 },
-            { "email" => "c@x.com", "spendCents" => 50.0,  "overallSpendCents" => 200.0, "fastPremiumRequests" => 5 }
+            { "email" => "b@x.com", "spendCents" => 200.0, "includedSpendCents" => 800.0, "fastPremiumRequests" => 20 },
+            { "email" => "c@x.com", "spendCents" => 50.0,  "includedSpendCents" => 200.0, "fastPremiumRequests" => 5 }
           ]
         }.to_json
       end
@@ -185,7 +204,9 @@ RSpec.describe Oauth::CursorProvider do
       it "accumulates spend across all pages" do
         result = provider.fetch_spend
         expect(result[:overage_spend_cents]).to be_within(0.001).of(350.0)
-        expect(result[:overall_spend_cents]).to be_within(0.001).of(1500.0)
+        expect(result[:included_spend_cents]).to be_within(0.001).of(1500.0)
+        # overall = included (1500) + overage (350)
+        expect(result[:overall_spend_cents]).to be_within(0.001).of(1850.0)
         expect(result[:fast_premium_requests]).to eq(35)
       end
     end
@@ -214,11 +235,153 @@ RSpec.describe Oauth::CursorProvider do
       end
     end
 
-    it "raises on API error" do
+    it "raises ConnectorAuthError on 403 (dead key — non-retryable)" do
       stub_request(:post, "https://api.cursor.com/teams/spend")
         .to_return(status: 403, body: '{"error":"forbidden"}')
 
-      expect { provider.fetch_spend }.to raise_error(RuntimeError, /HTTP 403/)
+      expect { provider.fetch_spend }.to raise_error(Oauth::ConnectorAuthError, /HTTP 403/)
+    end
+
+    it "raises a generic RuntimeError on a non-auth API error (e.g. 500)" do
+      stub_request(:post, "https://api.cursor.com/teams/spend")
+        .to_return(status: 500, body: '{"error":"boom"}')
+
+      expect { provider.fetch_spend }.to raise_error(RuntimeError, /HTTP 500/)
+    end
+  end
+
+  describe "#fetch_daily_spend (AIX-844)" do
+    let(:url) { "https://api.cursor.com/teams/filtered-usage-events" }
+    let(:from) { Time.utc(2026, 10, 10, 2, 29, 36) }
+    let(:to) { Time.utc(2026, 11, 3, 21, 19, 35) }
+
+    def events_page(events, has_next:)
+      { "usageEvents" => events, "pagination" => { "hasNextPage" => has_next } }.to_json
+    end
+
+    it "buckets chargedCents per UTC day, splitting Usage-based overage from included kinds" do
+      stub_request(:post, url)
+        .with(body: hash_including("startDate" => 1_791_599_376_000, "endDate" => 1_793_740_775_000, "page" => 1))
+        .to_return(status: 200, body: events_page([
+          { "timestamp" => "1793738481784", "kind" => "Included in Business", "chargedCents" => 28.38453 },
+          { "timestamp" => "1793664000000", "kind" => "Usage-based", "chargedCents" => 5.5 },
+          { "timestamp" => "1791700000000", "kind" => "Included in Business", "chargedCents" => 10 }
+        ], has_next: false))
+
+      expect(provider.fetch_daily_spend(from: from, to: to)).to eq(
+        "2026-11-03" => { "included" => 28.38453, "overage" => 5.5 },
+        "2026-10-11" => { "included" => 10.0, "overage" => 0.0 }
+      )
+    end
+
+    it "follows pagination until hasNextPage is false" do
+      stub_request(:post, url).with(body: hash_including("page" => 1))
+        .to_return(status: 200, body: events_page([ { "timestamp" => "1793738481784", "kind" => "Included in Business", "chargedCents" => 1 } ], has_next: true))
+      stub_request(:post, url).with(body: hash_including("page" => 2))
+        .to_return(status: 200, body: events_page([ { "timestamp" => "1793738481784", "kind" => "Included in Business", "chargedCents" => 2 } ], has_next: false))
+
+      expect(provider.fetch_daily_spend(from: from, to: to)).to eq("2026-11-03" => { "included" => 3.0, "overage" => 0.0 })
+    end
+
+    it "raises on API error" do
+      stub_request(:post, url).to_return(status: 500, body: "{}")
+
+      expect { provider.fetch_daily_spend(from: from, to: to) }.to raise_error(RuntimeError, /HTTP 500/)
+    end
+  end
+
+  describe "#fetch_closed_cycles" do
+    let(:events_url) { "https://api.cursor.com/teams/filtered-usage-events" }
+    let(:current_cycle_start) { "2026-10-10T02:29:36Z" }
+    let(:sep_cycle_ms) { Time.iso8601("2026-09-10T02:29:36Z").to_i * 1000 }
+    let(:aug_cycle_ms) { Time.iso8601("2026-08-10T02:29:36Z").to_i * 1000 }
+
+    def events_page(events, has_next: false)
+      { "usageEvents" => events, "pagination" => { "hasNextPage" => has_next } }.to_json
+    end
+
+    before do
+      stub_request(:post, events_url).to_return(status: 200, body: events_page([]))
+    end
+
+    it "sums chargedCents per closed cycle, splitting Usage-based into overage and the rest into pool" do
+      stub_request(:post, events_url)
+        .with(body: hash_including("startDate" => sep_cycle_ms))
+        .to_return(status: 200, body: events_page([
+          { "kind" => "Included in Business", "chargedCents" => 40.5 },
+          { "kind" => "Included in Business", "chargedCents" => 26.5 },
+          { "kind" => "Usage-based", "chargedCents" => 12.25 }
+        ]))
+
+      cycles = provider.fetch_closed_cycles(current_cycle_start: current_cycle_start, count: 1)
+
+      expect(cycles).to eq([
+        {
+          "billing_cycle_start"  => "2026-09-10T02:29:36Z",
+          "included_spend_cents" => 67.0,
+          "overage_spend_cents"  => 12.25,
+          "overall_spend_cents"  => 79.25
+        }
+      ])
+    end
+
+    it "queries each cycle up to the millisecond before the next cycle starts" do
+      provider.fetch_closed_cycles(current_cycle_start: current_cycle_start, count: 1)
+
+      expect(WebMock).to have_requested(:post, events_url).with(
+        body: hash_including(
+          "startDate" => sep_cycle_ms,
+          "endDate"   => (Time.iso8601(current_cycle_start).to_i * 1000) - 1
+        )
+      )
+    end
+
+    it "walks back the requested number of cycles, newest first" do
+      stub_request(:post, events_url)
+        .with(body: hash_including("startDate" => aug_cycle_ms))
+        .to_return(status: 200, body: events_page([ { "kind" => "Usage-based", "chargedCents" => 5 } ]))
+      stub_request(:post, events_url)
+        .with(body: hash_including("startDate" => sep_cycle_ms))
+        .to_return(status: 200, body: events_page([ { "kind" => "Usage-based", "chargedCents" => 7 } ]))
+
+      cycles = provider.fetch_closed_cycles(current_cycle_start: current_cycle_start, count: 2)
+
+      expect(cycles.map { |c| c["billing_cycle_start"] }).to eq(%w[2026-09-10T02:29:36Z 2026-08-10T02:29:36Z])
+    end
+
+    it "skips cycles with no usage events (before the team existed or past vendor retention)" do
+      expect(provider.fetch_closed_cycles(current_cycle_start: current_cycle_start, count: 3)).to eq([])
+    end
+
+    it "paginates until hasNextPage is false" do
+      stub_request(:post, events_url)
+        .with(body: hash_including("startDate" => sep_cycle_ms, "page" => 1))
+        .to_return(status: 200, body: events_page([ { "kind" => "Usage-based", "chargedCents" => 1 } ], has_next: true))
+      stub_request(:post, events_url)
+        .with(body: hash_including("startDate" => sep_cycle_ms, "page" => 2))
+        .to_return(status: 200, body: events_page([ { "kind" => "Usage-based", "chargedCents" => 2 } ]))
+
+      cycles = provider.fetch_closed_cycles(current_cycle_start: current_cycle_start, count: 1)
+
+      expect(cycles.first["overage_spend_cents"]).to eq(3.0)
+    end
+
+    it "fetches a single cycle from ISO8601 strings (the rollover path)" do
+      stub_request(:post, events_url)
+        .with(body: hash_including("startDate" => sep_cycle_ms))
+        .to_return(status: 200, body: events_page([ { "kind" => "Usage-based", "chargedCents" => 4 } ]))
+
+      cycle = provider.fetch_cycle(cycle_start: "2026-09-10T02:29:36Z", cycle_end: current_cycle_start)
+
+      expect(cycle).to include("billing_cycle_start" => "2026-09-10T02:29:36Z", "overage_spend_cents" => 4.0)
+    end
+
+    it "raises on API error" do
+      stub_request(:post, events_url).to_return(status: 500, body: "boom")
+
+      expect {
+        provider.fetch_closed_cycles(current_cycle_start: current_cycle_start, count: 1)
+      }.to raise_error(/filtered-usage-events returned HTTP 500/)
     end
   end
 

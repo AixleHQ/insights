@@ -22,7 +22,7 @@ export function EventTypeBadge({ type, showIcon = true, className }: EventTypeBa
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1 rounded-full border border-foreground/10 bg-foreground/5 px-[7px] py-[3px] text-xs font-medium",
+        "inline-flex items-center gap-1 rounded-md border border-foreground/10 bg-foreground/5 px-[7px] py-[3px] text-xs",
         className
       )}
     >

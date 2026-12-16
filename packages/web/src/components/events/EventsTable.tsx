@@ -11,15 +11,18 @@ import { ErrorState } from "@/components/ui/error-state";
 import { SortButton, type SortDirection } from "@/components/ui/sort-button";
 import { RiskBadge } from "@/components/ui/risk-badge";
 import { EventTypeBadge } from "@/components/ui/event-type-badge";
-import { UserAvatar } from "@/components/ui/user-avatar";
 import { normalizeRiskLevel } from "@/lib/riskLevel";
 import { humanizeToolName, cn } from "@/lib/utils";
 import {
-  formatCost as formatCostValue,
-  formatTokens as formatTokensValue,
+  formatCostOrUnknown,
+  formatTokenCount,
+  getCostBasisLabel,
   getEventActorLabel,
 } from "@/lib/formatters";
 import { EventTimeCell } from "./EventTimeCell";
+import { FlowSourceBadge } from "./FlowSourceBadge";
+import { UnattributedLabel } from "./UnattributedLabel";
+import type { UnmatchedAuthor } from "@/lib/types";
 
 export interface EventRow {
   id: string;
@@ -27,14 +30,19 @@ export interface EventRow {
   event_type?: string;
   attribution?: string;
   risk_level?: "critical" | "high" | "medium" | "low" | "none";
-  cost_usd?: number;
+  cost_usd?: number | null;
+  // Aixle Flow only: reported / estimated / credit_based.
+  cost_basis?: string | null;
   created_at?: string;
   user?: { email: string; name?: string | null; avatarUrl?: string | null };
   suggested_user?: { email: string; name?: string | null; avatarUrl?: string | null } | null;
+  unmatched_author?: UnmatchedAuthor | null;
   project?: { name: string };
   project_id?: string;
-  token_count?: number;
+  repository?: { id: string; name?: string | null; fullName?: string | null } | null;
+  token_count?: number | null;
   model?: string | null;
+  ingest_channel?: string | null;
 }
 
 type SortField = "created_at" | "tool_name" | "risk_level" | "cost_usd";
@@ -50,23 +58,12 @@ interface EventsTableProps {
   onEventClick?: (eventId: string) => void;
   selectedEventId?: string | null;
   showUserColumn?: boolean;
+  showRepositoryColumn?: boolean;
   className?: string;
 }
 
 const headClassName =
   "text-muted-foreground type-caption font-medium";
-
-function formatCost(cost: unknown): string {
-  if (cost === undefined || cost === null) return "-";
-  const numCost = Number(cost);
-  if (isNaN(numCost)) return "-";
-  return formatCostValue(numCost);
-}
-
-function formatTokenCount(tokens: number | undefined): string {
-  if (tokens === undefined || tokens === null) return "-";
-  return formatTokensValue(tokens);
-}
 
 export function EventsTable({
   events,
@@ -79,10 +76,11 @@ export function EventsTable({
   onEventClick,
   selectedEventId,
   showUserColumn = false,
+  showRepositoryColumn = false,
   className,
 }: EventsTableProps) {
-  // Tool, Type, Risk, User (optional), Project, Time, Tokens, Cost
-  const columnCount = showUserColumn ? 8 : 7;
+  // Tool, Type, Risk, User (optional), Repository (optional), Project, Time, Tokens, Cost
+  const columnCount = 7 + (showUserColumn ? 1 : 0) + (showRepositoryColumn ? 1 : 0);
 
   return (
     <div className={cn("overflow-x-auto", className)}>
@@ -112,6 +110,9 @@ export function EventsTable({
             </TableHead>
             {showUserColumn && (
               <TableHead className={cn("w-[220px]", headClassName)}>User</TableHead>
+            )}
+            {showRepositoryColumn && (
+              <TableHead className={cn("w-[180px]", headClassName)}>Repository</TableHead>
             )}
             <TableHead className={cn("w-[140px]", headClassName)}>Project</TableHead>
             <TableHead className={cn("w-[100px]", headClassName)}>
@@ -170,28 +171,43 @@ export function EventsTable({
                 onClick={() => onEventClick?.(event.id)}
               >
                 <TableCell>
-                  <span className="type-label font-semibold text-foreground">
-                    {humanizeToolName(event.tool_name)}
+                  <span className="flex flex-wrap items-center gap-1.5">
+                    <span className="type-label font-semibold text-foreground">
+                      {humanizeToolName(event.tool_name)}
+                      {event.ingest_channel === "otlp" ? " (OTEL)" : ""}
+                    </span>
+                    <FlowSourceBadge ingestChannel={event.ingest_channel} />
                   </span>
                 </TableCell>
                 <TableCell>
                   {event.event_type ? (
-                    <EventTypeBadge type={event.event_type} />
+                    <EventTypeBadge type={event.event_type} showIcon={false} />
                   ) : (
                     <span className="type-caption text-muted-foreground">—</span>
                   )}
                 </TableCell>
                 <TableCell>
-                  <RiskBadge level={normalizeRiskLevel(event.risk_level)} />
+                  <RiskBadge level={normalizeRiskLevel(event.risk_level)} showIcon={false} />
                 </TableCell>
                 {showUserColumn && (
                   <TableCell>
                     {event.user ? (
-                      <UserAvatar name={event.user.name} email={event.user.email} avatarUrl={event.user.avatarUrl} />
+                      <span className="type-caption text-foreground">{event.user.name || event.user.email}</span>
                     ) : event.suggested_user ? (
-                      <UserAvatar name={event.suggested_user.name} email={event.suggested_user.email} avatarUrl={event.suggested_user.avatarUrl} suggested />
+                      <span className="type-caption text-muted-foreground">{event.suggested_user.name || event.suggested_user.email}</span>
                     ) : event.attribution && event.attribution !== "unknown" ? (
                       <span className="type-caption text-muted-foreground">{getEventActorLabel({ attribution: event.attribution })}</span>
+                    ) : (
+                      <UnattributedLabel author={event.unmatched_author} className="type-caption" />
+                    )}
+                  </TableCell>
+                )}
+                {showRepositoryColumn && (
+                  <TableCell>
+                    {event.repository ? (
+                      <span className="type-caption text-foreground" title={event.repository.fullName ?? undefined}>
+                        {event.repository.fullName || event.repository.name || "—"}
+                      </span>
                     ) : (
                       <span className="type-caption text-muted-foreground">—</span>
                     )}
@@ -215,8 +231,13 @@ export function EventsTable({
                 </TableCell>
                 <TableCell className="text-right">
                   <span className="font-mono-display type-label font-semibold tabular-nums text-foreground">
-                    {formatCost(event.cost_usd)}
+                    {formatCostOrUnknown(event.cost_usd)}
                   </span>
+                  {getCostBasisLabel(event.cost_basis) && (
+                    <span className="block type-caption text-muted-foreground">
+                      {getCostBasisLabel(event.cost_basis)}
+                    </span>
+                  )}
                 </TableCell>
               </TableRow>
             ))

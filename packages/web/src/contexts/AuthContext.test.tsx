@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor, act } from "@testing-library/react";
 import { ErrorResponse } from "oidc-client-ts";
 import { AuthProvider, useAuth } from "./AuthContext";
-import { LOGOUT_BROADCAST_KEY } from "../lib/auth";
+import { LOGOUT_BROADCAST_KEY, getUser, silentRenew } from "../lib/auth";
 
 // Capture the UserManager event handlers AuthProvider registers, so tests can fire the
 // silent-renew-error event directly and observe the resulting auth state. Hoisted so the
@@ -45,6 +45,7 @@ vi.mock("../lib/auth", async () => {
     getUserManager: () => mockManager,
     getUser: vi.fn().mockResolvedValue(authedUser),
     silentRenew: vi.fn().mockResolvedValue(null),
+    purgeLegacyDirectSessionState: vi.fn(),
   };
 });
 
@@ -143,6 +144,53 @@ describe("AuthContext — cross-tab logout", () => {
     });
 
     await waitFor(() => expect(mockManager.removeUser).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByTestId("auth").textContent).toBe("false"));
+  });
+});
+
+describe("AuthContext — email sessions use the SSO cookie like Google", () => {
+  beforeEach(() => {
+    for (const k of Object.keys(handlers)) delete handlers[k];
+    vi.mocked(mockManager.removeUser).mockClear();
+    vi.mocked(getUser).mockResolvedValue(authedUser as never);
+    vi.mocked(silentRenew).mockReset().mockResolvedValue(null);
+  });
+
+  it("removes the user on userSignedOut (session monitor sign-out detection)", async () => {
+    await renderAuthed();
+
+    act(() => {
+      handlers.userSignedOut?.();
+    });
+
+    await waitFor(() => expect(mockManager.removeUser).toHaveBeenCalled());
+  });
+
+  it("restores a session in a fresh tab via silent renew (no stored user)", async () => {
+    vi.mocked(getUser).mockResolvedValue(null);
+    vi.mocked(silentRenew).mockResolvedValue(authedUser as never);
+
+    render(
+      <AuthProvider>
+        <AuthProbe />
+      </AuthProvider>
+    );
+
+    await waitFor(() => expect(screen.getByTestId("auth").textContent).toBe("true"));
+    expect(silentRenew).toHaveBeenCalled();
+  });
+
+  it("lands unauthenticated, without an error, when the SSO session is gone", async () => {
+    vi.mocked(getUser).mockResolvedValue(null);
+    vi.mocked(silentRenew).mockResolvedValue(null);
+
+    render(
+      <AuthProvider>
+        <AuthProbe />
+      </AuthProvider>
+    );
+
+    await waitFor(() => expect(silentRenew).toHaveBeenCalled());
     await waitFor(() => expect(screen.getByTestId("auth").textContent).toBe("false"));
   });
 });

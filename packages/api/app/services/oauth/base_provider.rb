@@ -20,7 +20,8 @@ module Oauth
       "gemini" => "Oauth::GeminiProvider",
       "slack" => "Oauth::SlackProvider",
       "github_copilot" => "Oauth::GithubCopilotProvider",
-      "cursor"         => "Oauth::CursorProvider"
+      "cursor"         => "Oauth::CursorProvider",
+      "bedrock"        => "Oauth::BedrockProvider"
     }.freeze
 
     def self.for(connector)

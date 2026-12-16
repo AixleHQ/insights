@@ -51,10 +51,13 @@ module Api
 
         unless result[:success]
           error_msg = result[:error] || "Invalid API key"
-          @connector.assign_attributes(is_active: false, status: "error", last_error: error_msg)
-          unless @connector.save
-            Rails.logger.warn("[ProjectConnector] Failed to persist error state for " \
-                              "#{@connector.connector_type}: #{@connector.errors.full_messages}")
+          # A failed first attempt leaves no row behind; only an existing row being retried keeps the error.
+          if @connector.persisted?
+            @connector.assign_attributes(is_active: false, status: "error", last_error: error_msg)
+            unless @connector.save
+              Rails.logger.warn("[ProjectConnector] Failed to persist error state for " \
+                                "#{@connector.connector_type}: #{@connector.errors.full_messages}")
+            end
           end
           return render json: {
             error: "Unprocessable Entity",
@@ -62,8 +65,15 @@ module Api
           }, status: :unprocessable_content
         end
 
-        @connector.assign_attributes(is_active: true, status: "connected", last_error: nil, last_sync_at: Time.current)
+        # AI connectors start a usage backfill right away; a blank last_sync_at makes that first
+        # run cover the provider's full initial window instead of the 7-day recurring one.
+        if @connector.usage_syncable?
+          @connector.assign_attributes(is_active: true, status: "testing", last_error: nil, last_sync_at: nil)
+        else
+          @connector.assign_attributes(is_active: true, status: "connected", last_error: nil, last_sync_at: Time.current)
+        end
         if @connector.save
+          enqueue_usage_sync(@connector)
           ProjectAuditLog.log(
             project: @project,
             actor: current_user,
@@ -181,7 +191,8 @@ module Api
       # POST /api/v1/projects/:project_id/connectors/:id/sync
       def sync
         authorize! @connector, to: :sync?
-        @connector.mark_synced!
+        start_sync(@connector)
+        enqueue_usage_sync(@connector)
         ProjectAuditLog.log(
           project: @project,
           actor: current_user,
@@ -193,7 +204,114 @@ module Api
         render_resource(@connector, ProjectConnectorSerializer)
       end
 
+      # POST /api/v1/projects/:project_id/connectors/sync_all
+      def sync_all
+        # Same gate as member #sync (ProjectConnectorPolicy#sync?) — not ProjectPolicy#update?,
+        # so global admins who are project members stay consistent across both entry points.
+        authorize! ProjectConnector.new(project: @project), to: :sync?
+        # `.active` excludes disconnected; `is_active: true` excludes soft-disabled rows.
+        # `testing` is skipped: that connector already has a sync in flight, so re-enqueueing
+        # would duplicate the job. Errored connectors are included: the usage sync re-checks
+        # the key against the provider, so they only return to connected if it accepts it.
+        # Records are loaded once, before start_sync flips them to `testing`.
+        connectors = @project.project_connectors
+                              .active
+                              .where(is_active: true)
+                              .where.not(status: "testing")
+                              .order(:created_at)
+                              .to_a
+        ProjectConnector.transaction do
+          connectors.each do |connector|
+            start_sync(connector)
+            ProjectAuditLog.log(
+              project: @project,
+              actor: current_user,
+              action: "connector.sync",
+              resource: connector,
+              tracked_changes: { connector_type: connector.connector_type },
+              request: request
+            )
+          end
+        end
+        # Enqueue after commit so the job never races the `testing` status write.
+        connectors.each { |connector| enqueue_usage_sync(connector) }
+        # Render by id: the status filter above would drop rows that start_sync just set to testing.
+        synced = @project.project_connectors.where(id: connectors.map(&:id)).order(:created_at)
+        render_collection(synced, ProjectConnectorSerializer)
+      end
+
+      # GET /api/v1/projects/:project_id/connectors/otel_status
+      # Project-scoped boolean: is an OTLP connector connected in the org? Lets members see the
+      # setup entry point without access to the owner-only org connector list. Exposes no
+      # token or connector details; the token endpoint below keeps its own role gate.
+      def otel_status
+        authorize! @project, to: :show?, with: ProjectPolicy
+
+        connected = @project.organization&.organization_connectors&.by_type("otel")&.exists?(status: "connected") || false
+        response.headers["Cache-Control"] = "no-store"
+        render json: { data: { connected: connected } }
+      end
+
+      # GET /api/v1/projects/:project_id/connectors/otel_ingest_token
+      # Copy the org OTLP ingest token from the project-level setup instructions. Gated by
+      # project role: owners and members may read it, viewers may not (AIX-864). The token
+      # is an org-wide secret, so every read is audit-logged and never cached.
+      def otel_ingest_token
+        authorize! @project, to: :reveal_otel_token?, with: ProjectPolicy
+
+        connector = @project.organization&.organization_connectors&.by_type("otel")&.first
+        result = Connectors::IngestTokenReveal.call(connector)
+        unless result.success?
+          return render json: {
+            error: "Not Found",
+            code: "token_not_retrievable",
+            message: otel_token_unavailable_message(result.error)
+          }, status: :not_found
+        end
+
+        # Reading a secret must leave a trace; log against the project the request came through.
+        audit_entry = ProjectAuditLog.log(
+          project: @project,
+          actor: current_user,
+          action: "connector.reveal_token",
+          resource: connector,
+          tracked_changes: { connector_type: connector.connector_type },
+          request: request
+        )
+        if audit_entry.nil?
+          return render json: {
+            error: "Service Unavailable",
+            message: "Could not record this action. Try again."
+          }, status: :service_unavailable
+        end
+
+        response.headers["Cache-Control"] = "no-store"
+        render json: { data: { ingestToken: result.token } }
+      end
+
       private
+
+      # AI provider connectors go to `testing` until AiUsageSyncJob pulls their usage and marks
+      # them connected or errored (AIX-885). Anything else (Slack, or a project without an
+      # organization to own the events) has nothing to pull, so it is marked synced directly.
+      def start_sync(connector)
+        connector.usage_syncable? ? connector.mark_testing! : connector.mark_synced!
+      end
+
+      def enqueue_usage_sync(connector)
+        return unless connector.usage_syncable?
+
+        AiUsageSyncJob.perform_async(connector.organization_id, connector.connector_type, connector.id)
+      end
+
+      def otel_token_unavailable_message(error)
+        case error
+        when :token_not_retrievable
+          "This token cannot be read back. Regenerate it to get a new one."
+        else
+          "No OTLP ingest token is configured for this organization."
+        end
+      end
 
       def set_project
         @project = authorized_scope(Project.all).find(params[:project_id])

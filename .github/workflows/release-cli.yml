@@ -204,7 +204,7 @@ jobs:
           set -euo pipefail
           # npm rejects provenance attestations from private source repos with
           # HTTP 422 ("Unsupported GitHub Actions source repository visibility:
-          # private"). Until dualboot-partners/db90-rails is public, provenance
+          # private"). Until AixleHQ/insights is public, provenance
           # MUST be explicitly false — not missing, not true. The explicit-false
           # form fails fast with this clear message if anyone flips it back to
           # true without first making the repo public.

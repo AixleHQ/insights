@@ -1,7 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { ProtectedRoute } from "./ProtectedRoute";
+
+function LoginSearchProbe() {
+  const location = useLocation();
+  return <div data-testid="login-search">{location.search}</div>;
+}
 
 const mockHasRole = vi.fn();
 
@@ -70,6 +75,28 @@ describe("ProtectedRoute — authentication", () => {
     mockHasRole.mockReturnValue(false);
     renderRoute();
     expect(screen.getByText("Manage Catalog Page")).toBeInTheDocument();
+  });
+
+  it("carries the original destination via ?redirect= so it survives the login round-trip", () => {
+    h.auth = { isAuthenticated: false, isLoading: false };
+    render(
+      <MemoryRouter initialEntries={["/invitations/tok-123"]}>
+        <Routes>
+          <Route
+            path="/invitations/:token"
+            element={
+              <ProtectedRoute allowNoOrg>
+                <div>Invitation Accept</div>
+              </ProtectedRoute>
+            }
+          />
+          <Route path="/login" element={<LoginSearchProbe />} />
+        </Routes>
+      </MemoryRouter>
+    );
+    expect(screen.getByTestId("login-search")).toHaveTextContent(
+      `redirect=${encodeURIComponent("/invitations/tok-123")}`
+    );
   });
 });
 

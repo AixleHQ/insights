@@ -1,5 +1,5 @@
 import { BrowserRouter, Routes, Route, Navigate, useParams, useSearchParams } from "react-router-dom";
-import { Toaster } from "sonner";
+import { Toaster } from "@/components/ui/sonner";
 import { AuthProvider } from "./contexts/AuthContext";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import { OrgProvider } from "./contexts/OrgContext";
@@ -7,15 +7,20 @@ import { NotificationsProvider } from "./contexts/NotificationsContext";
 import { ImpersonationProvider } from "./contexts/ImpersonationContext";
 import { ProtectedRoute } from "./components/ProtectedRoute";
 import { ImpersonationBar } from "./components/ImpersonationBar";
+import { OrganizationWelcomeGate } from "./components/org/OrganizationWelcomeGate";
 import { AppLayout } from "./components/layout";
 import { Login } from "./pages/Login";
 import { LoginEmail } from "./pages/LoginEmail";
 import { SignUp } from "./pages/SignUp";
+import { DeviceActivation } from "./pages/DeviceActivation";
 import { AuthCallback } from "./pages/AuthCallback";
 import { AuthIframeCallback } from "./pages/AuthIframeCallback";
 import { AuthPopupCallback } from "./pages/AuthPopupCallback";
 import { AuthSilentCallback } from "./pages/AuthSilentCallback";
 import { Dashboard } from "./pages/Dashboard";
+import { CostTrendPage } from "./pages/dashboard-charts/CostTrendPage";
+import { UsageByToolPage } from "./pages/dashboard-charts/UsageByToolPage";
+import { EngineeringOutputPage } from "./pages/dashboard-charts/EngineeringOutputPage";
 import { Events } from "./pages/Events";
 import { EventDetailPage } from "./pages/EventDetailPage";
 import { Projects } from "./pages/Projects";
@@ -38,13 +43,7 @@ import { Onboarding } from "./pages/Onboarding";
 import NoActiveOrganization from "./pages/NoActiveOrganization";
 import { InvitationAccept } from "./pages/InvitationAccept";
 import { InvitationsManagement } from "./pages/InvitationsManagement";
-import {
-  AdminLayout,
-  AdminOverview,
-  AdminUsers,
-  AdminOrganizations,
-  WebhookDeliveriesPage,
-} from "./pages/admin";
+import { WebhookDeliveriesPage } from "./pages/admin";
 import { NotFound } from "./pages/NotFound";
 import { Exports } from "./pages/Exports";
 import { AppRoutes } from "./lib/routes";
@@ -81,11 +80,13 @@ function App() {
           <OrgProvider apiBaseUrl={import.meta.env.VITE_API_URL || "/api/v1"}>
             <NotificationsProvider>
               <ImpersonationBar />
+              <OrganizationWelcomeGate />
               <Routes>
                 {/* Public routes */}
                 <Route path={AppRoutes.login} element={<Login />} />
                 <Route path={AppRoutes.loginEmail} element={<LoginEmail />} />
                 <Route path={AppRoutes.signup} element={<SignUp />} />
+                <Route path={AppRoutes.device} element={<DeviceActivation />} />
                 <Route path={AppRoutes.authCallback} element={<AuthCallback />} />
                 <Route path={AppRoutes.authSilentCallback} element={<AuthSilentCallback />} />
                 <Route path={AppRoutes.authIframeCallback} element={<AuthIframeCallback />} />
@@ -133,6 +134,9 @@ function App() {
                   }
                 >
                   <Route path={AppRoutes.dashboard} element={<Dashboard />} />
+                  <Route path={AppRoutes.dashboardCharts.costTrend} element={<CostTrendPage />} />
+                  <Route path={AppRoutes.dashboardCharts.usageByTool} element={<UsageByToolPage />} />
+                  <Route path={AppRoutes.dashboardCharts.engineeringOutput} element={<EngineeringOutputPage />} />
                   <Route path={`${AppRoutes.profile.root}/*`} element={<UserSettings />} />
                   <Route path={AppRoutes.events.root} element={<Events />} />
                   <Route path="/events/:id" element={<EventDetailPage />} />
@@ -148,8 +152,16 @@ function App() {
                   <Route path="/projects/:id" element={<ProjectDetail />} />
                   <Route path="/projects/:id/settings/*" element={<ProjectSettings />} />
                   <Route path="/projects/:id/edit" element={<EditProjectRedirect />} />
-                  <Route path={AppRoutes.integrations.root} element={<Navigate to={AppRoutes.integrations.connected} replace />} />
-                  <Route path="/integrations/new/:provider" element={<IntegrationSetup />} />
+                  <Route path={AppRoutes.integrations.root} element={
+                    <ProtectedRoute requireRoles={["owner"]}>
+                      <Navigate to={AppRoutes.integrations.connected} replace />
+                    </ProtectedRoute>
+                  } />
+                  <Route path="/integrations/new/:provider" element={
+                    <ProtectedRoute requireRoles={["owner"]}>
+                      <IntegrationSetup />
+                    </ProtectedRoute>
+                  } />
                   <Route
                     path={AppRoutes.integrations.manage}
                     element={
@@ -162,7 +174,11 @@ function App() {
                       )
                     }
                   />
-                  <Route path="/integrations/:status" element={<Integrations />} />
+                  <Route path="/integrations/:status" element={
+                    <ProtectedRoute requireRoles={["owner"]}>
+                      <Integrations />
+                    </ProtectedRoute>
+                  } />
                   {/* /members — top-level members routes */}
                   <Route path={AppRoutes.members.root} element={<Members />} />
                   <Route
@@ -200,31 +216,43 @@ function App() {
                       </ProtectedRoute>
                     }
                   />
-                  <Route path={`${AppRoutes.settings.root}/*`} element={<Settings />} />
+                  <Route
+                    path={AppRoutes.settings.webhookDeliveriesPath}
+                    element={
+                      <ProtectedRoute requireRoles={["owner"]}>
+                        <WebhookDeliveriesPage />
+                      </ProtectedRoute>
+                    }
+                  />
+                  <Route
+                    path={`${AppRoutes.settings.root}/*`}
+                    element={
+                      <ProtectedRoute requireRoles={["owner"]}>
+                        <Settings />
+                      </ProtectedRoute>
+                    }
+                  />
                   <Route path="/settings/tool-accounts" element={<Navigate to={AppRoutes.profile.tools} replace />} />
                   <Route path={AppRoutes.events.unattributed} element={<UnattributedEvents />} />
                   <Route path={AppRoutes.notifications} element={<Notifications />} />
-                  <Route path={AppRoutes.exports} element={<Exports />} />
-                  {/* Admin routes */}
-                  <Route path={AppRoutes.admin.root} element={<AdminLayout />}>
-                    <Route index element={<AdminOverview />} />
-                    <Route path="users" element={<AdminUsers />} />
-                    <Route path="organizations" element={<AdminOrganizations />} />
-                    <Route
-                      path="organizations/:organizationId/webhook-deliveries"
-                      element={<WebhookDeliveriesPage />}
-                    />
-                  </Route>
+                  <Route
+                    path={AppRoutes.exports}
+                    element={
+                      <ProtectedRoute requireRoles={["owner"]}>
+                        <Exports />
+                      </ProtectedRoute>
+                    }
+                  />
                   <Route path="*" element={<NotFound />} />
                 </Route>
               </Routes>
             </NotificationsProvider>
           </OrgProvider>
+          <Toaster />
           </ThemeProvider>
         </AuthProvider>
       </ImpersonationProvider>
     </BrowserRouter>
-    <Toaster position="bottom-right" richColors />
     </>
   );
 }

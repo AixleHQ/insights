@@ -8,7 +8,7 @@ module Oauth
       Rails.logger.info(
         "[GeminiProvider] org=#{connector.organization_id} — " \
         "Google AI Studio has no historical usage API. " \
-        "Usage is captured per-request via Ai::ProxyService. Skipping fetch."
+        "Usage is not fetched for this provider. Skipping fetch."
       )
       nil
     end

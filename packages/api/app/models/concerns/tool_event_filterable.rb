@@ -3,6 +3,10 @@
 # Shared filter logic for ToolEvent queries.
 # Used by Api::V1::EventsController (request params) and ToolEventExportJob (hash params).
 module ToolEventFilterable
+  # Sentinel for "events without a repository" (repository_id IS NULL), mirroring project_id=none.
+  TOOL_EVENT_NO_REPOSITORY = "none"
+  UUID_RE = /\A\h{8}-\h{4}-\h{4}-\h{4}-\h{12}\z/
+
   # Apply all standard filters from a hash of params (string or symbol keys).
   def apply_tool_event_filters(scope, fp)
     fp = fp.transform_keys(&:to_s)
@@ -32,6 +36,7 @@ module ToolEventFilterable
     elsif (project_ids = normalize_string_array(fp["project_id"])).any?
       scope = scope.where(project_id: project_ids)
     end
+    scope = apply_tool_event_repository_filter(scope, fp["repository_id"])
     scope = scope.where(model: fp["model"])            if fp["model"].present?
     scope = apply_tool_event_risk_level_filter(scope, fp["risk_level"])
     scope
@@ -82,6 +87,28 @@ module ToolEventFilterable
     end
 
     scope.where("(#{CANONICAL_RISK_LEVEL_SQL}) IN (?)", levels)
+  end
+
+  # repository_id accepts UUIDs, the "none" sentinel, or a mix (union). Blank = no filter.
+  # Tokens that are neither are dropped; if nothing valid remains the result is empty — a
+  # malformed value must not reach the uuid column, where ActiveRecord would cast it to NULL
+  # and silently turn it into the "none" filter.
+  def apply_tool_event_repository_filter(scope, value)
+    tokens = normalize_string_array(value)
+    return scope if tokens.empty?
+
+    include_none = tokens.include?(TOOL_EVENT_NO_REPOSITORY)
+    uuids = tokens.grep(UUID_RE).map(&:downcase)
+
+    if include_none && uuids.any?
+      scope.where("tool_events.repository_id IS NULL OR tool_events.repository_id IN (?)", uuids)
+    elsif include_none
+      scope.where(repository_id: nil)
+    elsif uuids.any?
+      scope.where(repository_id: uuids)
+    else
+      scope.none
+    end
   end
 
   private

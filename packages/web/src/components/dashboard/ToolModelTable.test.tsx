@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { render, screen, fireEvent } from "@/test/utils";
+import { render, screen } from "@/test/utils";
 import { ToolModelTable } from "./ToolModelTable";
 import type { ToolModelStat } from "@/lib/types";
 
@@ -56,9 +56,9 @@ describe("ToolModelTable", () => {
 
   it("renders model names", () => {
     render(<ToolModelTable models={mockModels} isLoading={false} />);
-    expect(screen.getByText("openai/gpt-4o")).toBeInTheDocument();
-    expect(screen.getByText("openai/gpt-3.5-turbo")).toBeInTheDocument();
-    expect(screen.getByText("anthropic/claude-3-haiku")).toBeInTheDocument();
+    expect(screen.getByText("GPT-4o")).toBeInTheDocument();
+    expect(screen.getByText("gpt-3.5-turbo")).toBeInTheDocument();
+    expect(screen.getByText("Claude Haiku 3")).toBeInTheDocument();
   });
 
   it("shows — for null pricing columns", () => {
@@ -74,29 +74,26 @@ describe("ToolModelTable", () => {
     expect(screen.getByText("$15.00")).toBeInTheDocument();
   });
 
-  it("defaults to sorting by cost descending (highest cost first)", () => {
+  it("renders all model rows in the order provided", () => {
     render(<ToolModelTable models={mockModels} isLoading={false} />);
     const rows = screen.getAllByRole("row");
-    // First data row (index 1, after header) should be openai/gpt-4o (costUsd 2.4)
-    expect(rows[1]).toHaveTextContent("openai/gpt-4o");
+    expect(rows[1]).toHaveTextContent("GPT-4o");
+    expect(rows[2]).toHaveTextContent("gpt-3.5-turbo");
+    expect(rows[3]).toHaveTextContent("Claude Haiku 3");
   });
 
-  it("toggles sort to ascending when same sort column is clicked twice", () => {
-    render(<ToolModelTable models={mockModels} isLoading={false} />);
-    const costButton = screen.getByRole("button", { name: /cost/i });
-    // First click: already desc — switches to asc (lowest first)
-    fireEvent.click(costButton);
-    const rows = screen.getAllByRole("row");
-    // Lowest cost (anthropic/claude-3-haiku at 0.08) should be first
-    expect(rows[1]).toHaveTextContent("anthropic/claude-3-haiku");
-  });
-
-  it("sorts by request count when Requests button is clicked", () => {
-    render(<ToolModelTable models={mockModels} isLoading={false} />);
-    const requestsButton = screen.getByRole("button", { name: /requests/i });
-    fireEvent.click(requestsButton);
-    const rows = screen.getAllByRole("row");
-    // Highest eventCount is openai/gpt-3.5-turbo (500)
-    expect(rows[1]).toHaveTextContent("openai/gpt-3.5-turbo");
+  it("renders display names for prefixed, dated and unknown IDs", () => {
+    const base = mockModels[0];
+    const models: ToolModelStat[] = [
+      { ...base, name: "anthropic/claude-sonnet-5", displayName: "anthropic/claude-sonnet-5" },
+      { ...base, name: "claude-sonnet-4-5-20250929", displayName: "claude-sonnet-4-5-20250929" },
+      { ...base, name: "some-model", displayName: "some-model" },
+      { ...base, name: "unknown", displayName: "unknown" },
+    ];
+    render(<ToolModelTable models={models} isLoading={false} />);
+    expect(screen.getByText("Claude Sonnet 5")).toBeInTheDocument();
+    expect(screen.getByText("Claude Sonnet 4.5")).toBeInTheDocument();
+    expect(screen.getByText("some-model")).toBeInTheDocument();
+    expect(screen.getByText("Unknown model")).toBeInTheDocument();
   });
 });

@@ -1,9 +1,12 @@
 require "temporalio/activity"
 require "net/http"
 require "json"
+require_relative "audit_log_request"
 
 module Activities
   class PersistenceActivity < Temporalio::Activity::Definition
+    include AuditLogRequest
+
     def execute(params)
       Temporalio::Activity::Context.current.heartbeat("Persisting event and audit log")
 
@@ -52,22 +55,30 @@ module Activities
       request = Net::HTTP::Post.new(uri)
       request["Authorization"] = "Bearer #{api_key}" if api_key
       request["Content-Type"] = "application/json"
-      request.body = {
-        tool_event: {
-          organization_id: event_params["organization_id"],
-          user_id: event_params["user_id"],
-          project_id: event_params["project_id"],
-          tool_name: event_params["tool_name"],
-          event_type: event_params["event_type"],
-          model: event_params["model"],
-          tokens_in: event_params["tokens_in"],
-          tokens_out: event_params["tokens_out"],
-          cost_usd: event_params["cost_usd"],
-          duration_ms: event_params["duration_ms"],
-          occurred_at: event_params["occurred_at"],
-          metadata: metadata_from_sanitized(sanitization, event_params, classification)
-        }
-      }.to_json
+      tool_event = {
+        organization_id: event_params["organization_id"],
+        user_id: event_params["user_id"],
+        project_id: event_params["project_id"],
+        # AIX-859: repository resolved from the request git remote; dropping it
+        # here left every Temporal-path OTLP event with repository_id null.
+        repository_id: event_params["repository_id"],
+        tool_name: event_params["tool_name"],
+        ingest_channel: event_params["ingest_channel"],
+        event_type: event_params["event_type"],
+        model: event_params["model"],
+        tokens_in: event_params["tokens_in"],
+        tokens_out: event_params["tokens_out"],
+        cost_usd: event_params["cost_usd"],
+        duration_ms: event_params["duration_ms"],
+        occurred_at: event_params["occurred_at"],
+        metadata: metadata_from_sanitized(sanitization, event_params, classification)
+      }
+
+      %w[cache_read_tokens cache_write_tokens base_input_tokens].each do |key|
+        tool_event[key.to_sym] = event_params[key] if event_params.key?(key)
+      end
+
+      request.body = { tool_event: tool_event }.to_json
 
       response = http.request(request)
 
@@ -113,55 +124,6 @@ module Activities
       parsed
     rescue JSON::ParserError
       {}
-    end
-
-    def create_audit_log(api_url, api_key, tool_event_id:, organization_id:, raw_event_key:, classification:, sanitization:, workflow_id:)
-      uri = URI("#{api_url}/api/internal/audit_logs")
-      http = Net::HTTP.new(uri.host, uri.port)
-      http.use_ssl = uri.scheme == "https"
-      http.open_timeout = 5
-      http.read_timeout = 10
-
-      request = Net::HTTP::Post.new(uri)
-      request["Authorization"] = "Bearer #{api_key}" if api_key
-      request["Content-Type"] = "application/json"
-      # Extract classification labels from detections
-      classification_labels = (classification["detections"] || []).map do |d|
-        "#{d['category']}/#{d['pattern']}"
-      end.uniq
-
-      # Extract sanitization actions from changes
-      sanitization_actions = (sanitization["changes"] || []).map do |c|
-        c["action"]
-      end.uniq
-
-      request.body = {
-        audit_log: {
-          tool_event_id: tool_event_id,
-          organization_id: organization_id,
-          raw_event_key: raw_event_key,
-          risk_level: classification["risk_level"],
-          temporal_workflow_id: workflow_id,
-          classification_labels: classification_labels,
-          sanitization_actions: sanitization_actions,
-          confidence_score: [classification["risk_score"].to_f / 10.0, 1.0].min, # Normalize to 0-1, cap at 1
-          metadata: {
-            "risk_score" => classification["risk_score"],
-            "detections" => classification["detections"],
-            "detection_summary" => classification["detection_summary"],
-            "sanitization_changes" => sanitization["changes"],
-            "change_count" => sanitization["change_count"]
-          }
-        }
-      }.to_json
-
-      response = http.request(request)
-
-      unless response.code.to_i == 201
-        raise "Failed to create audit log (HTTP #{response.code}): #{response.body}"
-      end
-
-      JSON.parse(response.body)["data"]
     end
   end
 end

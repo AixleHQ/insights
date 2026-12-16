@@ -1,0 +1,35 @@
+erDiagram
+    organizations ||--o{ tool_events : "owns"
+    users |o--o{ tool_events : "actor"
+    projects |o--o{ tool_events : "context"
+    repositories |o--o{ tool_events : "context"
+    tool_events ||--o| event_texts : "opt-in content"
+    tool_events ||--o| connector_event_dedup : "self-dedup"
+    tool_events }o..o{ billing_line_items : "aggregated into (logical)"
+
+    tool_events {
+        uuid id PK
+        timestamptz occurred_at PK
+        uuid organization_id FK
+        uuid user_id FK
+        uuid project_id FK
+        uuid repository_id FK
+        enum tool_name
+        enum event_type
+        string model
+        int tokens_in
+        int tokens_out
+        int tokens_total
+        int cache_read_tokens
+        int cache_write_tokens
+        int duration_ms
+        numeric cost_usd
+        jsonb metadata
+        timestamptz created_at
+        enum ingest_channel "PROPOSED (metadata today)"
+        string schema_version "PROPOSED (absent)"
+        string prompt_id "PROPOSED (metadata today)"
+        enum principal_resolution "PROPOSED (recomputed on billing)"
+        enum aggregation_level "PROPOSED (implied by session collapse)"
+        enum cost_source "PROPOSED (metadata today)"
+    }

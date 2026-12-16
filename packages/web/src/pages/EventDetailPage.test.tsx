@@ -40,6 +40,8 @@ const mockApiEvent = {
   tokensTotal: 1500,
   inputTokens: 800,
   outputTokens: 700,
+  cacheReadTokens: 500,
+  cacheWriteTokens: 200,
   occurredAt: "2026-06-10T14:30:00Z",
   createdAt: "2026-06-10T14:30:00Z",
   user: { id: "u-1", email: "dev@example.com", name: "Dev User" },
@@ -75,7 +77,13 @@ describe("EventDetailPage", () => {
   it("calls useEvent with orgId and event id from route params", () => {
     mockUseEvent.mockReturnValue({ data: null, isLoading: false });
     renderPage("/events/evt-1");
-    expect(mockUseEvent).toHaveBeenCalledWith("org-1", "evt-1");
+    expect(mockUseEvent).toHaveBeenCalledWith("org-1", "evt-1", undefined);
+  });
+
+  it("scopes the event to the project from ?projectId= (AIX-861)", () => {
+    mockUseEvent.mockReturnValue({ data: null, isLoading: false });
+    renderPage("/events/evt-1?projectId=proj-1");
+    expect(mockUseEvent).toHaveBeenCalledWith("org-1", "evt-1", "proj-1");
   });
 
   it("passes isLoading: true to EventDetail while loading", () => {
@@ -118,6 +126,13 @@ describe("EventDetailPage", () => {
       expect(data.output_tokens).toBe(700);
     });
 
+    it("maps cacheReadTokens/cacheWriteTokens → cache_read_tokens/cache_write_tokens (AIX-752)", () => {
+      renderPage();
+      const data = JSON.parse(screen.getByTestId("event-data").textContent!);
+      expect(data.cache_read_tokens).toBe(500);
+      expect(data.cache_write_tokens).toBe(200);
+    });
+
     it("uses tokensTotal when present", () => {
       renderPage();
       const data = JSON.parse(screen.getByTestId("event-data").textContent!);
@@ -152,6 +167,21 @@ describe("EventDetailPage", () => {
       renderPage();
       const data = JSON.parse(screen.getByTestId("event-data").textContent!);
       expect(data.event_text).toBeUndefined();
+    });
+
+    it("does not carry the project's gitRemoteUrl onto the event (AIX-859)", () => {
+      mockUseEvent.mockReturnValue({
+        data: {
+          ...mockApiEvent,
+          project: { ...mockApiEvent.project, gitRemoteUrl: "https://github.com/acme/project-remote" },
+          repository: null,
+        },
+        isLoading: false,
+      });
+      renderPage();
+      const data = JSON.parse(screen.getByTestId("event-data").textContent!);
+      expect(data.project).toEqual({ id: "proj-1", name: "My Project" });
+      expect(data.repository).toBeNull();
     });
   });
 });

@@ -17,7 +17,7 @@ module ToolEventCsvExporter
   GLOBAL_ADMIN_HEADERS = (ORG_ADMIN_HEADERS + %w[model session_id]).freeze
 
   SUMMARY_PARAM_KEYS = %w[
-    tool_name event_type user_id project_id model start_date end_date risk_level search
+    tool_name event_type user_id project_id repository_id model start_date end_date risk_level search
   ].freeze
 
   # Builds rows for the CSV preamble: title "Applied filters", then one row per active filter.
@@ -51,9 +51,48 @@ module ToolEventCsvExporter
       lines << "Project: #{project_label}"
     end
 
+    if (repository_label = repository_summary_label(fp["repository_id"], organization))
+      lines << "Repository: #{repository_label}"
+    end
+
     return nil if lines.empty?
 
     [ "Applied filters", *lines ]
+  end
+
+  # "No repository" for the none sentinel, full_name for known repositories (raw id when
+  # not found in the org or no org given). Malformed tokens are not printed.
+  def self.repository_summary_label(value, organization)
+    tokens = Array.wrap(value).flatten.flat_map { |v| v.to_s.split(",") }.map(&:strip).reject(&:empty?)
+    uuids = tokens.grep(ToolEventFilterable::UUID_RE)
+    names = organization ? Repository.where(organization_id: organization.id, id: uuids).pluck(:id, :full_name).to_h : {}
+
+    labels = tokens.filter_map do |token|
+      if token == ToolEventFilterable::TOOL_EVENT_NO_REPOSITORY then "No repository"
+      elsif token.match?(ToolEventFilterable::UUID_RE) then names[token.downcase] || token
+      end
+    end
+    labels.uniq.join(", ").presence
+  end
+
+  BATCH_SIZE = 1_000
+
+  # Yields events in the relation's order without loading (or preloading associations for)
+  # the whole result set at once. Preloading a 100k+ event relation builds one giant
+  # `IN (<all ids>)` query per association, which can exhaust Postgres memory
+  # (AIX-777). We fetch the ordered ids once, then load small batches by id and keep
+  # the original ORDER BY (find_each/in_batches would override it with primary-key order).
+  # Non-relation enumerables (arrays in specs) are iterated as is.
+  def self.each_event(events, batch_size: BATCH_SIZE, &block)
+    return events.each(&block) unless events.is_a?(ActiveRecord::Relation)
+
+    includes = events.includes_values
+    events.except(:includes, :preload, :eager_load).pluck(:id).each_slice(batch_size) do |ids|
+      batch = events.klass.where(id: ids)
+      batch = batch.includes(*includes) if includes.any?
+      by_id = batch.index_by(&:id)
+      ids.each { |id| block.call(by_id[id]) if by_id.key?(id) }
+    end
   end
 
   # @param filter_summary_lines [Array<String>, nil] optional preamble before column headers (see {#filter_summary_lines_for_export})
@@ -72,7 +111,7 @@ module ToolEventCsvExporter
         csv << []
       end
       csv << headers
-      events.each do |event|
+      each_event(events) do |event|
         row = [
           event.occurred_at&.iso8601,
           event.tool_name,

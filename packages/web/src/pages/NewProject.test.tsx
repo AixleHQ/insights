@@ -7,8 +7,10 @@ import { ProtectedRoute } from "@/components/ProtectedRoute";
 
 const mockNavigate = vi.fn();
 const mockMutateAsync = vi.fn();
+const mockLinkMutateAsync = vi.fn();
 const mockCurrentOrg = vi.fn(() => ({ id: "org-1", name: "Test Org", slug: "test-org" }));
 const mockHasRole = vi.fn(() => true);
+const mockSubmitData = vi.fn(() => ({ name: "My Project" }) as unknown);
 
 vi.mock("react-router-dom", async () => {
   const actual = await vi.importActual("react-router-dom");
@@ -17,6 +19,7 @@ vi.mock("react-router-dom", async () => {
 
 vi.mock("@/hooks/useApi", () => ({
   useCreateProject: () => ({ mutateAsync: mockMutateAsync, isPending: false }),
+  useLinkRepoToProject: () => ({ mutateAsync: mockLinkMutateAsync, isPending: false }),
 }));
 
 vi.mock("@/contexts/AuthContext", () => ({
@@ -35,7 +38,7 @@ vi.mock("@/contexts/OrgContext", () => ({
 
 vi.mock("@/components/projects", () => ({
   ProjectForm: ({ onSubmit }: { onSubmit: (data: unknown) => Promise<void> }) => (
-    <button data-testid="submit" onClick={() => onSubmit({ name: "My Project" })}>
+    <button data-testid="submit" onClick={() => onSubmit(mockSubmitData())}>
       Submit
     </button>
   ),
@@ -57,6 +60,7 @@ describe("NewProject", () => {
     vi.clearAllMocks();
     mockCurrentOrg.mockReturnValue({ id: "org-1", name: "Test Org", slug: "test-org" });
     mockHasRole.mockReturnValue(true);
+    mockSubmitData.mockReturnValue({ name: "My Project" });
   });
 
   it("renders ProjectForm", () => {
@@ -89,6 +93,37 @@ describe("NewProject", () => {
     renderPage();
     await screen.getByTestId("submit").click();
     expect(mockMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("links each additional git remote after creating the project", async () => {
+    mockMutateAsync.mockResolvedValue({ id: "proj-new" });
+    mockLinkMutateAsync.mockResolvedValue({});
+    mockSubmitData.mockReturnValue({
+      name: "My Project",
+      git_remote_url: "git@github.com:acme/primary.git",
+      additional_git_remote_urls: ["git@github.com:acme/second.git", "https://github.com/acme/third"],
+    });
+    renderPage();
+    await screen.getByTestId("submit").click();
+
+    await vi.waitFor(() => expect(mockLinkMutateAsync).toHaveBeenCalledTimes(2));
+    expect(mockLinkMutateAsync).toHaveBeenCalledWith({
+      projectId: "proj-new",
+      data: { git_remote_url: "git@github.com:acme/second.git", name: "second", full_name: "acme/second" },
+    });
+    expect(mockLinkMutateAsync).toHaveBeenCalledWith({
+      projectId: "proj-new",
+      data: { git_remote_url: "https://github.com/acme/third", name: "third", full_name: "acme/third" },
+    });
+  });
+
+  it("still navigates when there are no additional remotes", async () => {
+    mockMutateAsync.mockResolvedValue({ id: "proj-new" });
+    mockSubmitData.mockReturnValue({ name: "My Project", additional_git_remote_urls: [] });
+    renderPage();
+    await screen.getByTestId("submit").click();
+    await vi.waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/projects/proj-new"));
+    expect(mockLinkMutateAsync).not.toHaveBeenCalled();
   });
 });
 

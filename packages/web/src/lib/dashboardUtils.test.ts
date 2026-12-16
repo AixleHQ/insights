@@ -1,12 +1,14 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   chartTickInterval,
+  bucketGroupLabel,
   formatDateLabel,
   formatLocalDate,
   formatWeekRange,
   isCurrentMonth,
   sliceCostTrendWindow,
   periodToDateRange,
+  memberPeriodToDateRange,
 } from "./dashboardUtils";
 
 describe("formatDateLabel", () => {
@@ -18,6 +20,16 @@ describe("formatDateLabel", () => {
 
   it("returns month+year for month granularity", () => {
     expect(formatDateLabel("2026-06-01", "month")).toBe("Jun 2026");
+  });
+
+  it("formatDateLabel does not shift 2026-08-25 backward in US zones", () => {
+    expect(formatDateLabel("2026-08-25", "day")).toBe("Aug 25");
+  });
+});
+
+describe("bucketGroupLabel", () => {
+  it("labels 2026-08-25 as Tue for 7d, not Mon", () => {
+    expect(bucketGroupLabel("2026-08-25", "7d")).toBe("Tue");
   });
 });
 
@@ -151,6 +163,46 @@ describe("periodToDateRange", () => {
 
   it("returns an empty range for all_time", () => {
     expect(periodToDateRange({ type: "all_time" })).toEqual({});
+  });
+});
+
+describe("memberPeriodToDateRange", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    // Use local-time constructor to avoid UTC-midnight-to-local-date shift across timezones.
+    vi.setSystemTime(new Date(2026, 9, 4)); // Oct 4 2026 local midnight
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("sends a far-past start for all_time (billing API defaults omitted dates to 30 days)", () => {
+    expect(memberPeriodToDateRange("all_time")).toEqual({
+      start: "2010-01-01",
+      end: "2026-10-04",
+    });
+  });
+
+  it("returns last 7 days for 7d", () => {
+    expect(memberPeriodToDateRange("7d")).toEqual({
+      start: "2026-09-27",
+      end: "2026-10-04",
+    });
+  });
+
+  it("returns last 30 days for 30d", () => {
+    expect(memberPeriodToDateRange("30d")).toEqual({
+      start: "2026-09-04",
+      end: "2026-10-04",
+    });
+  });
+
+  it("returns last 90 days for 90d", () => {
+    expect(memberPeriodToDateRange("90d")).toEqual({
+      start: "2026-07-06",
+      end: "2026-10-04",
+    });
   });
 });
 

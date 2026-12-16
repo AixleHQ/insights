@@ -4,7 +4,6 @@ import eventsListUrl from "@/assets/illustrations/events-list.svg?url";
 import membersUrl from "@/assets/illustrations/members.svg?url";
 import alertHistoryUrl from "@/assets/illustrations/alert-history.svg?url";
 import dashboardUrl from "@/assets/illustrations/dashboard.svg?url";
-import unattributedEventsUrl from "@/assets/illustrations/unattributed-events.svg?url";
 import connectorsUrl from "@/assets/illustrations/connectors.svg?url";
 import projectAlertsUrl from "@/assets/illustrations/project-alerts.svg?url";
 import projectIssuesUrl from "@/assets/illustrations/project-issues.svg?url";
@@ -31,10 +30,6 @@ export function AlertHistoryIllustration() {
 
 export function DashboardIllustration() {
   return <img src={dashboardUrl} alt="" className="w-full h-auto" />;
-}
-
-export function UnattributedEventsIllustration() {
-  return <img src={unattributedEventsUrl} alt="" className="w-full h-auto" />;
 }
 
 export function ConnectorsIllustration() {

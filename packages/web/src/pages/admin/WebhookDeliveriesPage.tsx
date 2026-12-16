@@ -103,9 +103,9 @@ export function WebhookDeliveriesPage() {
     <div className="space-y-6">
       <div className="flex flex-col gap-2">
         <Button variant="ghost" size="sm" className="w-fit gap-1 px-0 text-muted-foreground" asChild>
-          <Link to={AppRoutes.admin.organizations}>
+          <Link to={AppRoutes.settings.root}>
             <ChevronLeft className="size-4" />
-            Organizations
+            Settings
           </Link>
         </Button>
         <div>

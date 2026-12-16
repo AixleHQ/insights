@@ -24,15 +24,19 @@ class UserSyncService
       email = claims["email"]
 
       user = find_or_initialize_user_with_email(keycloak_sub, email)
-      # Domain auto-join must run only for brand-new users. sync_from_claims runs on every
-      # authenticated request; re-running find_or_create would resurrect org/project
-      # membership after leave/remove (AIX-611) — e.g. @example.com → dualboot-partners.
+      # Auto-assign runs on first-login only to avoid resurrecting org/project membership
+      # after a user has intentionally left (AIX-611).
       #
-      # Intentionally NOT "never had a membership in this org": after leave the user is not a
-      # member, so that predicate would re-add them. Tradeoff: seeded / Administrate
-      # pending-* users are not new_record? on first login, so domain auto-join never runs for
-      # them — org assignment stays an admin responsibility (see user_sync_service_spec).
-      is_new_user = user.new_record?
+      # "First login" covers two cases:
+      #   1. Brand-new DB record (new_record? == true) — the normal signup path.
+      #   2. Admin-pre-created / seeded users whose last_sign_in_at is still nil — they
+      #      exist in the DB but have never authenticated through Keycloak.  Checking
+      #      last_sign_in_at before update_user_attributes captures the pre-update state,
+      #      so it is nil iff the user has truly never logged in (AIX-616).
+      #
+      # Users who previously left an org are excluded because their last_sign_in_at is
+      # non-nil from their earlier session — subsequent logins never re-run auto-assign.
+      is_first_login = user.new_record? || user.last_sign_in_at.nil?
       update_user_attributes(user, claims)
       user.save!
 
@@ -44,7 +48,7 @@ class UserSyncService
       # identity, and without it the line carries no diagnostic value at all.
       Rails.logger.info "[UserSyncService] User synced: id=#{user.id}"
 
-      if is_new_user
+      if is_first_login
         auto_assign_organization(user, claims)
         auto_assign_project(user, claims)
       end

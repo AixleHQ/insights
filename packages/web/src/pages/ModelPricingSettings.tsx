@@ -53,6 +53,16 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ProviderLogo } from "@/components/icons/ProviderLogo";
+
+function modelProvider(name: string): string {
+  const n = name.toLowerCase();
+  if (n.startsWith("gpt-") || n.startsWith("o1") || n.startsWith("o3") || n.startsWith("o4")) return "openai";
+  if (n.startsWith("claude")) return "anthropic";
+  if (n.startsWith("gemini") || n.startsWith("palm")) return "gemini";
+  return "";
+}
 
 function PricingTable({
   entries,
@@ -80,21 +90,28 @@ function PricingTable({
   return (
     <Table>
       <TableHeader>
-        <TableRow>
-          <TableHead>Name</TableHead>
-          <TableHead className="text-right">Input / M tokens</TableHead>
-          <TableHead className="text-right">Output / M tokens</TableHead>
+        <TableRow className="border-b border-border/50 bg-muted/80">
+          <TableHead className="text-muted-foreground type-caption font-medium">Name</TableHead>
+          <TableHead className="text-right text-muted-foreground type-caption font-medium">Output / M tokens</TableHead>
+          <TableHead className="text-right text-muted-foreground type-caption font-medium">Input / M tokens</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
         {entries.map((entry) => (
           <TableRow key={entry.name}>
-            <TableCell className="font-mono text-sm">{entry.name}</TableCell>
-            <TableCell className="text-right tabular-nums">
-              {formatCost(entry.input_per_mtok)}
+            <TableCell className="font-mono text-sm">
+              <div className="flex items-center gap-2">
+                {modelProvider(entry.name) && (
+                  <ProviderLogo provider={modelProvider(entry.name)} size="sm" />
+                )}
+                {entry.name}
+              </div>
             </TableCell>
             <TableCell className="text-right tabular-nums">
               {formatCost(entry.output_per_mtok)}
+            </TableCell>
+            <TableCell className="text-right tabular-nums">
+              {formatCost(entry.input_per_mtok)}
             </TableCell>
           </TableRow>
         ))}
@@ -512,7 +529,7 @@ export function ModelPricingSettings() {
   return (
     <div className="space-y-6">
       <Alert>
-        <Info className="size-4" />
+        <Info className="size-4 !text-blue-500" />
         <p className="text-sm text-muted-foreground">
           These are Anthropic, OpenAI, and Google{" "}
           <span className="font-semibold">list prices</span> used for cost estimation. Actual costs
@@ -520,30 +537,28 @@ export function ModelPricingSettings() {
         </p>
       </Alert>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Model Pricing</CardTitle>
-          <CardDescription>
-            Per-model list prices in USD per million tokens.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <PricingTable entries={models} isLoading={isLoading} />
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Tool Pricing</CardTitle>
-          <CardDescription>
-            Estimated average prices per tool when the exact model is unknown, in USD per million
-            tokens.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <PricingTable entries={tools} isLoading={isLoading} />
-        </CardContent>
-      </Card>
+      <Tabs defaultValue="model">
+        <Card>
+          <CardHeader className="flex flex-row items-start justify-between">
+            <div>
+              <CardTitle className="type-body-lg">Pricing</CardTitle>
+              <CardDescription>Per-model list prices in USD per million tokens.</CardDescription>
+            </div>
+            <TabsList>
+              <TabsTrigger value="model">Model</TabsTrigger>
+              <TabsTrigger value="tool">Tool</TabsTrigger>
+            </TabsList>
+          </CardHeader>
+          <CardContent className="pt-0">
+            <TabsContent value="model">
+              <PricingTable entries={models} isLoading={isLoading} />
+            </TabsContent>
+            <TabsContent value="tool">
+              <PricingTable entries={tools} isLoading={isLoading} />
+            </TabsContent>
+          </CardContent>
+        </Card>
+      </Tabs>
 
       {isOwner && currentOrg && (
         <Card>

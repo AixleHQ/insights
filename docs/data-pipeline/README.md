@@ -9,6 +9,8 @@ Canonical home for documentation about **what data the Aixle Insights CLI connec
 3. **[DATA-CURSOR.md](DATA-CURSOR.md)** — full Cursor vendor surface: tab completion, Composer, Chat, background agents, BugBot, MCP, settings. Mermaid flow + ER diagrams, granularity knobs, JSON payload examples, hidden-flag research trail.
 4. **[DATA-CLAUDE.md](DATA-CLAUDE.md)** — full Claude Code vendor surface: chat turns, tool_use blocks, thinking blocks, session lifecycle, hooks, slash commands, sub-agents, usage block. Mermaid lifecycle + ER diagrams, JSON payload examples.
 
+5. **[BILLING-KIRO.md](BILLING-KIRO.md)** — Kiro cost design note (AIX-873): $ and credit sources, credit rate card, mapping into `billing_line_items`.
+
 ## Scope
 
 This folder documents the **ingestion surface only** — what data is available, what we capture, what we don't, why, and what it would take to capture more. It is **not** the place for:
@@ -22,7 +24,7 @@ When adding a new connector (Windsurf, Copilot, …), add a sibling `DATA-<VENDO
 
 ## Provenance
 
-These docs are produced by the **AIX-136 epic**. Child tickets:
+These docs are produced by the **AIX-136 epic** — see `internal design notes` and the root `AIX-136-epic-plan.md` pointer. Child tickets:
 
 - AIX-233 — Document available data from Cursor → `DATA-CURSOR.md`
 - AIX-234 — Document available data from Claude Code → `DATA-CLAUDE.md`

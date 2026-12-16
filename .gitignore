@@ -9,9 +9,13 @@ CLAUDE.local.md
 /_bmad/
 /_bmad-output/
 .cursor/skills/
+.cursor/hooks.json
+.cursor/.env.hooks
+.kiro/.env.hooks
 .agents/skills/
 .claude/skills/bmad-*
 .claude/launch.json
+.claude/aixle-project-id
 .codegraph/
 
 # Build outputs
@@ -50,6 +54,11 @@ log/
 /packages/web/node_modules
 /packages/web/dist
 
+# VitePress docs site
+website/node_modules/
+website/.vitepress/dist/
+website/.vitepress/cache/
+
 # Temporal
 /temporal/vendor/bundle
 
@@ -59,6 +68,9 @@ redis-data/
 minio-data/
 temporal-data/
 
+# OTel collector local capture — may contain raw prompt/response bodies
+docker/otel-collector/data/
+
 # Test coverage
 coverage/
 .coverage
@@ -67,8 +79,31 @@ coverage/
 *.log
 *.pid
 
+__pycache__/
+*.pyc
+
 # Repo-local AWS SSO config (never commit credentials)
 .aws/
 
 # In-repo planning docs — keep out of feature PRs (AIX-524)
 /plans
+
+# Local per-developer telemetry configs for other AI CLIs (Codex, Gemini) —
+# contain personal OTLP tokens/endpoints, never committed
+codex-otel.config.toml
+.gemini/
+
+# Local-only artifacts (never commit): per-developer key overrides, packaged
+# contract dumps, and local reset/scratch reports
+.key.local
+/*.tar.gz
+STAGING_RESET_REPORT.md
+.claude/otel.json
+
+# Playwright
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/
+/playwright/.auth/
+/tests/screenshots/

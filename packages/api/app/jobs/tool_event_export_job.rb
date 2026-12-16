@@ -1,12 +1,14 @@
 # frozen_string_literal: true
 
-# Background job for exporting ToolEvents to CSV when the result set exceeds
-# EventsController::EXPORT_ROW_CAP (100,000 rows).
+# Background job that builds every ToolEvent CSV export (AIX-847). Runs on the
+# single-threaded :tool_event_exports capsule (config/initializers/sidekiq_capsules.rb)
+# so concurrent exports queue up instead of competing for memory and CPU.
 #
 # Stores the generated CSV in Redis keyed by org_id + user_id + jid so that
 # EventExportJobsController#download can verify ownership before streaming.
 class ToolEventExportJob
   include Sidekiq::Job
+  sidekiq_options queue: "tool_event_exports", retry: 1
   include ToolEventFilterable
 
   JOB_TTL    = 24.hours.to_i
@@ -23,12 +25,20 @@ class ToolEventExportJob
     role = role_str.to_sym
     fp   = filter_params.transform_keys(&:to_s)
 
-    # AIX-381: all org members export every org event (rows); `role` still drives
-    # column redaction inside ToolEventCsvExporter, not row-level filtering.
-    events = org.tool_events
-    events = events.where(user_id: user.id) unless role.in?(%i[org_admin global_admin])
-    events = apply_tool_event_filters(events, fp).includes(:user, :project, :audit_logs)
+    user = User.find(user_id)
+    policy = ToolEventPolicy.new(ToolEvent, user: user, organization: org)
+    events = policy.apply_scope(org.tool_events, type: :active_record_relation)
+    events = apply_tool_event_filters(events, fp)
     events = ToolEventSortScope.new(scope: events, params: fp.symbolize_keys).call
+
+    # The controller already rejects oversized exports; re-check here because rows can
+    # arrive between enqueue and run, and never generate more than the hard cap.
+    hard_cap = Api::V1::EventsController::EXPORT_HARD_CAP
+    if events.limit(hard_cap + 1).count > hard_cap
+      set_status(user_id, org_id, "failed")
+      return # no raise: Sidekiq retries could never succeed
+    end
+    events = events.limit(hard_cap).includes(:user, :project, :audit_logs)
 
     summary_lines = ToolEventCsvExporter.filter_summary_lines_for_export(fp, organization: org)
     csv = ToolEventCsvExporter.generate(events, role, filter_summary_lines: summary_lines)

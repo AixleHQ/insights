@@ -86,6 +86,92 @@ RSpec.describe 'Api::V1::Events', type: :request do
       expect(ids).not_to include(project_event.id)
     end
 
+    it 'includes the source repository on each event' do
+      project = create(:project, organization: organization)
+      repository = create(:repository, project: project, organization: organization, name: 'widget', full_name: 'acme/widget')
+      create(:tool_event, organization: organization, user: user, project: project, repository: repository)
+
+      authenticated_get "/api/v1/organizations/#{organization.id}/events",
+                        user: user,
+                        organization: organization,
+                        params: { repository_id: repository.id }
+
+      expect_success
+      expect(json_data.length).to eq(1)
+      expect(json_data.first[:repository]).to include(
+        id: repository.id, name: 'widget', fullName: 'acme/widget'
+      )
+    end
+
+    it 'filters by repository_id' do
+      project = create(:project, organization: organization)
+      repository = create(:repository, project: project, organization: organization)
+      repo_event = create(:tool_event, organization: organization, user: user, project: project, repository: repository)
+
+      authenticated_get "/api/v1/organizations/#{organization.id}/events",
+                        user: user,
+                        organization: organization,
+                        params: { repository_id: repository.id }
+
+      expect_success
+      ids = json_data.map { |e| e[:id] }
+      expect(ids).to eq([ repo_event.id ])
+      expect(ids).not_to include(tool_event.id)
+    end
+
+    describe 'repository_id=none (FLOW-102)' do
+      let(:project) { create(:project, organization: organization) }
+      let(:repository) { create(:repository, project: project, organization: organization) }
+      let!(:repo_event) { create(:tool_event, organization: organization, user: user, project: project, repository: repository) }
+      let!(:null_in_project) { create(:tool_event, organization: organization, user: user, project: project, repository: nil) }
+
+      def fetch(params)
+        authenticated_get "/api/v1/organizations/#{organization.id}/events",
+                          user: user, organization: organization, params: params
+        expect_success
+        json_data.map { |e| e[:id] }
+      end
+
+      it 'returns only null-repository events (org-wide)' do
+        ids = fetch(repository_id: 'none')
+        expect(ids).to contain_exactly(tool_event.id, null_in_project.id)
+      end
+
+      it 'narrows to the project when combined with project_id' do
+        expect(fetch(repository_id: 'none', project_id: project.id)).to contain_exactly(null_in_project.id)
+      end
+
+      it 'returns the union for none plus a UUID (comma form)' do
+        expect(fetch(repository_id: "none,#{repository.id}")).to contain_exactly(tool_event.id, null_in_project.id, repo_event.id)
+      end
+
+      it 'returns the union for the array form' do
+        expect(fetch(repository_id: [ 'none', repository.id ])).to contain_exactly(tool_event.id, null_in_project.id, repo_event.id)
+      end
+
+      it 'treats whitespace around none as none' do
+        expect(fetch(repository_id: ' none ')).to contain_exactly(tool_event.id, null_in_project.id)
+      end
+
+      it 'returns 200 with an empty list for a malformed repository_id, not the null-repository events' do
+        expect(fetch(repository_id: 'garbage')).to be_empty
+        expect(fetch(repository_id: '123')).to be_empty
+      end
+
+      it 'drops a malformed token next to none' do
+        expect(fetch(repository_id: 'garbage,none')).to contain_exactly(tool_event.id, null_in_project.id)
+      end
+
+      it 'ignores a blank repository_id' do
+        expect(fetch(repository_id: '')).to contain_exactly(tool_event.id, null_in_project.id, repo_event.id)
+      end
+
+      it 'returns an empty list for a repository UUID of another organization' do
+        foreign = create(:repository, :local, organization: create(:organization))
+        expect(fetch(repository_id: foreign.id)).to be_empty
+      end
+    end
+
     # AIX-414: not_none must check audit_logs (Temporal-classified) before metadata fallback
     it 'filters by risk_level=not_none using audit_log association' do
       risky_event = create(:tool_event, organization: organization, user: user, tool_name: 'cursor')
@@ -252,11 +338,12 @@ RSpec.describe 'Api::V1::Events', type: :request do
       expect_forbidden
     end
 
-    # AIX-381: plain members can see all org events (not just their own)
-    it 'returns all organization events to a plain member' do
+    # PRD US 10 [AMENDED 2026-10-30]: a plain member (PM) sees own events only
+    it 'returns only own events to a plain member' do
       other_user = create(:user)
       create(:organization_membership, user: other_user, organization: organization, role: 'member')
       other_event = create(:tool_event, organization: organization, user: other_user, tool_name: 'cursor')
+      unattributed = create(:tool_event, organization: organization, user: nil, tool_name: 'cursor')
 
       authenticated_get "/api/v1/organizations/#{organization.id}/events",
                         user: user,
@@ -264,7 +351,103 @@ RSpec.describe 'Api::V1::Events', type: :request do
 
       expect_success
       ids = json_data.map { |e| e[:id] }
-      expect(ids).to include(tool_event.id, other_event.id)
+      expect(ids).to include(tool_event.id)
+      expect(ids).not_to include(other_event.id)
+      expect(ids).not_to include(unattributed.id)
+    end
+
+    it 'adds events of owned projects for a member who owns a project (PO)' do
+      other_user = create(:user)
+      create(:organization_membership, user: other_user, organization: organization, role: 'member')
+      owned = create(:project, organization: organization)
+      create(:project_membership, :owner, user: user, project: owned)
+      owned_event = create(:tool_event, organization: organization, user: other_user, project: owned)
+      foreign_event = create(:tool_event, organization: organization, user: other_user,
+                                          project: create(:project, organization: organization))
+
+      authenticated_get "/api/v1/organizations/#{organization.id}/events", user: user, organization: organization
+
+      expect_success
+      ids = json_data.map { |e| e[:id] }
+      expect(ids).to contain_exactly(tool_event.id, owned_event.id)
+      expect(ids).not_to include(foreign_event.id)
+    end
+
+    context 'as a project viewer (V, PRD US 10 [AMENDED 2026-11-09])' do
+      let(:project_a) { create(:project, organization: organization) }
+      let(:project_b) { create(:project, organization: organization) }
+      let(:other_user) { create(:user) }
+      let!(:event_a) { create(:tool_event, organization: organization, user: other_user, project: project_a) }
+      let!(:event_b) { create(:tool_event, organization: organization, user: other_user, project: project_b) }
+
+      before do
+        create(:organization_membership, user: other_user, organization: organization, role: 'member')
+        create(:project_membership, :viewer, user: user, project: project_a)
+      end
+
+      it 'returns the events of the viewed project only, with the user attribute' do
+        authenticated_get "/api/v1/organizations/#{organization.id}/events", user: user, organization: organization
+
+        expect_success
+        ids = json_data.map { |e| e[:id] }
+        expect(ids).to include(event_a.id)
+        expect(ids).not_to include(event_b.id)
+        expect(json_data.find { |e| e[:id] == event_a.id }[:user]).to be_present
+      end
+
+      it 'returns an empty list for a project_id the viewer cannot view' do
+        authenticated_get "/api/v1/organizations/#{organization.id}/events",
+                          user: user, organization: organization, params: { project_id: project_b.id }
+
+        expect_success
+        expect(json_data).to be_empty
+      end
+
+      it 'returns nothing to an org-role viewer without a project-viewer membership' do
+        ProjectMembership.where(user: user).delete_all
+        membership.update!(role: 'viewer')
+
+        authenticated_get "/api/v1/organizations/#{organization.id}/events", user: user, organization: organization
+
+        expect_success
+        expect(json_data).to be_empty
+      end
+
+      it 'scopes summary byUser to the viewed project' do
+        membership.update!(role: 'viewer') # untracked: no own events either
+        authenticated_get "/api/v1/organizations/#{organization.id}/events/summary",
+                          user: user, organization: organization
+
+        expect_success
+        expect(json_data[:totalEvents]).to eq(1)
+        expect(json_data[:byUser].keys.map(&:to_s)).to eq([ other_user.id.to_s ])
+      end
+
+      it 'returns eventText for an event of the viewed project' do
+        create(:event_text, tool_event_id: event_a.id, occurred_at: event_a.occurred_at, user_text: 'viewed prompt')
+
+        authenticated_get "/api/v1/organizations/#{organization.id}/events/#{event_a.id}",
+                          user: user, organization: organization
+
+        expect_success
+        expect(json_data[:eventText][:userText]).to eq('viewed prompt')
+      end
+
+      it 'refuses an event of a project the viewer cannot view' do
+        create(:event_text, tool_event_id: event_b.id, occurred_at: event_b.occurred_at, user_text: 'secret')
+
+        authenticated_get "/api/v1/organizations/#{organization.id}/events/#{event_b.id}",
+                          user: user, organization: organization
+
+        expect(response).to have_http_status(:forbidden).or have_http_status(:not_found)
+      end
+
+      it 'refuses the project events export (V exports nothing)' do
+        authenticated_get "/api/v1/organizations/#{organization.id}/events/export",
+                          user: user, organization: organization, params: { project_id: project_a.id }
+
+        expect_forbidden
+      end
     end
 
     context 'as an owner' do
@@ -503,7 +686,8 @@ RSpec.describe 'Api::V1::Events', type: :request do
       expect(json_data[:attribution]).to eq("user")
     end
 
-    it "returns a reconciled org event (attribution 'organization') to a plain member (AIX-381)" do
+    it "returns a reconciled org event (attribution 'pooled') to an owner" do
+      membership.update!(role: 'owner')
       org_event = create(:tool_event,
                          organization: organization,
                          user: nil,
@@ -515,15 +699,15 @@ RSpec.describe 'Api::V1::Events', type: :request do
 
       expect_success
       expect(json_data[:id]).to eq(org_event.id)
-      expect(json_data[:attribution]).to eq("organization")
+      expect(json_data[:attribution]).to eq("pooled")
     end
 
-    it "returns attribution 'organization' for reconciled events when requested by an owner" do
+    it "returns attribution 'organization' for reconciled events with an unmapped key when requested by an owner" do
       membership.update!(role: "owner")
       org_event = create(:tool_event,
                          organization: organization,
                          user: nil,
-                         metadata: { "reconciled" => true })
+                         metadata: { "reconciled" => true, "external_user_id" => "apikey_xyz789" })
 
       authenticated_get "/api/v1/organizations/#{organization.id}/events/#{org_event.id}",
                         user: user,
@@ -616,7 +800,7 @@ RSpec.describe 'Api::V1::Events', type: :request do
       expect(json_data[:project][:slug]).to eq(project.slug)
     end
 
-    it 'returns another member\'s event to a plain member (AIX-381)' do
+    it 'refuses a colleague\'s event to a plain member (PM)' do
       other_user = create(:user)
       create(:organization_membership, user: other_user, organization: organization, role: 'member')
       other_event = create(:tool_event, organization: organization, user: other_user, tool_name: 'cursor')
@@ -625,8 +809,7 @@ RSpec.describe 'Api::V1::Events', type: :request do
                         user: user,
                         organization: organization
 
-      expect_success
-      expect(json_data[:id]).to eq(other_event.id)
+      expect_forbidden
     end
 
     it 'returns 404 for non-existent event' do
@@ -668,6 +851,30 @@ RSpec.describe 'Api::V1::Events', type: :request do
         expect(json_data).not_to have_key(:eventText)
       end
 
+      it 'returns eventText to a project owner (PO) for an event of an owned project' do
+        project = create(:project, organization: organization)
+        create(:project_membership, :owner, user: user, project: project)
+        tool_event.update!(project: project)
+
+        authenticated_get "/api/v1/organizations/#{organization.id}/events/#{tool_event.id}",
+                          user: user, organization: organization
+
+        expect_success
+        expect(json_data[:eventText][:userText]).to eq('reverse a linked list')
+      end
+
+      it 'omits eventText for a PO viewing their own event in a project they do not own' do
+        project = create(:project, organization: organization)
+        create(:project_membership, :owner, user: user, project: create(:project, organization: organization))
+        tool_event.update!(project: project)
+
+        authenticated_get "/api/v1/organizations/#{organization.id}/events/#{tool_event.id}",
+                          user: user, organization: organization
+
+        expect_success
+        expect(json_data).not_to have_key(:eventText)
+      end
+
       it 'returns eventText as null for an owner when no captured text exists' do
         membership.update!(role: 'owner')
         other_event = create(:tool_event, organization: organization, user: user, tool_name: 'cursor')
@@ -693,6 +900,101 @@ RSpec.describe 'Api::V1::Events', type: :request do
       expect(json_data[:totalEvents]).to eq(1)
       expect(json_data[:totalTokensIn]).to eq(100)
       expect(json_data[:totalTokensOut]).to eq(500)
+    end
+
+    it 'scopes totals and byUser to the caller for a plain member (no name leak)' do
+      other_user = create(:user)
+      create(:organization_membership, user: other_user, organization: organization, role: 'member')
+      create(:tool_event, organization: organization, user: other_user)
+
+      authenticated_get "/api/v1/organizations/#{organization.id}/events/summary",
+                        user: user, organization: organization
+
+      expect_success
+      expect(json_data[:totalEvents]).to eq(1)
+      keys = json_data[:byUser].keys.map(&:to_s)
+      expect(keys).not_to include(other_user.id.to_s)
+    end
+
+    it 'exposes the effective export row limit' do
+      stub_const("Api::V1::EventsController::EXPORT_HARD_CAP", 1234)
+
+      authenticated_get "/api/v1/organizations/#{organization.id}/events/summary",
+                        user: user,
+                        organization: organization
+
+      expect_success
+      expect(json_data[:exportMaxRows]).to eq(1234)
+    end
+  end
+
+  describe 'single-project author masking (AIX-861)' do
+    let(:org_owner) { create(:user) }
+    let!(:org_owner_membership) { create(:organization_membership, user: org_owner, organization: organization, role: 'owner') }
+    let(:project) { create(:project, organization: organization, owner: nil) }
+    let(:contributor) { create(:user) }
+    let(:non_contributor) { create(:user) }
+    let!(:contributor_org) { create(:organization_membership, user: contributor, organization: organization, role: 'member') }
+    let!(:non_contributor_org) { create(:organization_membership, user: non_contributor, organization: organization, role: 'member') }
+    let!(:contributor_membership) { create(:project_membership, user: contributor, project: project, role: 'member') }
+
+    let!(:contributor_event) do
+      create(:tool_event, organization: organization, project: project, user: contributor,
+                          tool_name: 'cursor', occurred_at: 1.hour.ago)
+    end
+    let!(:non_contributor_event) do
+      create(:tool_event, organization: organization, project: project, user: non_contributor,
+                          tool_name: 'cursor', occurred_at: 2.hours.ago)
+    end
+
+    describe 'GET /events?project_id=:id (list)' do
+      it 'masks the non-contributor author as Unattributed and keeps contributors named' do
+        authenticated_get "/api/v1/organizations/#{organization.id}/events",
+                          user: org_owner, organization: organization, params: { project_id: project.id }
+
+        expect_success
+        nc_row = json_data.find { |e| e[:id] == non_contributor_event.id }
+        expect(nc_row[:user]).to be_nil
+        expect(nc_row[:attribution]).to eq('unattributed')
+
+        c_row = json_data.find { |e| e[:id] == contributor_event.id }
+        expect(c_row[:user]).to be_present
+        expect(c_row[:attribution]).to eq('user')
+      end
+
+      it 'does not mask authors in the org-wide view (no project_id)' do
+        authenticated_get "/api/v1/organizations/#{organization.id}/events",
+                          user: org_owner, organization: organization
+
+        expect_success
+        nc_row = json_data.find { |e| e[:id] == non_contributor_event.id }
+        expect(nc_row[:user]).to be_present
+        expect(nc_row[:attribution]).to eq('user')
+      end
+    end
+
+    describe 'GET /events/:id (detail)' do
+      it 'masks the non-contributor author when scoped to its project' do
+        authenticated_get "/api/v1/organizations/#{organization.id}/events/#{non_contributor_event.id}",
+                          user: org_owner, organization: organization, params: { project_id: project.id }
+
+        expect_success
+        expect(json_data[:user]).to be_nil
+        expect(json_data[:attribution]).to eq('unattributed')
+      end
+    end
+
+    describe 'GET /events/summary?project_id=:id (byUser)' do
+      it 'folds the non-contributor count under an unattributed bucket' do
+        authenticated_get "/api/v1/organizations/#{organization.id}/events/summary",
+                          user: org_owner, organization: organization, params: { project_id: project.id }
+
+        expect_success
+        by_user = json_data[:byUser]
+        expect(by_user[contributor.id.to_sym] || by_user[contributor.id]).to eq(1)
+        expect(by_user[:unattributed] || by_user['unattributed']).to eq(1)
+        expect(by_user.key?(non_contributor.id.to_sym) || by_user.key?(non_contributor.id)).to be(false)
+      end
     end
   end
 
@@ -751,6 +1053,21 @@ RSpec.describe 'Api::V1::Events', type: :request do
       ids = json_data.map { |e| e[:id] }
       expect(ids).to include(high_confidence.id)
       expect(ids).not_to include(low_confidence.id)
+    end
+
+    it 'returns a suggestedUser when the event carries a candidate_user_id' do
+      candidate_event = create(:tool_event, organization: organization, user: nil,
+                               metadata: { "candidate_user_id" => user.id.to_s,
+                                          "correlation_method" => "ip_address",
+                                          "correlation_confidence" => 0.5 })
+
+      authenticated_get "/api/v1/organizations/#{organization.id}/events/unattributed",
+                        user: admin,
+                        organization: organization
+
+      expect_success
+      event_data = json_data.find { |e| e[:id] == candidate_event.id }
+      expect(event_data[:suggestedUser]).to include(id: user.id, email: user.email)
     end
   end
 
@@ -954,45 +1271,66 @@ RSpec.describe 'Api::V1::Events', type: :request do
       "/api/v1/organizations/#{organization.id}/events/export"
     end
 
+    # AIX-847: every export is a Sidekiq job. Run the job synchronously in-process (no
+    # global Sidekiq::Testing mode) and fetch the CSV from the download endpoint so
+    # `response` holds the CSV, or the first non-202 response (403/404/422). Needs Redis.
+    def authenticated_export_csv(path, user:, organization:, params: {})
+      allow(ToolEventExportJob).to receive(:perform_async) do |*args|
+        ToolEventExportJob.new.tap { |j| j.jid = SecureRandom.hex(12) }.tap { |j| j.perform(*args) }.jid
+      end
+
+      authenticated_get path, user: user, organization: organization, params: params
+      return unless response.status == 202
+
+      authenticated_get "/api/v1/organizations/#{organization.id}/event_export_jobs/#{json_response[:job_id]}/download",
+                        user: user, organization: organization
+    end
+
     # Column header row (after optional "Applied filters" preamble rows).
     def csv_table_header_line(body)
       body.each_line.map(&:chomp).find { |line| line.start_with?("occurred_at") }
     end
 
     context "as a member" do
-      it "returns a CSV response" do
-        authenticated_get export_path, user: user, organization: organization
+      it "returns 403 for a plain org member" do
+        authenticated_export_csv export_path, user: user, organization: organization
 
-        expect(response).to have_http_status(:ok)
-        expect(response.content_type).to include("text/csv")
+        expect_forbidden
+      end
+    end
+
+    context "authorization gating (AIX-853)" do
+      let(:plain_member) { create(:user) }
+      let(:project_owner_user) { create(:user) }
+      let(:the_project) { create(:project, organization: organization, owner: nil) }
+      let!(:plain_member_org_membership) { create(:organization_membership, user: plain_member, organization: organization) }
+      let!(:project_owner_org_membership) { create(:organization_membership, user: project_owner_user, organization: organization) }
+      let!(:project_owner_project_membership) { create(:project_membership, user: project_owner_user, project: the_project, role: 'owner') }
+
+      it 'returns 403 for a plain org member (no project_id)' do
+        authenticated_export_csv export_path, user: plain_member, organization: organization
+
+        expect_forbidden
       end
 
-      it "includes all org events as rows, but with member-redacted columns (AIX-381)" do
-        authenticated_get export_path, user: user, organization: organization
+      it 'returns 403 or 404 for a plain org member even with a project_id' do
+        authenticated_export_csv export_path, user: plain_member, organization: organization,
+                          params: { project_id: the_project.id }
 
-        # Member now sees every org event (rows); column redaction is asserted separately.
-        expect(response.body).to include("claude_code")
-        expect(response.body).to include("cursor")
+        expect(response).to have_http_status(:forbidden).or have_http_status(:not_found)
       end
 
-      it "does not include user_email in the header row" do
-        authenticated_get export_path, user: user, organization: organization
+      it 'allows a project owner to export with a matching project_id' do
+        authenticated_export_csv export_path, user: project_owner_user, organization: organization,
+                          params: { project_id: the_project.id }
 
-        header_row = csv_table_header_line(response.body)
-        expect(header_row).not_to include("user_email")
+        expect(response).to have_http_status(:ok).or have_http_status(:accepted)
       end
 
-      it "sets Content-Disposition: attachment" do
-        authenticated_get export_path, user: user, organization: organization
+      it 'returns 403 for a project owner attempting org-level export (no project_id)' do
+        authenticated_export_csv export_path, user: project_owner_user, organization: organization
 
-        expect(response.headers["Content-Disposition"]).to include("attachment")
-      end
-
-      it "uses the date range in the filename when start_date and end_date are provided" do
-        authenticated_get export_path, user: user, organization: organization,
-                          params: { start_date: "2026-01-01", end_date: "2026-04-30" }
-
-        expect(response.headers["Content-Disposition"]).to include("aixle-insights-events-2026-01-01-2026-04-30.csv")
+        expect_forbidden
       end
     end
 
@@ -1000,21 +1338,21 @@ RSpec.describe 'Api::V1::Events', type: :request do
       before { membership.update!(role: "owner") }
 
       it "returns all org events" do
-        authenticated_get export_path, user: user, organization: organization
+        authenticated_export_csv export_path, user: user, organization: organization
 
         expect(response.body).to include("claude_code")
         expect(response.body).to include("cursor")
       end
 
       it "includes user_email in the header row" do
-        authenticated_get export_path, user: user, organization: organization
+        authenticated_export_csv export_path, user: user, organization: organization
 
         header_row = csv_table_header_line(response.body)
         expect(header_row).to include("user_email")
       end
 
       it "does not include model or session_id columns" do
-        authenticated_get export_path, user: user, organization: organization
+        authenticated_export_csv export_path, user: user, organization: organization
 
         header_row = csv_table_header_line(response.body)
         expect(header_row).not_to include("model")
@@ -1023,8 +1361,10 @@ RSpec.describe 'Api::V1::Events', type: :request do
     end
 
     context "filter params" do
+      before { membership.update!(role: "owner") }
+
       it "includes Applied filters preamble rows when query params are present" do
-        authenticated_get export_path, user: user, organization: organization,
+        authenticated_export_csv export_path, user: user, organization: organization,
                           params: { tool_name: "claude_code", risk_level: "high" }
 
         lines = response.body.each_line.map(&:chomp).reject(&:empty?)
@@ -1035,8 +1375,58 @@ RSpec.describe 'Api::V1::Events', type: :request do
         expect(csv_table_header_line(response.body)).to start_with("occurred_at")
       end
 
+      context "with repository_id (FLOW-102)" do
+        let(:project) { create(:project, organization: organization) }
+        let(:repository) { create(:repository, project: project, organization: organization, full_name: "acme/widget") }
+        let!(:repo_event) do
+          create(:tool_event, organization: organization, user: user, project: project,
+                              repository: repository, tool_name: "windsurf", occurred_at: 3.hours.ago)
+        end
+
+        # develop returns the CSV inline; staging (AIX-847) queues a job and answers 202.
+        # Run the job in-process and fetch the CSV so the example holds on both bases.
+        def flow102_export_csv(path, user:, organization:, params: {})
+          allow(ToolEventExportJob).to receive(:perform_async) do |*args|
+            ToolEventExportJob.new.tap { |j| j.jid = SecureRandom.hex(12) }.tap { |j| j.perform(*args) }.jid
+          end
+
+          authenticated_get path, user: user, organization: organization, params: params
+          return unless response.status == 202
+
+          authenticated_get "/api/v1/organizations/#{organization.id}/event_export_jobs/#{json_response[:job_id]}/download",
+                            user: user, organization: organization
+        end
+
+        it "exports only null-repository rows and prints Repository: No repository" do
+          flow102_export_csv export_path, user: user, organization: organization,
+                          params: { repository_id: "none" }
+
+          expect(response.body).to include("Repository: No repository")
+          expect(response.body).to include("claude_code")
+          expect(response.body).not_to include("windsurf")
+        end
+
+        it "prints the repository name and applies the array form to rows and summary" do
+          flow102_export_csv export_path, user: user, organization: organization,
+                          params: { repository_id: [ repository.id ] }
+
+          expect(response.body).to include("Repository: acme/widget")
+          expect(response.body).to include("windsurf")
+          expect(response.body).not_to include("claude_code")
+        end
+
+        it "prints both labels for the union" do
+          flow102_export_csv export_path, user: user, organization: organization,
+                          params: { repository_id: [ "none", repository.id ] }
+
+          expect(response.body).to include("Repository: No repository, acme/widget")
+          expect(response.body).to include("windsurf")
+          expect(response.body).to include("claude_code")
+        end
+      end
+
       it "respects tool_name filter" do
-        authenticated_get export_path, user: user, organization: organization,
+        authenticated_export_csv export_path, user: user, organization: organization,
                           params: { tool_name: "claude_code" }
 
         expect(response.body).to     include("claude_code")
@@ -1051,7 +1441,7 @@ RSpec.describe 'Api::V1::Events', type: :request do
                metadata: { "risk_level" => "high" },
                occurred_at: 30.minutes.ago)
 
-        authenticated_get export_path, user: user, organization: organization,
+        authenticated_export_csv export_path, user: user, organization: organization,
                           params: { risk_level: "high" }
 
         expect(response.body).to     include("windsurf")
@@ -1066,7 +1456,7 @@ RSpec.describe 'Api::V1::Events', type: :request do
                metadata: { "risk_level" => "critical" },
                occurred_at: 30.minutes.ago)
 
-        authenticated_get export_path, user: user, organization: organization,
+        authenticated_export_csv export_path, user: user, organization: organization,
                           params: { risk_level: "critical" }
 
         expect(response.body).to     include("windsurf")
@@ -1077,7 +1467,7 @@ RSpec.describe 'Api::V1::Events', type: :request do
         create(:tool_event, organization: organization, user: user, event_type: 'chat',   tool_name: 'claude_code')
         create(:tool_event, organization: organization, user: user, event_type: 'edit',   tool_name: 'claude_code')
 
-        authenticated_get export_path, user: user, organization: organization,
+        authenticated_export_csv export_path, user: user, organization: organization,
                           params: { event_type: 'chat' }
 
         # CSV columns: occurred_at,tool_name,event_type,... — no id column
@@ -1090,7 +1480,7 @@ RSpec.describe 'Api::V1::Events', type: :request do
         create(:tool_event, organization: organization, user: user, event_type: 'commit', tool_name: 'claude_code')
         create(:tool_event, organization: organization, user: user, event_type: 'edit',   tool_name: 'claude_code')
 
-        authenticated_get export_path, user: user, organization: organization,
+        authenticated_export_csv export_path, user: user, organization: organization,
                           params: { event_type: 'chat,commit' }
 
         expect(response.body).to     include(",chat,")
@@ -1105,7 +1495,7 @@ RSpec.describe 'Api::V1::Events', type: :request do
                            tool_name: "github_copilot",
                            occurred_at: 10.days.ago)
 
-        authenticated_get export_path, user: user, organization: organization,
+        authenticated_export_csv export_path, user: user, organization: organization,
                           params: { start_date: 3.days.ago.iso8601 }
 
         expect(response.body).to     include("claude_code")
@@ -1121,7 +1511,7 @@ RSpec.describe 'Api::V1::Events', type: :request do
                cost_usd: 0.005,
                occurred_at: day.beginning_of_day + 23.hours)
 
-        authenticated_get export_path, user: user, organization: organization,
+        authenticated_export_csv export_path, user: user, organization: organization,
                           params: {
                             start_date: (day - 1.day).to_date.iso8601,
                             end_date: day.to_date.iso8601
@@ -1134,20 +1524,67 @@ RSpec.describe 'Api::V1::Events', type: :request do
     it "returns 403 for non-members" do
       non_member = create(:user)
 
-      authenticated_get export_path, user: non_member, organization: organization
+      authenticated_export_csv export_path, user: non_member, organization: organization
 
       expect_forbidden
     end
 
-    it "returns 202 and a job_id when the result set exceeds 100k rows" do
-      allow_any_instance_of(ActiveRecord::Relation).to receive(:count).and_return(100_001)
-      allow(ToolEventExportJob).to receive(:perform_async).and_return("fake-job-id")
+    context "async export" do
+      before { membership.update!(role: "owner") }
 
-      authenticated_get export_path, user: user, organization: organization
+      it "returns 202, a job_id and a Link header" do
+        allow(ToolEventExportJob).to receive(:perform_async).and_return("fake-job-id")
 
-      expect(response).to have_http_status(:accepted)
-      expect(json_response[:job_id]).to eq("fake-job-id")
-      expect(response.headers["Link"]).to include("fake-job-id")
+        authenticated_get export_path, user: user, organization: organization
+
+        expect(response).to have_http_status(:accepted)
+        expect(json_response[:job_id]).to eq("fake-job-id")
+        expect(response.headers["Link"]).to include("fake-job-id")
+      end
+
+      it "enqueues the export job with Sidekiq-safe (plain Hash) filter args" do
+        expect(ToolEventExportJob).to receive(:perform_async) do |filters, *_rest|
+          expect(filters.class).to eq(Hash)
+          "fake-job-id"
+        end
+
+        authenticated_get export_path, user: user, organization: organization,
+                                       params: { sort_by: "occurred_at", direction: "desc", tz: "Europe/Belgrade" }
+
+        expect(response).to have_http_status(:accepted)
+      end
+
+      it "routes the job to the single-threaded tool_event_exports queue" do
+        expect(ToolEventExportJob.get_sidekiq_options["queue"]).to eq("tool_event_exports")
+      end
+    end
+
+    context "hard row cap" do
+      before do
+        membership.update!(role: "owner")
+        stub_const("Api::V1::EventsController::EXPORT_HARD_CAP", 2)
+        create(:tool_event, organization: organization, user: user, tool_name: "cursor")
+      end
+
+      it "returns 422 with a clear message and does not enqueue when over the cap" do
+        expect(ToolEventExportJob).not_to receive(:perform_async)
+
+        authenticated_get export_path, user: user, organization: organization
+
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(json_response[:error]).to eq("export_limit_exceeded")
+        expect(json_response[:limit]).to eq(2)
+        expect(json_response[:message]).to include("Narrow the date range or add filters")
+      end
+
+      it "accepts an export that is narrowed under the cap by filters" do
+        allow(ToolEventExportJob).to receive(:perform_async).and_return("fake-job-id")
+
+        authenticated_get export_path, user: user, organization: organization,
+                                       params: { tool_name: "claude_code" }
+
+        expect(response).to have_http_status(:accepted)
+      end
     end
   end
 end

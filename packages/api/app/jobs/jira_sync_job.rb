@@ -202,6 +202,7 @@ class JiraSyncJob < ApplicationJob
       tool_name:       "jira",
       event_type:      "issue",
       occurred_at:     Time.current,
+      **ToolEvents::CanonicalColumns.for(ingest_channel: "webhook"),
       metadata: {
         action:      action,
         issue_key:   issue_data["key"],
@@ -211,6 +212,7 @@ class JiraSyncJob < ApplicationJob
         issue_type:  issue_data.dig("fields", "issuetype", "name"),
         project_key: issue_data.dig("fields", "project", "key"),
         assignee:    issue_data.dig("fields", "assignee", "displayName"),
+        jira_assignee_account_id: issue_data.dig("fields", "assignee", "accountId"),
         reporter:    issue_data.dig("fields", "reporter", "displayName"),
         changelog:   extract_changelog(payload)
       }
@@ -238,6 +240,7 @@ class JiraSyncJob < ApplicationJob
       tool_name:       "jira",
       event_type:      "comment",
       occurred_at:     occurred_at,
+      **ToolEvents::CanonicalColumns.for(ingest_channel: "webhook"),
       metadata: {
         action:     action,
         comment_id: comment["id"],
@@ -258,6 +261,7 @@ class JiraSyncJob < ApplicationJob
       tool_name:       "jira",
       event_type:      "sprint",
       occurred_at:     Time.current,
+      **ToolEvents::CanonicalColumns.for(ingest_channel: "webhook"),
       metadata: {
         action:       action,
         sprint_id:    sprint["id"],

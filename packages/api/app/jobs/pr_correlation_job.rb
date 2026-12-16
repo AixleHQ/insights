@@ -18,6 +18,10 @@ class PrCorrelationJob < ApplicationJob
   # by string: it lives in oauth/base_provider.rb, not in a file of its own,
   # so a direct constant reference here would crash autoloading.
   discard_on "Oauth::TokenRefreshError"
+  # Defense-in-depth: PrCorrelator already rescues a 422 and caches not_found, so
+  # this rarely fires — but it keeps a deterministic 422 from ever retrying if the
+  # lookup is called outside PrCorrelator (AIX-858).
+  discard_on "Oauth::CommitNotFoundError"
   retry_on Oauth::GithubApiError, wait: :polynomially_longer, attempts: 5
 
   def perform(tool_event_id)

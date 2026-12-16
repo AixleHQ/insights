@@ -11,7 +11,7 @@ class ToolEventDetailSerializer < BaseSerializer
   datetime_attribute :created_at
 
   attribute :user do |event|
-    if event.user
+    if event.user && !ToolEventAttributes.unattributed_in_project_view?(event, params)
       {
         id: event.user.id,
         name: event.user.name,
@@ -26,11 +26,23 @@ class ToolEventDetailSerializer < BaseSerializer
       {
         id: event.project.id,
         name: event.project.name,
-        slug: event.project.slug
+        slug: event.project.slug,
+        gitRemoteUrl: event.project.git_remote_url
       }
     elsif event.metadata&.dig("workspace_name").present?
       { name: event.metadata["workspace_name"] }
     end
+  end
+
+  attribute :repository do |event|
+    next nil unless event.repository
+
+    {
+      id: event.repository.id,
+      name: event.repository.name,
+      fullName: event.repository.full_name,
+      url: event.repository.url
+    }
   end
 
   # NOTE: fires one subquery per event. Only use this serializer in single-record

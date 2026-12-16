@@ -1,0 +1,1 @@
+^[a-z0-9_]+(:[a-z0-9_]+)*:uat_seed(\[[a-z0-9_,-]+\])?$|^tasks:uat_[a-z0-9_]+:seed(\[[a-z0-9_,-]+\])?$|^connection_periods:backfill$|^insights:seed_source_health_states\[[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,},[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,}\]$

@@ -53,7 +53,7 @@ namespace :db90 do
           updated += 1
         else
           new_metadata = (event.metadata || {}).merge("cost_source" => "backfill")
-          event.update_columns(cost_usd: total_cost, metadata: new_metadata)
+          event.update_columns(cost_usd: total_cost, cost_source: "server_estimated", metadata: new_metadata)
           updated += 1
         end
       rescue => e
@@ -487,5 +487,111 @@ namespace :db90 do
            "events_updated=#{stats[:events_updated]}"
     end
     puts "[db90:backfill_project_attribution] Done."
+  end
+
+  desc <<~DESC
+    Reproject billing_line_items (usage / seat) for a historical window.
+
+    Runs Billing::LineItemProjector across the requested date range for one org (by slug)
+    or all orgs. Idempotent — safe to re-run; matching rows are updated in place via the
+    billing_line_items idempotency key, never duplicated.
+
+    Usage (from packages/api):
+      rails db90:backfill_billing_line_items                       # all orgs, last 90 days
+      rails 'db90:backfill_billing_line_items[my-org-slug]'        # one org, last 90 days
+      rails 'db90:backfill_billing_line_items[my-org-slug,180]'    # one org, last 180 days
+      rails 'db90:backfill_billing_line_items[,180]'               # all orgs, last 180 days
+  DESC
+  task :backfill_billing_line_items, [ :organization_slug, :lookback_days ] => :environment do |_t, args|
+    org_slug = args[:organization_slug].to_s.strip
+    lookback_days = (args[:lookback_days].presence || 90).to_i
+
+    end_date = Date.current
+    start_date = end_date - lookback_days
+
+    organizations =
+      if org_slug.present?
+        org = Organization.find_by(slug: org_slug)
+        abort "[db90:backfill_billing_line_items] Organization not found: slug=#{org_slug.inspect}" unless org
+        [ org ]
+      else
+        Organization.all
+      end
+
+    puts "[db90:backfill_billing_line_items] Window: #{start_date}..#{end_date} (#{lookback_days} days)"
+
+    total = 0
+    organizations.each do |org|
+      written = Billing::LineItemProjector.call(organization: org, start_date: start_date, end_date: end_date)
+      total += written
+      puts "[db90:backfill_billing_line_items]   org=#{org.slug} rows=#{written}"
+    end
+
+    puts "[db90:backfill_billing_line_items] Done. Total rows written: #{total}"
+  end
+
+  # Staging data for card #43 (US 24 / A1: invoice replaces connector seat rows). Test-marked,
+  # card-namespaced and removable: org slug CARD43_SLUG, invoices with message_id prefix
+  # CARD43_PREFIX, connector-style rows stamped metadata.fixture = "card43".
+  CARD43_SLUG = "card43-us24-test"
+  CARD43_PREFIX = "card43-us24-"
+
+  desc <<~DESC
+    Seed card #43 (US 24) staging data: org #{CARD43_SLUG} with connector seat rows and parsed
+    invoices for the current month (invoice wins), the previous month (invoice only wins there),
+    and two months back (held, unvouched invoice -> connector stays), plus a cursor pool row.
+    Idempotent. The owner must already exist (log in once with that email).
+
+    Usage (from packages/api):
+      rails "db90:seed_card43_us24[owner@example.com]"
+  DESC
+  task :seed_card43_us24, [ :owner_email ] => :environment do |_t, args|
+    owner = User.find_by("lower(email) = ?", args[:owner_email].to_s.strip.downcase)
+    abort "[db90:seed_card43_us24] owner_email must be an existing user" if owner.nil?
+
+    org = Organization.find_or_create_by!(slug: CARD43_SLUG) { |o| o.name = "Card 43 US24 test" }
+    OrganizationMembership.find_or_create_by!(organization: org, user: owner) { |m| m.role = "owner" }
+
+    month = Date.current.beginning_of_month
+    connector_row = lambda do |provider, model, cost, start|
+      row = BillingLineItem.find_or_initialize_by(
+        organization: org, provider: provider, billing_model: model, period_start: start
+      )
+      row.update!(period_grain: "cycle", period_end: start.end_of_month, cost_usd: cost, cost_source: "billed",
+                  metadata: { "source" => "connector_config", "fixture" => "card43" })
+    end
+    invoice = lambda do |key, start, amount, trust: "verified"|
+      inv = ProviderInvoice.find_or_initialize_by(organization: org, message_id: "#{CARD43_PREFIX}#{key}")
+      inv.update!(provider: "anthropic", received_at: (start + 1).to_time, raw_status: "received", source: "inbound",
+                  trust: trust, parse_status: "parsed", invoice_number: "CARD43-#{key}", vendor_account_id: "CARD43",
+                  currency: "USD", total: amount,
+                  parsed_lines: [ { "kind" => "subscription", "amount" => amount, "description" => "Team seats" } ])
+    end
+
+    connector_row.call("anthropic", "seat", 300, month)
+    connector_row.call("anthropic", "seat", 150, month - 1.month)
+    connector_row.call("anthropic", "seat", 100, month - 2.months)
+    connector_row.call("cursor", "pool", 75, month)
+    invoice.call("current", month, 375)
+    invoice.call("previous", month - 1.month, 200)
+    invoice.call("held", month - 2.months, 120, trust: "forwarded")
+
+    Billing::LineItemProjector.call(organization: org, start_date: month - 3.months, end_date: Date.current)
+    puts "[db90:seed_card43_us24] seeded org #{CARD43_SLUG} (#{org.id}); " \
+         "#{BillingLineItem.where(organization: org).count} line items"
+  end
+
+  desc "Remove everything seed_card43_us24 created (org #{CARD43_SLUG} and its rows). Idempotent."
+  task cleanup_card43_us24: :environment do
+    org = Organization.find_by(slug: CARD43_SLUG)
+    if org.nil?
+      puts "[db90:cleanup_card43_us24] nothing to remove"
+      next
+    end
+
+    BillingLineItem.where(organization: org).delete_all
+    ProviderInvoice.where(organization: org).where("message_id LIKE ?", "#{CARD43_PREFIX}%").destroy_all
+    org.destroy!
+    puts "[db90:cleanup_card43_us24] removed org #{CARD43_SLUG}"
   end
 end

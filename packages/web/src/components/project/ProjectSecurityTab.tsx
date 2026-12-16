@@ -55,6 +55,10 @@ export function ProjectSecurityTab({ projectId }: { projectId: string }) {
 
   const logs = data?.data ?? [];
   const meta = data?.meta;
+  // Server decides who gets full access; the extra keys are absent otherwise.
+  const showFull = logs.some(
+    (l) => "ipAddress" in l || "userAgent" in l || "trackedChanges" in l,
+  );
 
   const handleActionChange = (value: string) => {
     setActionFilter(value);
@@ -163,7 +167,13 @@ export function ProjectSecurityTab({ projectId }: { projectId: string }) {
                   <TableHead>Actor</TableHead>
                   <TableHead>Action</TableHead>
                   <TableHead>Target</TableHead>
-                  <TableHead>IP</TableHead>
+                  {showFull && (
+                    <>
+                      <TableHead>IP</TableHead>
+                      <TableHead>User agent</TableHead>
+                      <TableHead>Changes</TableHead>
+                    </>
+                  )}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -213,9 +223,28 @@ export function ProjectSecurityTab({ projectId }: { projectId: string }) {
                         <span className="text-muted-foreground/50">&mdash;</span>
                       )}
                     </TableCell>
-                    <TableCell className="font-mono type-caption text-muted-foreground">
-                      {log.ipAddress ?? "—"}
-                    </TableCell>
+                    {showFull && (
+                      <>
+                        <TableCell className="font-mono type-caption text-muted-foreground">
+                          {log.ipAddress ?? "—"}
+                        </TableCell>
+                        <TableCell
+                          className="max-w-48 truncate type-caption text-muted-foreground"
+                          title={log.userAgent ?? undefined}
+                        >
+                          {log.userAgent ?? "—"}
+                        </TableCell>
+                        <TableCell className="max-w-64 truncate font-mono type-caption text-muted-foreground">
+                          {log.trackedChanges && Object.keys(log.trackedChanges).length > 0 ? (
+                            <span title={JSON.stringify(log.trackedChanges)}>
+                              {JSON.stringify(log.trackedChanges)}
+                            </span>
+                          ) : (
+                            "—"
+                          )}
+                        </TableCell>
+                      </>
+                    )}
                   </TableRow>
                 ))}
               </TableBody>

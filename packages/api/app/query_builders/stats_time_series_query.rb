@@ -27,11 +27,12 @@ class StatsTimeSeriesQuery
     end
   end
 
-  def initialize(organization:, project_id: nil, unassigned_project_only: false, tool_name: nil)
+  def initialize(organization:, project_id: nil, unassigned_project_only: false, tool_name: nil, repository_id: nil)
     @organization = organization
     @project_id   = project_id
     @unassigned_project_only = unassigned_project_only
     @tool_name    = tool_name
+    @repository_id = repository_id
   end
 
   def totals(start:, finish:, timezone: "UTC")
@@ -76,7 +77,7 @@ class StatsTimeSeriesQuery
   end
 
   def hourly_buckets(start:, finish:)
-    return raw_hourly_buckets(start, finish) unless self.class.cagg_reads_enabled?
+    return raw_hourly_buckets(start, finish) if repository_id.present? || !self.class.cagg_reads_enabled?
     cutoff   = hourly_cagg_exclusive_end
     cagg_end = cagg_finish(start, finish, cutoff)
     buckets  = {}
@@ -233,9 +234,13 @@ class StatsTimeSeriesQuery
 
   private
 
-  attr_reader :organization, :project_id, :unassigned_project_only, :tool_name
+  attr_reader :organization, :project_id, :unassigned_project_only, :tool_name, :repository_id
 
+  # The continuous aggregates (daily/hourly token usage) are not bucketed by
+  # repository_id, so any repository filter must run against raw tool_events.
   def cagg_eligible?(timezone)
+    return false if repository_id.present?
+
     timezone == "UTC" && self.class.cagg_reads_enabled?
   end
 
@@ -269,6 +274,7 @@ class StatsTimeSeriesQuery
   def scoped_raw
     scope = organization.tool_events
     scope = apply_project_scope(scope)
+    scope = scope.where(repository_id: repository_id) if repository_id.present?
     scope = scope.where(tool_name: tool_name) if tool_name.present?
     scope
   end

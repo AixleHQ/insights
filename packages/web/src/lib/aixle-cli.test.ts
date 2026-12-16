@@ -42,16 +42,25 @@ describe("resolveAixleChannelTarget", () => {
 })
 
 describe("buildAixleInsightsInitCommand", () => {
-  it("defaults to the stable channel when no channel is passed", async () => {
+  const orgId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+  it("includes --organization-id with the supplied org uuid", async () => {
     const { buildAixleInsightsInitCommand } = await loadModule()
-    const cmd = buildAixleInsightsInitCommand()
+    expect(buildAixleInsightsInitCommand(orgId, "stable")).toContain(
+      `--organization-id ${orgId}`,
+    )
+  })
+
+  it("uses the plain package spec for the stable channel", async () => {
+    const { buildAixleInsightsInitCommand } = await loadModule()
+    const cmd = buildAixleInsightsInitCommand(orgId, "stable")
     expect(cmd).toContain("npx -y @aixle/insights init")
     expect(cmd).not.toContain("@aixle/insights@staging")
   })
 
   it("emits the staging spec for the staging channel", async () => {
     const { buildAixleInsightsInitCommand } = await loadModule()
-    expect(buildAixleInsightsInitCommand("staging")).toContain(
+    expect(buildAixleInsightsInitCommand(orgId, "staging")).toContain(
       "npx -y @aixle/insights@staging init",
     )
   })
@@ -59,7 +68,7 @@ describe("buildAixleInsightsInitCommand", () => {
   it("always passes both --host and --keycloak-url", async () => {
     const { buildAixleInsightsInitCommand } = await loadModule()
     for (const channel of ["stable", "staging"] as const) {
-      const cmd = buildAixleInsightsInitCommand(channel)
+      const cmd = buildAixleInsightsInitCommand(orgId, channel)
       expect(cmd).toContain("--host ")
       expect(cmd).toContain("--keycloak-url ")
     }
@@ -67,8 +76,8 @@ describe("buildAixleInsightsInitCommand", () => {
 
   it("changes only the package spec between channels, not the flags", async () => {
     const { buildAixleInsightsInitCommand } = await loadModule()
-    const stable = buildAixleInsightsInitCommand("stable")
-    const staging = buildAixleInsightsInitCommand("staging")
+    const stable = buildAixleInsightsInitCommand(orgId, "stable")
+    const staging = buildAixleInsightsInitCommand(orgId, "staging")
     // Strip the differing spec; the remainder (flags + values) must be identical.
     expect(staging.replace("@aixle/insights@staging", "@aixle/insights")).toBe(stable)
   })
@@ -108,54 +117,90 @@ describe("defaultAixleChannel", () => {
   })
 })
 
-describe("isAixleChannelSelectable", () => {
-  function setAppConfig(appConfig: Record<string, string> | undefined) {
-    // config.ts reads window.__APP_CONFIG__ once at module evaluation, so each case
-    // sets it before loadModule()'s vi.resetModules() forces a fresh evaluation.
-    ;(window as unknown as { __APP_CONFIG__?: unknown }).__APP_CONFIG__ = appConfig
+describe("resolvedAixleChannel", () => {
+  function setSearch(search: string) {
+    Object.defineProperty(window, "location", {
+      value: { ...window.location, search },
+      writable: true,
+      configurable: true,
+    })
   }
 
   afterEach(() => {
-    setAppConfig(undefined)
+    Object.defineProperty(window, "location", {
+      value: originalLocation,
+      writable: true,
+      configurable: true,
+    })
   })
 
-  it("hides the channel choice on production", async () => {
-    setAppConfig({ appEnv: "production" })
-    const { isAixleChannelSelectable } = await loadModule()
-    expect(isAixleChannelSelectable()).toBe(false)
+  it("returns staging when ?channel=staging is in the URL", async () => {
+    setSearch("?channel=staging")
+    const { resolvedAixleChannel } = await loadModule()
+    expect(resolvedAixleChannel()).toBe("staging")
   })
 
-  it("offers the channel choice on staging", async () => {
-    setAppConfig({ appEnv: "staging" })
-    const { isAixleChannelSelectable } = await loadModule()
-    expect(isAixleChannelSelectable()).toBe(true)
+  it("returns stable when ?channel=stable is in the URL", async () => {
+    setSearch("?channel=stable")
+    const { resolvedAixleChannel } = await loadModule()
+    expect(resolvedAixleChannel()).toBe("stable")
   })
 
-  // APP_ENV has been observed missing on some containers (AIX-610). config.ts then
-  // infers the environment from the Keycloak host, which is set reliably per environment.
-  it("still hides the choice when APP_ENV is missing but Keycloak identifies production", async () => {
-    setAppConfig({ keycloakUrl: "https://auth.insights.example.com" })
-    const { isAixleChannelSelectable } = await loadModule()
-    expect(isAixleChannelSelectable()).toBe(false)
+  it("overrides hostname: staging host with ?channel=stable yields stable", async () => {
+    setHostname("staging.insights.example.com")
+    setSearch("?channel=stable")
+    const { resolvedAixleChannel } = await loadModule()
+    expect(resolvedAixleChannel()).toBe("stable")
   })
 
-  it("offers the choice when APP_ENV is missing but Keycloak identifies staging", async () => {
-    setAppConfig({ keycloakUrl: "https://auth-staging.insights.example.com" })
-    const { isAixleChannelSelectable } = await loadModule()
-    expect(isAixleChannelSelectable()).toBe(true)
+  it("falls back to defaultAixleChannel when no ?channel param is set", async () => {
+    setHostname("staging.insights.example.com")
+    setSearch("")
+    const { resolvedAixleChannel } = await loadModule()
+    expect(resolvedAixleChannel()).toBe("staging")
   })
 
-  // Fail open: an unidentifiable environment is far likelier to be a dev/preview box than
-  // production, and production is detected by two independent signals above.
-  it("offers the choice when the environment cannot be identified at all", async () => {
-    setAppConfig({ keycloakUrl: "https://auth.example.invalid" })
-    const { isAixleChannelSelectable } = await loadModule()
-    expect(isAixleChannelSelectable()).toBe(true)
+  it("on a staging host, a call with only org id uses the staging spec", async () => {
+    setHostname("staging.insights.example.com")
+    setSearch("")
+    const { buildAixleInsightsInitCommand } = await loadModule()
+    expect(buildAixleInsightsInitCommand("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")).toContain("npx -y @aixle/insights@staging init")
   })
 
-  it("offers the choice in local development, where there is no injected app config", async () => {
-    setAppConfig(undefined)
-    const { isAixleChannelSelectable } = await loadModule()
-    expect(isAixleChannelSelectable()).toBe(true)
+  it("ignores unknown channel values and falls back to hostname detection", async () => {
+    setHostname("localhost")
+    setSearch("?channel=nightly")
+    const { resolvedAixleChannel } = await loadModule()
+    expect(resolvedAixleChannel()).toBe("stable")
+  })
+})
+
+describe("buildAixleInsightsInitCommand --tool-name", () => {
+  it("appends --tool-name and keeps --organization-id", async () => {
+    const { buildAixleInsightsInitCommand } = await loadModule()
+    const cmd = buildAixleInsightsInitCommand("org-9", "stable", "cursor")
+    expect(cmd).toContain("init --tool-name cursor --host ")
+    expect(cmd).toContain("--organization-id org-9")
+  })
+
+  it("omits --tool-name when no tool is given", async () => {
+    const { buildAixleInsightsInitCommand } = await loadModule()
+    expect(buildAixleInsightsInitCommand("org-9", "stable")).not.toContain("--tool-name")
+  })
+})
+
+describe("buildAixleInstallCommand", () => {
+  it("carries --tool and --project-id but never a token or a user id", async () => {
+    const { buildAixleInstallCommand } = await loadModule()
+    const cmd = buildAixleInstallCommand({ tool: "gemini-cli", projectId: "p1" })
+    expect(cmd).toContain("| sh -s -- --tool gemini-cli --host ")
+    expect(cmd).toContain("--project-id p1")
+    expect(cmd).not.toContain("--user-id")
+    expect(cmd).not.toMatch(/token/i)
+  })
+
+  it("omits --project-id when none is given", async () => {
+    const { buildAixleInstallCommand } = await loadModule()
+    expect(buildAixleInstallCommand({ tool: "kiro" })).not.toContain("--project-id")
   })
 })

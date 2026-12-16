@@ -16,13 +16,27 @@ export type IntegrationProvider =
   | "gemini"
   | "cursor"
   | "github_copilot"
-  | "google";
+  | "email_invoice"
+  | "aixle_flow"
+  | "google"
+  | "bedrock"
+  | "otel";
+
+/**
+ * Push-based providers: clients send data to us, nothing is polled or probed,
+ * so sync/test actions and sync status UI don't apply. Keep in sync with
+ * OrganizationConnectorsController::NO_SYNC_CONNECTOR_TYPES.
+ */
+export const NO_SYNC_PROVIDERS: readonly IntegrationProvider[] = ["otel"];
+
+export const supportsSync = (provider: IntegrationProvider): boolean =>
+  !NO_SYNC_PROVIDERS.includes(provider);
 
 export interface ProviderInfo {
   id: IntegrationProvider;
   name: string;
   description: string;
-  category: "code" | "project" | "ai" | "design" | "communication";
+  category: "code" | "project" | "ai" | "design" | "communication" | "billing";
   features: string[];
   available: boolean;
   comingSoon?: boolean;
@@ -169,7 +183,7 @@ export const availableProviders: ProviderInfo[] = [
   {
     id: "gemini",
     name: "Gemini",
-    description: "Track Google Gemini API usage via Aixle Insights AI Gateway — usage is recorded per request, not via API polling",
+    description: "Track Google Gemini API usage",
     category: "ai",
     scope: "org",
     features: [
@@ -179,6 +193,17 @@ export const availableProviders: ProviderInfo[] = [
       "Cost breakdown",
     ],
     available: true,
+  },
+  {
+    id: "cursor",
+    name: "Cursor",
+    description: "Track Cursor Teams seat usage and spend",
+    category: "ai",
+    scope: "org",
+    features: ["Seat count tracking", "Usage-based overage", "Daily sync"],
+    available: true,
+    inputLabel: "Admin API Key",
+    inputPlaceholder: "key_...",
   },
   {
     id: "github_copilot",
@@ -191,6 +216,31 @@ export const availableProviders: ProviderInfo[] = [
       "Acceptance rate tracking",
       "Lines suggested vs accepted",
       "Daily sync from GitHub API",
+    ],
+    available: true,
+  },
+  {
+    id: "bedrock",
+    name: "Amazon Bedrock",
+    description: "Track Bedrock model-invocation usage",
+    category: "ai",
+    scope: "org",
+    features: [
+      "CloudWatch usage ingestion",
+    ],
+    available: true,
+  },
+  {
+    id: "otel",
+    name: "OpenTelemetry (OTLP)",
+    description: "Accept OpenTelemetry (OTLP) usage telemetry as an ingest channel. Claude Code, Cursor, Codex and Gemini CLI are recognised by their own event vocabularies; anything else is still accepted and recorded as a generic event.",
+    category: "ai",
+    scope: "org",
+    features: [
+      "One ingest token for the whole organization",
+      "Richer per-action event data than the CLI package scan",
+      "No filesystem access required",
+      "Deduplicated against the CLI package channel (Claude Code today)",
     ],
     available: true,
   },
@@ -211,6 +261,39 @@ export const availableProviders: ProviderInfo[] = [
     comingSoon: true,
   },
 
+  // Billing
+  {
+    id: "email_invoice",
+    name: "Email Invoices",
+    description: "Forward Anthropic/Claude billing emails to a dedicated inbox — invoices are parsed automatically for seat and usage cost tracking",
+    category: "billing",
+    scope: "org",
+    features: [
+      "Dedicated forwarding address",
+      "Automatic invoice ingest",
+      "Seat & usage cost parsing",
+      "No API key required",
+    ],
+    available: true,
+    multiInstance: true,
+  },
+
+  // Aixle Flow usage export (owner / super admin only — filtered in pages/Integrations.tsx)
+  {
+    id: "aixle_flow",
+    name: "Aixle Flow",
+    description: "Receive usage data from Aixle Flow companies with a one-time pairing code",
+    category: "ai",
+    scope: "org",
+    features: [
+      "One-time pairing code",
+      "Per-company connections",
+      "Revoke at any time",
+    ],
+    available: true,
+    multiInstance: true,
+  },
+
   // Communication
   {
     id: "slack",
@@ -228,5 +311,6 @@ export const categoryLabels: Record<ProviderInfo["category"], string> = {
   project: "Project Management",
   ai: "AI Tools",
   design: "Design",
+  billing: "Billing",
   communication: "Communication",
 };

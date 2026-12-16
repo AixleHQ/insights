@@ -189,18 +189,32 @@ RSpec.describe UserSyncService do
         expect(user.reload.organizations).not_to include(dbp_org)
       end
 
-      it 'does not domain-auto-join a pre-created (pending) user on first login (AIX-611)' do
-        # Administrate / seeds create the User row before Keycloak login. Linking
-        # keycloak_sub finds that record (not new_record?), so domain auto-join is
-        # skipped — org assignment remains an admin responsibility.
+      it 'domain-auto-joins a pre-created (pending) user on their first actual login (AIX-616)' do
+        # Administrate / seeds create the User row before Keycloak login. The row has
+        # last_sign_in_at: nil (never authenticated), so the first-login check fires and
+        # auto-assign places the user in the matching org — the welcome screen can show.
         create(:user, email: 'user@example.com', keycloak_sub: 'pending-precreated')
+
+        expect {
+          described_class.sync_from_claims(claims_dbp)
+        }.to change(OrganizationMembership, :count).by(1)
+
+        user = User.find_by!(email: 'user@example.com')
+        expect(user.keycloak_sub).to eq('keycloak-dbp-user')
+        expect(user.organizations).to include(dbp_org)
+      end
+
+      it 'does not domain-auto-join a pre-created user who has previously logged in (AIX-611)' do
+        # A user who has already authenticated at least once has last_sign_in_at set.
+        # If they subsequently leave an org, a later login must not resurrect the membership.
+        create(:user, email: 'user@example.com', keycloak_sub: 'pending-precreated',
+                      last_sign_in_at: 1.day.ago)
 
         expect {
           described_class.sync_from_claims(claims_dbp)
         }.not_to change(OrganizationMembership, :count)
 
         user = User.find_by!(email: 'user@example.com')
-        expect(user.keycloak_sub).to eq('keycloak-dbp-user')
         expect(user.organizations).not_to include(dbp_org)
       end
     end

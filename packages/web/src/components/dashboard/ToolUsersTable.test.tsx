@@ -34,11 +34,12 @@ describe("ToolUsersTable", () => {
     expect(screen.getByText("No user data for this period.")).toBeInTheDocument();
   });
 
-  it("renders user names and emails", () => {
+  it("renders user names without email sub-lines", () => {
     render(<ToolUsersTable users={mockUsers} isLoading={false} />);
     expect(screen.getByText("Alice Smith")).toBeInTheDocument();
-    expect(screen.getByText("alice@example.com")).toBeInTheDocument();
     expect(screen.getByText("Bob Jones")).toBeInTheDocument();
+    expect(screen.queryByText("alice@example.com")).not.toBeInTheDocument();
+    expect(screen.queryByText("bob@example.com")).not.toBeInTheDocument();
   });
 
   it("renders event counts", () => {
@@ -53,7 +54,7 @@ describe("ToolUsersTable", () => {
     expect(screen.getByText("42.0K")).toBeInTheDocument();
   });
 
-  it("links user names to /members/:userId", () => {
+  it("always links user names to member profiles", () => {
     render(<ToolUsersTable users={mockUsers} isLoading={false} />);
     const aliceLink = screen.getByRole("link", { name: "Alice Smith" });
     expect(aliceLink).toHaveAttribute("href", "/members/user-1");

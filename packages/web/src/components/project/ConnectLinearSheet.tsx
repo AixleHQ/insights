@@ -38,7 +38,12 @@ export function ConnectLinearSheet({ projectId, open, onOpenChange, onSuccess }:
   const { data: connectors } = useConnectors(currentOrg?.id || "");
   const linearConnectors = (connectors || []).filter((connector) => connector.connectorType === "linear");
 
-  const { data: linearProjects, isLoading: isLoadingProjects } = useAvailableLinearProjects(
+  const {
+    data: linearProjects,
+    isLoading: isLoadingProjects,
+    isError: isProjectsError,
+    refetch: refetchProjects,
+  } = useAvailableLinearProjects(
     currentOrg?.id || "",
     selectedConnectorId
   );
@@ -139,6 +144,15 @@ export function ConnectLinearSheet({ projectId, open, onOpenChange, onSuccess }:
                   Array.from({ length: 5 }).map((_, index) => (
                     <Skeleton key={index} className="h-14" />
                   ))
+                ) : isProjectsError ? (
+                  <div role="alert" className="space-y-3 py-4 text-center">
+                    <p className="text-sm text-destructive">
+                      Failed to load Linear projects. Please try again.
+                    </p>
+                    <Button type="button" variant="outline" size="sm" onClick={() => refetchProjects()}>
+                      Retry
+                    </Button>
+                  </div>
                 ) : filteredProjects.length === 0 ? (
                   <p className="text-sm text-muted-foreground py-4 text-center">
                     {search ? "No projects match your search." : "No Linear projects found."}

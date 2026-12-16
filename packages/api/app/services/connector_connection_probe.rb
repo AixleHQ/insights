@@ -13,6 +13,7 @@ class ConnectorConnectionProbe
 
   def call
     return @connector.reload unless @connector.status == "connected"
+    return @connector.reload unless Oauth::BaseProvider::PROVIDER_MAP.key?(@connector.connector_type)
 
     provider = Oauth::BaseProvider.for(@connector)
     result = provider.test_connection

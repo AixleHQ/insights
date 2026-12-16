@@ -10,10 +10,12 @@ import { IntegrationSetup } from "./IntegrationSetup";
 
 const mockCreateConnector = vi.fn();
 const mockUpdateConnector = vi.fn();
+const mockConnectCredentialless = vi.fn();
 
 vi.mock("@/contexts/OrgContext", () => ({
   useOrg: () => ({
     currentOrg: { id: "org-1", name: "Test Org", slug: "test-org" },
+    hasRole: () => false,
     isLoading: false,
   }),
 }));
@@ -21,6 +23,11 @@ vi.mock("@/contexts/OrgContext", () => ({
 vi.mock("@/hooks/useApi", () => ({
   useCreateConnector: () => ({ mutateAsync: mockCreateConnector }),
   useUpdateConnector: () => ({ mutateAsync: mockUpdateConnector }),
+  useConnectCredentialless: () => ({ mutateAsync: mockConnectCredentialless }),
+  useCurrentUser: () => ({ data: { id: "user-1" } }),
+  useMyToolAccounts: () => ({ data: [], isLoading: false, isError: false }),
+  useCreateToolAccount: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useRegenerateIngestToken: () => ({ mutateAsync: vi.fn(), isPending: false }),
 }));
 
 vi.mock("@/components/icons", () => ({
@@ -75,6 +82,7 @@ describe("IntegrationSetup — configure step (step 3)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockUpdateConnector.mockResolvedValue({ data: { id: "conn-42" } });
+    mockConnectCredentialless.mockResolvedValue({ data: { id: "conn-otel" } });
   });
 
   it("renders Sync Options for github (source-control)", async () => {
@@ -203,5 +211,68 @@ describe("IntegrationSetup — configure step (step 3)", () => {
 
     expect(mockUpdateConnector).not.toHaveBeenCalled();
     expect(screen.getByText("Connection Successful!")).toBeInTheDocument();
+  });
+});
+
+describe("IntegrationSetup — credentialless provider (otel)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockConnectCredentialless.mockResolvedValue({ data: { id: "conn-otel" } });
+  });
+
+  it("skips OAuth and calls connectCredentialless (not createConnector/updateConnector) on Connect", async () => {
+    renderSetup("otel");
+
+    await userEvent.click(screen.getByRole("button", { name: /continue/i }));
+    await userEvent.click(screen.getByRole("button", { name: /continue/i }));
+
+    await userEvent.click(screen.getByRole("button", { name: /connect/i }));
+
+    expect(mockConnectCredentialless).toHaveBeenCalledWith({
+      orgId: "org-1",
+      connectorType: "otel",
+    });
+    expect(mockCreateConnector).not.toHaveBeenCalled();
+    expect(mockUpdateConnector).not.toHaveBeenCalled();
+    expect(screen.getByText("Connection Successful!")).toBeInTheDocument();
+  });
+
+  it("reveals the org ingest token once, on the completion screen (AIX-788)", async () => {
+    mockConnectCredentialless.mockResolvedValueOnce({
+      data: { id: "conn-otel", ingestToken: "aixle_otel_abc123" },
+    });
+    renderSetup("otel");
+
+    await userEvent.click(screen.getByRole("button", { name: /continue/i }));
+    await userEvent.click(screen.getByRole("button", { name: /continue/i }));
+    await userEvent.click(screen.getByRole("button", { name: /connect/i }));
+
+    expect(screen.getByLabelText("Organization ingest token")).toHaveTextContent(
+      "aixle_otel_abc123",
+    );
+    expect(screen.getByText(/can copy it again later with copy token/i)).toBeInTheDocument();
+  });
+
+  it("falls back to the generic completion copy when no token came back", async () => {
+    renderSetup("otel");
+
+    await userEvent.click(screen.getByRole("button", { name: /continue/i }));
+    await userEvent.click(screen.getByRole("button", { name: /continue/i }));
+    await userEvent.click(screen.getByRole("button", { name: /connect/i }));
+
+    expect(screen.queryByLabelText("Organization ingest token")).not.toBeInTheDocument();
+    expect(screen.getByText(/Initial sync will begin shortly/i)).toBeInTheDocument();
+  });
+
+  it("stays on configure and shows an error when connectCredentialless fails", async () => {
+    mockConnectCredentialless.mockRejectedValueOnce(new Error("Forbidden"));
+    renderSetup("otel");
+
+    await userEvent.click(screen.getByRole("button", { name: /continue/i }));
+    await userEvent.click(screen.getByRole("button", { name: /continue/i }));
+    await userEvent.click(screen.getByRole("button", { name: /connect/i }));
+
+    expect(screen.getByText(/failed to complete setup/i)).toBeInTheDocument();
+    expect(screen.queryByText("Connection Successful!")).not.toBeInTheDocument();
   });
 });

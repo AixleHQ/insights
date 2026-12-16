@@ -55,19 +55,6 @@ export function ProjectCard({ project, onEdit, onDelete, canManage = false, isFa
         tabIndex={0}
       />
 
-      {/* Decorative corner trace */}
-      <svg
-        className="absolute right-0 top-0 text-border/50"
-        width="48"
-        height="48"
-        viewBox="0 0 48 48"
-        fill="none"
-        aria-hidden="true"
-      >
-        <path d="M48 0 L48 18 Q48 24 42 24 L24 24" stroke="currentColor" strokeWidth="1" />
-        <path d="M48 0 L48 10 Q48 16 42 16 L32 16" stroke="currentColor" strokeWidth="1" opacity="0.5" />
-      </svg>
-
       {/* Star — absolute to card, above stretched link */}
       {onToggleFavorite && (
         <Button

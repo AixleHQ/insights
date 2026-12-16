@@ -6,7 +6,6 @@ declare global {
       keycloakClientId?: string;
       apiUrl?: string;
       rollbarClientToken?: string;
-      showPromptInsightsSectionInPersonalDashboard?: string;
       appEnv?: string;
     };
   }
@@ -35,7 +34,6 @@ export const config = {
   keycloakClientId: window.__APP_CONFIG__?.keycloakClientId || import.meta.env.VITE_KEYCLOAK_CLIENT_ID || "db90-web",
   apiUrl: window.__APP_CONFIG__?.apiUrl || import.meta.env.VITE_API_URL || "/api/v1",
   rollbarClientToken: window.__APP_CONFIG__?.rollbarClientToken || "",
-  showPromptInsightsSectionInPersonalDashboard: window.__APP_CONFIG__?.showPromptInsightsSectionInPersonalDashboard || "false",
   appEnv: window.__APP_CONFIG__
     ? window.__APP_CONFIG__.appEnv || inferEnvFromKeycloakUrl(window.__APP_CONFIG__.keycloakUrl) || "unknown"
     : import.meta.env.MODE,

@@ -4,6 +4,15 @@ import { useAuth } from "../contexts/AuthContext";
 import { useOrg } from "../contexts/OrgContext";
 import { AppRoutes } from "@/lib/routes";
 
+/**
+ * Builds a login redirect that survives the round-trip: Login.tsx only reads the `?redirect=`
+ * query string (not router state), so an invite link opened while logged out must carry its
+ * destination that way or it's lost after auth (AIX-616).
+ */
+function loginRedirectTo(location: { pathname: string; search: string }): string {
+  return `${AppRoutes.login}?redirect=${encodeURIComponent(location.pathname + location.search)}`;
+}
+
 interface ProtectedRouteProps {
   children: ReactNode;
   requireOrg?: boolean;
@@ -38,7 +47,7 @@ export function ProtectedRoute({
 
   // Redirect to login if not authenticated
   if (!isAuthenticated) {
-    return <Navigate to={AppRoutes.login} state={{ from: location }} replace />;
+    return <Navigate to={loginRedirectTo(location)} replace />;
   }
 
   // Redirect inactive-only users to the dedicated page (before onboarding).

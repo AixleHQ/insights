@@ -79,5 +79,11 @@ module Api
 
     # Use SQL format for schema to preserve raw SQL (TimescaleDB, custom types, etc.)
     config.active_record.schema_format = :sql
+
+    # Inbound email (provider invoices → InvoicesMailbox). Provider-agnostic: the
+    # concrete ingress (relay/mailgun/sendgrid/postmark) is selected per-environment
+    # via ACTION_MAILBOX_INGRESS. Defaults to :relay so any provider that forwards
+    # to the generic /rails/action_mailbox/relay/inbound_emails endpoint works.
+    config.action_mailbox.ingress = ENV.fetch("ACTION_MAILBOX_INGRESS", "relay").to_sym
   end
 end

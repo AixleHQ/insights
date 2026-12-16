@@ -1,11 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Layers, Bug, BookOpen, CheckSquare, Zap, Circle, RefreshCw, ChevronLeft, ChevronRight } from "lucide-react";
-import { useProject, useProjectIssues, useSyncProjectIssues } from "@/hooks/useApi";
+import { useProject, useProjectIssues, useSyncProjectIssues, useUnlinkIssues } from "@/hooks/useApi";
 import type { ProjectWithStats } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import {
   Select,
   SelectContent,
@@ -74,6 +84,9 @@ interface ProjectIssuesTabProps {
 export function ProjectIssuesTab({ projectId, project }: ProjectIssuesTabProps) {
   const [connectJiraOpen, setConnectJiraOpen] = useState(false);
   const [connectLinearOpen, setConnectLinearOpen] = useState(false);
+  const [disconnectOpen, setDisconnectOpen] = useState(false);
+  const [unlinkError, setUnlinkError] = useState<string | null>(null);
+
   const [statusFilter, setStatusFilter] = useState<string>("");
   const [typeFilter, setTypeFilter] = useState<string>("");
   const [assigneeFilter, setAssigneeFilter] = useState<string>("");
@@ -122,6 +135,7 @@ export function ProjectIssuesTab({ projectId, project }: ProjectIssuesTabProps) 
   }, [isSyncing, projectId, queryClient]);
 
   const syncIssues = useSyncProjectIssues(projectId);
+  const unlinkIssues = useUnlinkIssues(projectId);
   const linkedProjectLabel = project.linearProjectName || project.jiraProjectKey || undefined;
 
   const uniqueAssignees = useMemo(
@@ -186,6 +200,14 @@ export function ProjectIssuesTab({ projectId, project }: ProjectIssuesTabProps) 
                     Change project
                   </Button>
                 )}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={unlinkIssues.isPending}
+                  onClick={() => setDisconnectOpen(true)}
+                >
+                  Disconnect
+                </Button>
               </div>
             </div>
           </CardHeader>
@@ -343,6 +365,49 @@ export function ProjectIssuesTab({ projectId, project }: ProjectIssuesTabProps) 
           )}
         </Card>
       )}
+
+      <AlertDialog
+        open={disconnectOpen}
+        onOpenChange={(open) => {
+          if (unlinkIssues.isPending) return;
+          setDisconnectOpen(open);
+          if (!open) setUnlinkError(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Disconnect {linkedProvider === "linear" ? "Linear" : "Jira"}?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              This will remove the {linkedProvider === "linear" ? "Linear" : "Jira"} connection and
+              delete all synced issues. This cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {unlinkError && (
+            <p className="text-sm text-destructive" role="alert">
+              {unlinkError}
+            </p>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={unlinkIssues.isPending}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              disabled={unlinkIssues.isPending}
+              onClick={(e) => {
+                e.preventDefault();
+                setUnlinkError(null);
+                unlinkIssues.mutate(undefined, {
+                  onSuccess: () => setDisconnectOpen(false),
+                  onError: () => setUnlinkError("Failed to disconnect. Please try again."),
+                });
+              }}
+            >
+              {unlinkIssues.isPending ? "Disconnecting…" : "Disconnect"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <ConnectJiraSheet
         projectId={projectId}

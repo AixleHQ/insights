@@ -18,4 +18,8 @@ RSpec.describe 'Sidekiq queue configuration' do
   it 'processes the queue ActionMailer delivers to' do
     expect(queue_names).to include(ApplicationMailer.deliver_later_queue_name)
   end
+
+  it 'does not list repo_activity on the default capsule (Sidekiq capsule owns it)' do
+    expect(queue_names).not_to include('repo_activity')
+  end
 end

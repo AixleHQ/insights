@@ -24,7 +24,7 @@ RSpec.describe 'Api::V1::Ingest', type: :request do
     allow(RawEventStore).to receive(:ensure_bucket_exists!).and_return(nil)
     allow(RawEventStore).to receive(:store).and_return('events/test-key.json')
     allow(Temporal::Client).to receive(:start_workflow).and_return({ workflow_id: 'test-workflow-id' })
-    allow(Temporal::Client).to receive(:workers_polling?).and_return(true)
+    allow(Temporal::Client).to receive(:accepting_workflows?).and_return(true)
 
     # Use a real in-memory cache so Rails.cache.increment works in specs.
     # The default test environment uses :null_store which returns nil from #increment.
@@ -64,6 +64,18 @@ RSpec.describe 'Api::V1::Ingest', type: :request do
         expect(response).to have_http_status(:accepted)
         expect(Temporal::Client).to have_received(:start_workflow) do |_workflow, **kwargs|
           expect(kwargs[:args][:event][:tool_name]).to eq('cursor')
+        end
+      end
+
+      it "ignores a body user_id and stores the token owner's id (FR-22)" do
+        other_member = create(:user)
+        create(:organization_membership, user: other_member, organization: organization)
+
+        ingest_post(payload: valid_payload.merge(user_id: other_member.id))
+
+        expect(response).to have_http_status(:accepted)
+        expect(Temporal::Client).to have_received(:start_workflow) do |_workflow, **kwargs|
+          expect(kwargs[:args][:event][:user_id]).to eq(user.id)
         end
       end
 
@@ -320,6 +332,25 @@ RSpec.describe 'Api::V1::Ingest', type: :request do
       end
     end
 
+    context 'when Temporal is not accepting workflows (backpressure)' do
+      before do
+        allow(Temporal::Client).to receive(:accepting_workflows?).and_return(false)
+        allow(Rails.logger).to receive(:warn).and_call_original
+      end
+
+      it 'falls back to direct insert, starts no workflow and logs the reason' do
+        expect {
+          ingest_post
+        }.to change(ToolEvent, :count).by(1)
+
+        expect(response).to have_http_status(:accepted)
+        expect(json_data[:fallback]).to be true
+        expect(json_data[:workflowId]).to be_nil
+        expect(Temporal::Client).not_to have_received(:start_workflow)
+        expect(Rails.logger).to have_received(:warn).with(a_string_including('reason="temporal_not_accepting"'))
+      end
+    end
+
     context 'with full integration flow' do
       before do
         allow(Temporal::Client).to receive(:start_workflow).and_raise(StandardError, 'skip workflow')
@@ -489,7 +520,49 @@ RSpec.describe 'Api::V1::Ingest', type: :request do
         expect(event.tokens_in).to eq(455)
         expect(event.tokens_total).to eq(455 + 16_889)
         expect(event.cost_usd.to_f).to be < 12.73
-        expect(event.metadata['cost_source']).to eq('server_estimated')
+        expect(event.cost_source).to eq('server_estimated')
+      end
+    end
+
+    context 'with cache-inflated tokens_in reported via the top-level cache token params (AIX-752)' do
+      let!(:tool_account) do
+        create(:user_tool_account, organization_membership: membership, tool_name: 'claude_code')
+      end
+      let(:top_level_cache_payload) do
+        {
+          event_type: 'chat',
+          model: 'claude-sonnet-5',
+          tokens_in: 12_680_246,
+          tokens_out: 16_889,
+          cache_read_tokens: 12_650_378,
+          cache_write_tokens: 29_413,
+          base_input_tokens: 455,
+          metadata: {
+            session_id: 'qa-752-top-level-test:1',
+            claude_session_id: 'qa-752-top-level-test',
+            transcript_source: 'claude_jsonl'
+          }
+        }
+      end
+
+      before do
+        allow(Temporal::Client).to receive(:start_workflow).and_raise(StandardError, 'skip workflow')
+      end
+
+      it 'stores tokens_in == base_input_tokens, the cache columns, and a cache-aware cost' do
+        expect {
+          ingest_post(payload: top_level_cache_payload)
+        }.to change(ToolEvent, :count).by(1)
+
+        expect(response).to have_http_status(:accepted)
+        event = ToolEvent.last
+        expect(event.tokens_in).to eq(455)
+        expect(event.tokens_total).to eq(455 + 16_889)
+        expect(event.cache_read_tokens).to eq(12_650_378)
+        expect(event.cache_write_tokens).to eq(29_413)
+        expect(event.cost_usd.to_f).to be < 12.73
+        expect(event.cost_source).to eq('server_estimated')
+        expect(event.metadata).not_to have_key('base_input_tokens')
       end
     end
 
@@ -708,6 +781,58 @@ RSpec.describe 'Api::V1::Ingest', type: :request do
       end
     end
 
+    # AIX-453 TASK 2 — ingest accepts and persists repository_id on the ToolEvent.
+    context 'with repository_id attribution' do
+      let!(:accessible_project) { create(:project, organization: organization, owner: nil) }
+      let!(:repository) do
+        create(:repository, :local, organization: organization, project: accessible_project,
+               git_remote_url: 'https://github.com/org/ingested-repo')
+      end
+
+      before do
+        create(:project_membership, project: accessible_project, user: user, role: 'member')
+      end
+
+      it 'passes repository_id through to the Temporal workflow' do
+        ingest_post(payload: valid_payload.merge(project_id: accessible_project.id, repository_id: repository.id))
+        expect(response).to have_http_status(:accepted)
+        expect(Temporal::Client).to have_received(:start_workflow) do |_workflow, **kwargs|
+          expect(kwargs[:args][:event][:repository_id]).to eq(repository.id)
+        end
+      end
+
+      context 'via fallback direct insert' do
+        before do
+          allow(Temporal::Client).to receive(:start_workflow).and_raise(StandardError, 'skip workflow')
+        end
+
+        it 'persists repository_id on the ToolEvent' do
+          expect {
+            ingest_post(payload: valid_payload.merge(project_id: accessible_project.id, repository_id: repository.id))
+          }.to change(ToolEvent, :count).by(1)
+
+          expect(ToolEvent.last.repository_id).to eq(repository.id)
+        end
+      end
+
+      it 'strips a repository_id that belongs to another organization' do
+        other_repo = create(:repository, :local, git_remote_url: 'https://github.com/other/repo')
+        ingest_post(payload: valid_payload.merge(project_id: accessible_project.id, repository_id: other_repo.id))
+        expect(response).to have_http_status(:accepted)
+        expect(Temporal::Client).to have_received(:start_workflow) do |_workflow, **kwargs|
+          expect(kwargs[:args][:event][:repository_id]).to be_nil
+        end
+      end
+
+      it 'strips a malformed (non-UUID) repository_id' do
+        ingest_post(payload: valid_payload.merge(project_id: accessible_project.id, repository_id: 'not-a-uuid'))
+        expect(response).to have_http_status(:accepted)
+        expect(Temporal::Client).to have_received(:start_workflow) do |_workflow, **kwargs|
+          expect(kwargs[:args][:event][:repository_id]).to be_nil
+        end
+      end
+    end
+
     context 'when the token user is only a viewer in the organization (AIX-503)' do
       before { membership.update!(role: 'viewer') }
 
@@ -716,6 +841,31 @@ RSpec.describe 'Api::V1::Ingest', type: :request do
         expect(response).to have_http_status(:forbidden)
         expect(response.parsed_body['code']).to eq('viewer_cannot_contribute')
         expect(Temporal::Client).not_to have_received(:start_workflow)
+      end
+    end
+
+    context 'with ingest_channel provenance (AIX-742)' do
+      it 'sets ingest_channel to "package" on the workflow args' do
+        ingest_post
+        expect(Temporal::Client).to have_received(:start_workflow) do |_workflow, **kwargs|
+          expect(kwargs[:args][:event][:ingest_channel]).to eq('package')
+        end
+      end
+
+      context 'when Temporal is unavailable (fallback direct insert)' do
+        before do
+          allow(Temporal::Client).to receive(:start_workflow).and_raise(StandardError, 'skip workflow')
+        end
+
+        it 'stamps metadata["ingest_channel"] = "package" on the persisted ToolEvent' do
+          ingest_post
+          expect(ToolEvent.last.ingest_channel).to eq('package')
+        end
+
+        it 'overwrites a client-forged metadata.ingest_channel with "package"' do
+          ingest_post(payload: valid_payload.merge(metadata: { ingest_channel: 'otlp' }))
+          expect(ToolEvent.last.ingest_channel).to eq('package')
+        end
       end
     end
   end

@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { IntegrationCard, type IntegrationData, type ProviderInfo } from "./IntegrationCard";
 import type { ConnectorHealthStats } from "@/lib/types";
 
@@ -20,6 +22,22 @@ const anthropicProvider: ProviderInfo = {
   features: ["API key management", "Usage monitoring", "Cost tracking"],
   available: true,
 };
+
+vi.mock("@/hooks/useApi", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/useApi")>()),
+  useMyToolAccounts: () => ({ data: [], isLoading: false, isError: false }),
+  useCreateToolAccount: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useRegenerateIngestToken: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useProjects: () => ({ data: [] }),
+}));
+
+function withQueryClient({ children }: { children: React.ReactNode }) {
+  return (
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>{children}</MemoryRouter>
+    </QueryClientProvider>
+  );
+}
 
 describe("IntegrationCard — connected integration", () => {
   describe("last_sync_at display", () => {
@@ -53,6 +71,97 @@ describe("IntegrationCard — connected integration", () => {
     });
   });
 
+  describe("email_invoice connector card", () => {
+    const emailInvoice: IntegrationData = {
+      ...baseIntegration,
+      provider: "email_invoice",
+      name: "Email Invoices",
+    };
+
+    it("shows invoice counts instead of resources/synced events", () => {
+      render(
+        <IntegrationCard
+          integration={{
+            ...emailInvoice,
+            invoiceCount: 12,
+            invoiceCountThisMonth: 3,
+            metadata: { resources_count: 0, event_count: 0 },
+          }}
+        />
+      );
+
+      expect(screen.getByText(/12 invoices received/i)).toBeInTheDocument();
+      expect(screen.getByText(/\+3 this month/i)).toBeInTheDocument();
+      expect(screen.queryByText(/resources/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/synced events/i)).not.toBeInTheDocument();
+    });
+
+    it("uses singular label for a single invoice and omits the month suffix at zero", () => {
+      render(
+        <IntegrationCard
+          integration={{ ...emailInvoice, invoiceCount: 1, invoiceCountThisMonth: 0 }}
+        />
+      );
+
+      expect(screen.getByText("1 invoice received")).toBeInTheDocument();
+      expect(screen.queryByText(/this month/i)).not.toBeInTheDocument();
+    });
+
+    it("shows 'Last received' from lastInvoiceReceivedAt instead of 'Last synced'", () => {
+      render(
+        <IntegrationCard
+          integration={{
+            ...emailInvoice,
+            invoiceCount: 2,
+            last_sync_at: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
+            lastInvoiceReceivedAt: new Date(Date.now() - 60 * 1000).toISOString(),
+          }}
+        />
+      );
+
+      expect(screen.getByText(/last received/i)).toBeInTheDocument();
+      expect(screen.queryByText(/last synced/i)).not.toBeInTheDocument();
+    });
+  });
+
+  describe("otel (push-based) connector", () => {
+    const otelIntegration: IntegrationData = { ...baseIntegration, provider: "otel", name: "OpenTelemetry" };
+    const stale = { status: "testing", stale: true, stuck: true } as unknown as ConnectorHealthStats;
+
+    it("never shows Syncing…, even when the status is testing", () => {
+      render(<IntegrationCard integration={{ ...otelIntegration, status: "testing" }} />);
+      expect(screen.queryByText(/syncing/i)).not.toBeInTheDocument();
+    });
+
+    it("shows last event received instead of last synced", () => {
+      render(
+        <IntegrationCard
+          integration={{ ...otelIntegration, last_event_at: new Date(Date.now() - 5 * 60 * 1000).toISOString() }}
+        />
+      );
+      expect(screen.getByText(/last event received/i)).toBeInTheDocument();
+      expect(screen.queryByText(/last synced/i)).not.toBeInTheDocument();
+    });
+
+    it("shows a waiting message when no event has arrived", () => {
+      render(<IntegrationCard integration={otelIntegration} />);
+      expect(screen.getByText(/waiting for first event/i)).toBeInTheDocument();
+    });
+
+    it("hides stale and stuck sync callouts", () => {
+      render(<IntegrationCard integration={otelIntegration} healthStats={stale} />);
+      expect(screen.queryByText(/sync stuck|sync is stale|never synced/i)).not.toBeInTheDocument();
+    });
+
+    it("labels the event count without 'synced'", () => {
+      render(
+        <IntegrationCard integration={{ ...otelIntegration, metadata: { resources_count: 0, event_count: 12 } }} />
+      );
+      expect(screen.getByText(/12 events/i)).toBeInTheDocument();
+      expect(screen.queryByText(/synced events/i)).not.toBeInTheDocument();
+    });
+  });
+
   describe("status badge", () => {
     it("shows Connected badge for connected status", () => {
       render(<IntegrationCard integration={{ ...baseIntegration, status: "connected" }} />);
@@ -83,6 +192,38 @@ describe("IntegrationCard — connected integration", () => {
     it("does not show Connected badge while testing", () => {
       render(<IntegrationCard integration={baseIntegration} isTesting />);
       expect(screen.queryByText("Connected")).not.toBeInTheDocument();
+    });
+  });
+
+  describe("seat count display", () => {
+    it("shows seat count for a Cursor connector without an active-users suffix", () => {
+      render(
+        <IntegrationCard
+          integration={{ ...baseIntegration, provider: "cursor", seatCount: 12 }}
+        />
+      );
+      expect(screen.getByText("12 seats")).toBeInTheDocument();
+      expect(screen.queryByText(/active/)).not.toBeInTheDocument();
+    });
+
+    it("shows seat count with active-users suffix for a Copilot connector", () => {
+      render(
+        <IntegrationCard
+          integration={{
+            ...baseIntegration,
+            provider: "github_copilot",
+            copilotConnector: true,
+            seatCount: 20,
+            activeUsersCount: 8,
+          }}
+        />
+      );
+      expect(screen.getByText("20 seats · 8 active")).toBeInTheDocument();
+    });
+
+    it("does not show seat count row when seatCount is absent", () => {
+      render(<IntegrationCard integration={baseIntegration} />);
+      expect(screen.queryByText(/seats/)).not.toBeInTheDocument();
     });
   });
 
@@ -189,6 +330,40 @@ describe("IntegrationCard — connected integration", () => {
       expect(screen.queryByText(/sync stuck/i)).not.toBeInTheDocument();
       expect(screen.queryByText(/sync is stale/i)).not.toBeInTheDocument();
     });
+
+    it("flags a wedged sync when status is testing and last_sync_at is hours old without a backend flag", () => {
+      const lastSync = new Date(Date.now() - 4 * 60 * 60 * 1000).toISOString(); // 4h ago
+      render(
+        <IntegrationCard
+          integration={{ ...baseIntegration, status: "testing", last_sync_at: lastSync }}
+          healthStats={health({ status: "testing", last_sync_at: lastSync })}
+        />
+      );
+      expect(screen.getByText(/sync looks stuck/i)).toBeInTheDocument();
+    });
+
+    it("does not flag a wedged sync for a recently started sync", () => {
+      const lastSync = new Date(Date.now() - 2 * 60 * 1000).toISOString(); // 2 min ago
+      render(
+        <IntegrationCard
+          integration={{ ...baseIntegration, status: "testing", last_sync_at: lastSync }}
+          healthStats={health({ status: "testing", last_sync_at: lastSync })}
+        />
+      );
+      expect(screen.queryByText(/sync looks stuck/i)).not.toBeInTheDocument();
+    });
+
+    it("defers to the backend stuck flag instead of showing the wedged hint", () => {
+      const lastSync = new Date(Date.now() - 4 * 60 * 60 * 1000).toISOString();
+      render(
+        <IntegrationCard
+          integration={{ ...baseIntegration, status: "testing", last_sync_at: lastSync }}
+          healthStats={health({ status: "testing", stuck: true, last_sync_at: lastSync })}
+        />
+      );
+      expect(screen.getByText(/sync stuck/i)).toBeInTheDocument();
+      expect(screen.queryByText(/sync looks stuck/i)).not.toBeInTheDocument();
+    });
   });
 
   describe("test connection menu item", () => {
@@ -244,6 +419,108 @@ describe("IntegrationCard — connected integration", () => {
       await user.click(screen.getByRole("menuitem", { name: /disconnect/i }));
 
       expect(onDisconnect).toHaveBeenCalledWith("conn-1");
+    });
+  });
+
+  describe("otel rejected ingest (AIX-840)", () => {
+    const otelIntegration: IntegrationData = { ...baseIntegration, provider: "otel", name: "OpenTelemetry" };
+    const minutesAgo = (m: number) => new Date(Date.now() - m * 60 * 1000).toISOString();
+
+    it("warns when a client keeps sending a rotated token", () => {
+      render(
+        <IntegrationCard
+          integration={{
+            ...otelIntegration,
+            rejection: { lastRejectedAt: minutesAgo(2), count: 1200, reason: "rotated_token" },
+          }}
+        />
+      );
+
+      expect(screen.getByRole("alert")).toHaveTextContent(/rotated token/i);
+      expect(screen.getByRole("alert")).toHaveTextContent(/1,200 rejected requests/);
+      expect(screen.getByRole("alert")).toHaveTextContent(/copy the current token/i);
+    });
+
+    it("hides the warning once an event was accepted after the last rejection", () => {
+      render(
+        <IntegrationCard
+          integration={{
+            ...otelIntegration,
+            last_sync_at: minutesAgo(1),
+            rejection: { lastRejectedAt: minutesAgo(10), count: 3, reason: "rotated_token" },
+          }}
+        />
+      );
+
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    it("shows nothing when there is no rejection", () => {
+      render(<IntegrationCard integration={otelIntegration} />);
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+  });
+
+  describe("otel setup instructions menu item", () => {
+    const otelIntegration: IntegrationData = { ...baseIntegration, provider: "otel", name: "OpenTelemetry (OTLP)" };
+
+    it("shows Setup instructions for the otel connector", async () => {
+      const user = userEvent.setup();
+      render(<IntegrationCard integration={otelIntegration} />, { wrapper: MemoryRouter });
+
+      await user.click(screen.getByRole("button", { name: /actions/i }));
+
+      expect(screen.getByRole("menuitem", { name: /setup instructions/i })).toBeInTheDocument();
+    });
+
+    it("does not show Setup instructions for a non-otel connector", async () => {
+      const user = userEvent.setup();
+      render(<IntegrationCard integration={baseIntegration} />, { wrapper: MemoryRouter });
+
+      await user.click(screen.getByRole("button", { name: /actions/i }));
+
+      expect(screen.queryByRole("menuitem", { name: /setup instructions/i })).not.toBeInTheDocument();
+    });
+
+    it("opens the instructions dialog with Claude Code and Cursor tabs on click", async () => {
+      const user = userEvent.setup();
+      render(<IntegrationCard integration={otelIntegration} />, { wrapper: withQueryClient });
+
+      await user.click(screen.getByRole("button", { name: /actions/i }));
+      await user.click(screen.getByRole("menuitem", { name: /setup instructions/i }));
+
+      expect(screen.getByRole("dialog", { name: /set up otlp telemetry/i })).toBeInTheDocument();
+      expect(screen.getByRole("tab", { name: /claude code/i })).toBeInTheDocument();
+      expect(screen.getByRole("tab", { name: /cursor/i })).toBeInTheDocument();
+    });
+
+    it("does not derive an organization-token usage line from the rejection counter", () => {
+      const rejection = { lastRejectedAt: new Date().toISOString(), count: 5, reason: "rotated_token" as const };
+      render(<IntegrationCard integration={{ ...otelIntegration, rejection }} onCopyToken={vi.fn()} />, {
+        wrapper: withQueryClient,
+      });
+
+      expect(screen.queryByText(/still uses? the organization token/i)).not.toBeInTheDocument();
+    });
+  });
+
+  describe("copy token menu item", () => {
+    const otelIntegration: IntegrationData = { ...baseIntegration, provider: "otel", name: "OpenTelemetry (OTLP)" };
+
+    it("shows Copy token only when a handler is provided, and calls it with the connector id", async () => {
+      const user = userEvent.setup();
+      const onCopyToken = vi.fn();
+      const { unmount } = render(<IntegrationCard integration={otelIntegration} />, { wrapper: MemoryRouter });
+
+      await user.click(screen.getByRole("button", { name: /actions/i }));
+      expect(screen.queryByRole("menuitem", { name: /copy token/i })).not.toBeInTheDocument();
+      unmount();
+
+      render(<IntegrationCard integration={otelIntegration} onCopyToken={onCopyToken} />, { wrapper: MemoryRouter });
+      await user.click(screen.getByRole("button", { name: /actions/i }));
+      await user.click(screen.getByRole("menuitem", { name: /copy token/i }));
+
+      expect(onCopyToken).toHaveBeenCalledWith("conn-1");
     });
   });
 
@@ -351,6 +628,12 @@ describe("IntegrationCard — available provider", () => {
     expect(screen.getByText("API key management")).toBeInTheDocument();
     expect(screen.getByText("Usage monitoring")).toBeInTheDocument();
     expect(screen.getByText("Cost tracking")).toBeInTheDocument();
+  });
+
+  it("fills the grid cell so Connect buttons align across a row", () => {
+    const { container } = render(<IntegrationCard provider={anthropicProvider} />);
+    expect(container.firstElementChild).toHaveClass("h-full");
+    expect(screen.getByRole("button", { name: /^connect$/i })).toHaveClass("mt-auto");
   });
 
   it("returns null when no provider or integration is given", () => {

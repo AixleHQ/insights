@@ -1,7 +1,9 @@
 import { useState } from "react";
-import { Check, GitBranch, Lock, Search } from "lucide-react";
+import { Check, GitBranch, Link2, Lock, Search } from "lucide-react";
 import { useOrg } from "@/contexts/OrgContext";
 import { useConnectors, useAvailableRepos, useConnectRepo } from "@/hooks/useApi";
+import { getApiErrorMessage } from "@/lib/api";
+import { parseGitRemoteUrl } from "@/lib/utils";
 import { ProviderLogo } from "@/components/icons";
 import { availableProviders } from "@/lib/providers";
 import {
@@ -39,6 +41,8 @@ export function ConnectRepoSheet({ projectId, open, onOpenChange, onSuccess }: C
   const [search, setSearch] = useState("");
   const [connectingId, setConnectingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [remoteUrl, setRemoteUrl] = useState("");
+  const [isLinkingRemote, setIsLinkingRemote] = useState(false);
 
   const { data: connectors } = useConnectors(currentOrg?.id || "");
   const sourceControlConnectors = (connectors || []).filter((c) =>
@@ -62,6 +66,7 @@ export function ConnectRepoSheet({ projectId, open, onOpenChange, onSuccess }: C
       setSelectedConnectorId("");
       setSearch("");
       setError(null);
+      setRemoteUrl("");
     }
     onOpenChange(nextOpen);
   };
@@ -91,6 +96,31 @@ export function ConnectRepoSheet({ projectId, open, onOpenChange, onSuccess }: C
     }
   };
 
+  const handleLinkRemote = async () => {
+    const parsed = parseGitRemoteUrl(remoteUrl);
+    if (!parsed) {
+      setError("Enter a valid git remote URL, for example https://github.com/org/repo.git");
+      return;
+    }
+
+    setIsLinkingRemote(true);
+    setError(null);
+
+    try {
+      await connectRepo.mutateAsync({
+        git_remote_url: remoteUrl.trim(),
+        name: parsed.name,
+        full_name: parsed.fullName,
+      });
+      handleOpenChange(false);
+      onSuccess();
+    } catch (err) {
+      setError(getApiErrorMessage(err, "Failed to link repository. Please try again."));
+    } finally {
+      setIsLinkingRemote(false);
+    }
+  };
+
   return (
     <Sheet open={open} onOpenChange={handleOpenChange}>
       <SheetContent side="right" className="flex flex-col w-full sm:max-w-md">
@@ -104,7 +134,7 @@ export function ConnectRepoSheet({ projectId, open, onOpenChange, onSuccess }: C
           </SheetDescription>
         </SheetHeader>
 
-        <div className="flex flex-col gap-4 flex-1 overflow-hidden px-4 pb-4">
+        <div className="flex flex-col gap-4 flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 pb-4">
           <div className="space-y-2">
             <Label htmlFor="connector-select">Account</Label>
             {sourceControlConnectors.length === 0 ? (
@@ -119,7 +149,7 @@ export function ConnectRepoSheet({ projectId, open, onOpenChange, onSuccess }: C
                 <SelectContent>
                   {sourceControlConnectors.map((c) => {
                     const providerName = availableProviders.find((p) => p.id === c.connectorType)?.name ?? c.connectorType;
-                    const accountLabel = c.label || c.externalAccountName || c.connectorType;
+                    const accountLabel = c.label || c.externalAccountName || c.externalAccountId || c.connectorType;
                     return (
                       <SelectItem key={c.id} value={c.id}>
                         <span className="flex items-center gap-2">
@@ -146,7 +176,7 @@ export function ConnectRepoSheet({ projectId, open, onOpenChange, onSuccess }: C
                 />
               </div>
 
-              <div className="flex-1 overflow-y-auto space-y-1">
+              <div className="flex-1 min-h-40 overflow-y-auto space-y-1">
                 {isLoadingRepos ? (
                   Array.from({ length: 5 }).map((_, i) => (
                     <Skeleton key={i} className="h-14" />
@@ -190,6 +220,38 @@ export function ConnectRepoSheet({ projectId, open, onOpenChange, onSuccess }: C
               </div>
             </>
           )}
+
+          <div className="space-y-2 border-t pt-4">
+            <Label htmlFor="remote-url">Add by git remote URL</Label>
+            <p className="text-xs text-muted-foreground">
+              Link a repository by its git remote, without connecting a source control account.
+            </p>
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <Link2 className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
+                <Input
+                  id="remote-url"
+                  className="pl-9"
+                  placeholder="https://github.com/org/repo.git"
+                  value={remoteUrl}
+                  onChange={(e) => setRemoteUrl(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && remoteUrl.trim() && !isLinkingRemote) {
+                      e.preventDefault();
+                      handleLinkRemote();
+                    }
+                  }}
+                />
+              </div>
+              <Button
+                type="button"
+                onClick={handleLinkRemote}
+                disabled={!remoteUrl.trim() || isLinkingRemote}
+              >
+                {isLinkingRemote ? "Linking…" : "Link"}
+              </Button>
+            </div>
+          </div>
 
           {error && <p className="text-sm text-destructive">{error}</p>}
 

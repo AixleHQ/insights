@@ -49,7 +49,7 @@ describe("PromptInsightsSection", () => {
 
     expect(screen.getByText("Prompt Insights")).toBeInTheDocument();
     // Skeletons render; no score or bars yet
-    expect(screen.queryByText(/\/ 10/)).not.toBeInTheDocument();
+    expect(screen.queryByText("/10")).not.toBeInTheDocument();
   });
 
   it("renders score and dimension bars when loaded", () => {
@@ -62,10 +62,11 @@ describe("PromptInsightsSection", () => {
     renderSection();
 
     expect(screen.getByText("7.4")).toBeInTheDocument();
-    expect(screen.getByText("/ 10")).toBeInTheDocument();
+    expect(screen.getByText("/10")).toBeInTheDocument();
     expect(screen.getByText("Structure")).toBeInTheDocument();
     expect(screen.getByText("Context")).toBeInTheDocument();
     expect(screen.getByText("Specificity")).toBeInTheDocument();
+    expect(screen.getByText("Top Strength")).toBeInTheDocument();
   });
 
   it("renders callout items when loaded", () => {
@@ -81,7 +82,7 @@ describe("PromptInsightsSection", () => {
     expect(screen.getByText("Best Tool")).toBeInTheDocument();
     expect(screen.getByText("Biggest Opportunity")).toBeInTheDocument();
     expect(screen.getByText("Structure: Well-formed, detailed prompts")).toBeInTheDocument();
-    expect(screen.getByText("claude_code · 142 events")).toBeInTheDocument();
+    expect(screen.getByText("Claude Code · 142 events")).toBeInTheDocument();
   });
 
   it("renders empty state when callouts array is empty", () => {
@@ -96,7 +97,7 @@ describe("PromptInsightsSection", () => {
     expect(
       screen.getByText(/Not enough data yet/i)
     ).toBeInTheDocument();
-    expect(screen.queryByText(/\/ 10/)).not.toBeInTheDocument();
+    expect(screen.queryByText("/10")).not.toBeInTheDocument();
   });
 
   it("renders error message on fetch failure", () => {
@@ -111,6 +112,20 @@ describe("PromptInsightsSection", () => {
 
     expect(screen.getByText("Could not load insights")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  });
+
+  it("callouts column has a vertical left border divider", () => {
+    mockUsePromptInsights.mockReturnValue({
+      data: LOADED_DATA,
+      isLoading: false,
+      isError: false,
+    } as ReturnType<typeof usePromptInsights>);
+
+    const { container } = renderSection();
+
+    // The left score column must have md:border-r to create the vertical divider
+    const scoreCol = container.querySelector(".md\\:border-r");
+    expect(scoreCol).toBeInTheDocument();
   });
 
   it("progress bars have accessible aria-labels", () => {

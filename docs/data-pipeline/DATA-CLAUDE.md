@@ -2,9 +2,13 @@
 
 > Companion to `docs/data-pipeline/TOKENS.md`. Where TOKENS.md is the baseline ("what we ingest today, what the enum covers"), this file is the deep-dive: what **Claude Code actually exposes** that we could ingest if we chose to.
 >
-> Scope: official + undocumented surfaces. Ingestion plumbing, prompt-text capture, and Rails-side schema work are **out of scope** — those live in AIX-236.
+> Scope: official + undocumented surfaces. Prompt-text capture and Rails-side schema work are **out of
+> scope** — those live in AIX-236. The OTLP ingestion plumbing §2.13 describes as a hypothetical
+> alternative when this file was first written is no longer hypothetical: `Api::V1::OtelController`
+> (`/api/v1/otel/logs|metrics|traces`, AIX-742) implements it — see §2.13's closing note for what was
+> actually built.
 >
-> Authored 2026-05-21 for AIX-234.
+> Authored 2026-05-21 for AIX-234. Cross-reference: `internal design notes` is the audit trail.
 
 ---
 
@@ -69,7 +73,8 @@ Every other field in the JSONL is read by the file scanner but discarded by the 
 | `permissionMode` | string | `default` / `plan` / `acceptEdits` / `auto` / `dontAsk` / `bypassPermissions` |
 | `teamName` | string | Set when the session is running in an Agent Team |
 | `agentName` | string | Subagent name; absent on main session lines |
-| `requestId` | string | Anthropic API request ID — useful for joining JSONL events to OTEL `claude_code.api_request` events |
+| `promptId` | string (UUID) | Per-turn correlation ID, present on every JSONL line. Matches OTEL's `prompt.id` attribute for the same turn — the actual working join key back to OTEL (see §2.13's dedup summary; `requestId` below was assumed to serve this role but doesn't in practice) |
+| `requestId` | string | Anthropic API request ID — **not actually present on real Claude Code JSONL transcripts** (verified AIX-724 task 11: 0 occurrences across a real session's lines). Kept documented for historical/forward-compat reasons; see §2.13's dedup summary for what's actually used |
 | `isSidechain` | bool | `true` for subagent turns inlined in the parent transcript |
 | `isMeta` | bool | `true` for system-injected meta turns (hook system messages, tool-injection markers) |
 | `summary` / `data` | object | Populated on `summary`-type lines after compaction |
@@ -674,7 +679,7 @@ This is the highest-leverage finding from the research (query #6). Enabling `CLA
 | `claude_code.user_prompt` | per prompt | `prompt.id`, `prompt_length`, `command_name`, `command_source` |
 | `claude_code.tool_result` | per tool completion | `tool_name`, `tool_use_id`, `success`, `duration_ms`, `decision_type`, `decision_source`, `tool_input_size_bytes`, `tool_result_size_bytes`, `mcp_server_scope`, `tool_parameters` (gated) |
 | `claude_code.api_request` | per API call | `model`, `cost_usd`, `duration_ms`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_creation_tokens`, `request_id`, `speed`, `query_source`, `effort` |
-| `claude_code.api_error` | per API failure | `model`, `error`, `status_code`, `duration_ms`, `attempt`, `request_id` |
+| `claude_code.api_error` | per API failure | `model`, `error`, `status_code`, `duration_ms`, `attempt`, `request_id`. Mapped to its own `event_type: "api_error"` (not `"other"`) as of AIX-742 event-type expansion, 2026-08-28 — safe because the `prompt_id_match` dedup guard (§2.13) keys off `event_type == "api_request"`, not off any specific non-`api_request` value. |
 | `claude_code.tool_decision` | per permission decision | `tool_name`, `tool_use_id`, `decision`, `source ∈ {config, hook, user_permanent, user_temporary, user_abort, user_reject}` |
 | `claude_code.permission_mode_changed` | on mode change | `from_mode`, `to_mode`, `trigger ∈ {shift_tab, exit_plan_mode, auto_gate_denied, auto_opt_in}` |
 | `claude_code.auth` | login/logout | `action`, `success`, `auth_method`, `error_category`, `status_code` |
@@ -684,6 +689,13 @@ This is the highest-leverage finding from the research (query #6). Enabling `CLA
 | `claude_code.plugin_loaded` | per session, per plugin | `plugin.name`, `marketplace.name` |
 | `claude_code.api_request_body` | per API call (gated) | `body` or `body_ref` (60 KB / file) — **only when `OTEL_LOG_RAW_API_BODIES` set** |
 | `claude_code.api_response_body` | per API response (gated) | as above |
+| `claude_code.hook_registered` | unconfirmed | Not in the vendor's documented event surface above — observed live via a real OTLP payload during AIX-742 verification (`event.name: "hook_registered"`). Attributes not yet catalogued; mapped 1:1 to `ToolEvent::EVENT_TYPES` regardless. |
+| `claude_code.subagent_completed` | unconfirmed | Also not in the vendor's documented event surface above — observed live (`event.name: "subagent_completed"`), same as `hook_registered`. Likely correlates with the `SubagentStop` hook / Task-tool dispatch (§2.8), but the OTLP attribute set is not yet catalogued; mapped 1:1 to `ToolEvent::EVENT_TYPES` regardless. |
+| `claude_code.api_retries_exhausted` | unconfirmed | Not in the vendor's documented event surface. Observed live on staging (`event.name: "api_retries_exhausted"`, AIX-742, 2026-08-28) — presumably fires once per `api_request` after its retry budget is spent, distinct from the per-attempt `api_error`. Attribute set not yet catalogued; mapped 1:1. |
+| `claude_code.compaction` | unconfirmed | Not in the vendor's documented event surface. Observed live (`event.name: "compaction"`) — presumably fires when the CLI compacts conversation context (`/compact` or auto-compaction). Attribute set not yet catalogued; mapped 1:1. |
+| `claude_code.hook_execution_start` / `claude_code.hook_execution_complete` | unconfirmed | Not in the vendor's documented event surface. Observed live as a paired start/complete event around each hook invocation (high cadence on staging: ~1,400 of each in one sample) — the detailed counterpart to the coarser `hook_registered` event. Attribute set not yet catalogued; each mapped 1:1. |
+| `claude_code.retention_sweep` | unconfirmed | Not in the vendor's documented event surface. Observed live (`event.name: "retention_sweep"`) — presumably an internal CLI housekeeping event (local transcript/session retention cleanup), not a Aixle Insights server-side action. Attribute set not yet catalogued; mapped 1:1. |
+| `claude_code.skill_activated` | unconfirmed | Not in the vendor's documented event surface. Observed live (`event.name: "skill_activated"`) — presumably fires when a Claude Code Skill is invoked during a turn. Attribute set not yet catalogued; mapped 1:1. |
 
 **Standard attributes on every metric + event:** `session.id`, `app.version`, `organization.id`, `user.account_uuid`, `user.account_id`, `user.id`, `user.email`, `terminal.type`. Cardinality is tunable via `OTEL_METRICS_INCLUDE_SESSION_ID`, `OTEL_METRICS_INCLUDE_VERSION`, `OTEL_METRICS_INCLUDE_ACCOUNT_UUID`.
 
@@ -704,15 +716,186 @@ claude_code.interaction
 ```mermaid
 flowchart LR
     A[Claude Code CLI / SDK] -->|CLAUDE_CODE_ENABLE_TELEMETRY=1| B[OTLP exporter]
-    B -->|metrics 60s| C[OTLP collector :4317]
+    B -->|metrics 60s| C[OTLP collector :4317/:4318]
     B -->|logs 5s| C
     B -->|traces 5s| C
-    C --> D[Prometheus / Datadog / Honeycomb / SigNoz / Grafana]
+    C -->|otlp_http exporter, Bearer ingest token| G[Api::V1::OtelController]
+    C -.->|optional, unrelated pipeline| D[Prometheus / Datadog / Honeycomb / SigNoz / Grafana]
+    G -->|logs only, persisted| F[tool_events]
+    G -.->|metrics/traces, 202 + log only| H[discarded]
     A -.->|JSONL append| E[~/.claude/projects/.../session.jsonl]
-    E -.->|db90-claude scan| F[Rails ingest]
+    E -.->|db90-claude scan| I[Api::V1::IngestController]
+    I --> F
 ```
 
-Both arrows above (OTEL → collector, JSONL → db90-claude) are vendor-supported. The JSONL path is what we ship today; the OTEL path is the documented alternative we have not adopted.
+Both arrows above (OTEL → collector, JSONL → db90-claude) are vendor-supported, and — as of AIX-742 —
+both terminate in Aixle Insights's own backend, not just one. **What was actually built** (superseding the "we have
+not adopted it" framing this section originally shipped with):
+
+- **Receiver**: `Api::V1::OtelController` (`POST /api/v1/otel/logs|metrics|traces`), a local OTel
+  Collector's `otlp_http` exporter sitting between the Claude Code process and Rails (Rails only ever
+  terminates HTTP; the collector absorbs the exporter's default gRPC). Authenticated with a
+  **personal `otel` token** (FLOW-222) — the caller's own `UserToolAccount` with `tool_name = otel`, one
+  per person per organization — attached via the exporter's own `OTEL_EXPORTER_OTLP_HEADERS` env var.
+  The token names a person: events are always stored under its owner, no user id header or resource
+  attribute is sent (or honoured), the org role is re-checked per request (viewer → 403
+  `viewer_cannot_contribute`) and the first stored log event activates the `otel` tool account. A
+  personal token of another ingest tool gets 401. The old org-level connector token is accepted only
+  for a transition period (user from `X-Aixle-Insights-User-Id` / `user_id`, viewers unattributed, not
+  billed); a Super Admin switches it off (`otel:org_tokens:disable[<org_id>|all]`, or the connector's
+  `disable` endpoint) and it then gets 401, with the rejection counted for the org owner.
+- **Scope (decision, AIX-760, 2026-09-30)**: only `logs` (the **Events** table above) are mapped to
+  discrete `tool_events` — one per OTEL event, `event.name` mapped through a table to
+  `ToolEvent::EVENT_TYPES` (unmapped names fall back to `other`). **Metrics and traces are deliberately
+  not persisted**; the endpoints stay up, authenticate, log the payload size and answer `202`, so a
+  collector configured with all three signals never sees an error or retries. Rationale, from a live
+  capture of a real Claude Code session with metrics, logs and traces all exported (2026-09-30):
+  - `claude_code.cost.usage` and `claude_code.token.usage` (input / output / cacheRead / cacheCreation)
+    matched the per-model sums of the `api_request` log events exactly — persisting them would only
+    double-count. (Metrics label the model `claude-opus-5[1m]`; logs say `claude-opus-5`.)
+  - `claude_code.session.count` is derivable from `session.id` on the logs.
+  - The only metric with no log equivalent is `claude_code.active_time.total` (`type` = `user` / `cli`,
+    5 s deltas). No product surface consumes it today.
+  - `lines_of_code`, `commit.count`, `pull_request.count` and `code_edit_tool.decision` did not appear in
+    the capture (the test prompts made no edits or commits); not verified, and no consumer either.
+  - Traces (`CLAUDE_CODE_ENHANCED_TELEMETRY_BETA=1`, beta): `llm_request` spans duplicate `api_request`
+    (10 of 11 `request_id`s matched the log events); the only new signals are `ttft_ms` and
+    `tool.blocked_on_user.duration_ms` (permission-wait latency, ~5–13 ms when `source=config`).
+    Spans also carry `full_command`, which the log path already strips (`REJECTED_ATTRIBUTE_KEYS`).
+  - **Revisit** if a concrete product need appears for active time, TTFT or permission-wait latency; the
+    likely shape would be a small dedicated table (metrics are 5–60 s deltas, not one-row-per-action),
+    keyed on `session.id`, with the model name normalised (`[1m]` suffix stripped).
+- **Provenance**: every event is stamped `metadata.ingest_channel = "otlp"` server-side (a client-supplied
+  value under that key is always overwritten — see `ToolEvents::Upsert#stamp_ingest_channel!`), mirrored
+  by `"package"` on the JSONL path, so the two channels are distinguishable even though both share
+  `tool_name: "claude_code"`.
+- **Project attribution**: `Api::V1::OtelController#otlp_project_id` resolves `project_id` two ways,
+  header first: (1) an `X-Aixle-Insights-Project-Id` request header, or (2) a resource-level `project_id`
+  attribute (`OTEL_RESOURCE_ATTRIBUTES=project_id=<uuid>`). The header path exists because **Claude
+  Code Desktop's OTLP exporter does not apply `OTEL_RESOURCE_ATTRIBUTES` to its Resource at all**
+  (confirmed 2026-08-28 by capturing the raw wire payload from a live desktop session pointed at a
+  local capture server: `resource.attributes` only ever contained `service.name`, `service.version`,
+  `claude.deployment_mode`, `host.arch`, `os.type`, `os.version`, `process.owner` — never a custom
+  key from `OTEL_RESOURCE_ATTRIBUTES`, even with the project workspace confirmed open and the
+  identical env block's `OTEL_EXPORTER_OTLP_ENDPOINT`/`OTEL_EXPORTER_OTLP_HEADERS` demonstrably
+  applied on the same request). `OTEL_EXPORTER_OTLP_HEADERS`, by contrast, is forwarded byte-for-byte
+  by every Claude Code surface tested — so a project-scoped `.claude/settings.json` sets
+  `X-Aixle-Insights-Project-Id` there instead, riding the same env var as the personal token
+  (`OTEL_EXPORTER_OTLP_HEADERS: "Authorization=Bearer <token>,X-Aixle-Insights-Project-Id=<project-uuid>"`).
+  Both a personal ingest token and this header end up living in each developer's own
+  `.claude/settings.local.json` (not the shared, committed `.claude/settings.json`) — since only one
+  layer's `OTEL_EXPORTER_OTLP_HEADERS` value survives per-key env layering (whole-string override,
+  not a merge), the token and the project id must be combined into a single string per developer.
+  The resource-attribute path is left in place as a fallback for any future Claude Code release (or
+  other OTLP-emitting tool) that does honor `OTEL_RESOURCE_ATTRIBUTES`. Before this fix, every
+  desktop-originated OTLP event on staging (100%, 5898/5898 sampled) landed with `project_id = nil`.
+- **Dedup**: `claude_code.api_request.request_id` (this section's Events table, above) was originally
+  assumed to be the join key back to the JSONL transcript's own `entry.requestId` field — **this
+  assumption was wrong** (AIX-724 task 11, 2026-08-27): real Claude Code JSONL transcripts never
+  carry a top-level `requestId` field at all (verified against real session data, 0 occurrences), so
+  `request_ids` is never populated on package events and `ToolEvents::PackageOtlpDedupMatcher`'s
+  `deterministic_match` (the `request_id` path) never fires in production — it remains in code as
+  dead-but-harmless logic, kept in case the JSONL format changes upstream. **The actual working join
+  key is `prompt_id`**: the JSONL's `entry.promptId` (present on every line) matches OTEL's
+  `prompt.id` attribute for the same turn. `PackageOtlpDedupMatcher#prompt_id_match` joins on
+  `prompt_id` + `model` (model-filtered because one `prompt_id`/turn can have multiple OTLP
+  sub-events under different models — e.g. a background `generate_session_title` call sharing the
+  turn's `prompt_id` but a cheaper model), restricted to `event_type == "api_request"` (an
+  `api_error` sibling can share `prompt_id`+`model` but carries no cost/tokens — matching on it
+  would let a null-cost row destroy the real package aggregate). `PackageOtlpDedupJob` collapses a
+  duplicate pair (same turn reported on both channels) hourly, deterministically on `prompt_id` (or,
+  vestigially, `request_id`) with a fuzzy time-window fallback, mirroring the pre-existing
+  `BedrockPackageDedupMatcher`/`BedrockDedupJob` pair for the package↔Bedrock dedup problem.
+  **OTEL priority**: when the package event represents exactly this one API call
+  (`single_invocation_turn?` — deterministic match, and either `request_ids` has exactly one entry
+  *or*, for the `prompt_id` path, `message_ids` has exactly one entry **and** no other live OTLP
+  `api_request` shares the same `prompt_id`+`model` — the sibling-count check guards against retries:
+  two `api_request` events can legitimately share one `prompt_id`+`model`, and without counting
+  siblings the first-processed one would destroy the package row while the second is left permanently
+  orphaned), the OTLP event survives (its own model/tokens/cost/occurred_at are authoritative) and the
+  package event is destroyed — the package event's `session_id`/`request_ids`/`prompt_id` are carried
+  onto the survivor first, so a later re-send of that package session still finds it via
+  `ToolEvents::Upsert#upsert_with_lock`'s `session_id` lookup. For a multi-call package turn (a
+  tool-use round-trip aggregating several API calls into one row) or any fuzzy (non-deterministic)
+  match, a single OTLP event can't safely replace the aggregate — the package side keeps surviving
+  in that case, absorbing dedup provenance, with the OTLP duplicate deleted. Bedrock↔package dedup
+  is unaffected by this — package still survives there (see the note in §2.13b's history below).
+  **Rollout note**: the `prompt_id` join key requires a CLI-side change (the JSONL reader already
+  tracks `promptId` per turn internally but doesn't yet include it in the outgoing package payload)
+  shipped separately via its own npm release — the backend matcher/job logic above is safe to deploy
+  ahead of that CLI change (the `prompt_id_match` path is simply inert, like `request_id`, until the
+  CLI starts sending it).
+- **Privacy**: see the dedicated subsection immediately below.
+
+---
+
+### 2.13a Privacy decisions for the OTLP receiver (AIX-742)
+
+This receiver accepts payloads from a client (the Claude Code process) whose own `OTEL_LOG_*` toggles
+this backend cannot verify — so several fields are rejected unconditionally, regardless of what the
+client claims to have configured:
+
+- **`user.email`** (§2.13's "standard attributes" list above) — **dropped, never hashed or stored.**
+  Org/user attribution for an OTLP-sourced event already comes from the authenticated ingest token, not
+  this attribute, so there is no product need to retain it.
+- **Tool-content and raw-API-body attributes** — `bash_command`, `full_command`, `file_path`,
+  `git_commit_id` (gated client-side by `OTEL_LOG_TOOL_CONTENT`/`OTEL_LOG_TOOL_DETAILS`) and `body_ref`
+  (the file-pointer `OTEL_LOG_RAW_API_BODIES=file:<dir>` attaches) — **rejected outright.** Unlike
+  prompt/response text below, there is no sanitized capture path for these on the receiving end.
+- **Prompt/response text** (`OTEL_LOG_USER_PROMPTS`) — **deliberately not blanket-rejected.** It already
+  has a legitimate, sanitized capture path shared with every other ingest channel
+  (`SanitizationActivity` → `EventTexts::Persist`, gated by the `AIXLE_INSIGHTS_PROMPT_CAPTURE` env var,
+  default off) — rejecting it outright at this receiver specifically would have been inconsistent with
+  that existing, sanctioned design.
+
+The authoritative denylist lives in code, not here — see `Api::V1::OtelController::REJECTED_ATTRIBUTE_KEYS`
+and its surrounding comment for the full reasoning per field; this subsection is a pointer, not a copy,
+so the two can't drift out of sync.
+
+---
+
+### 2.13b Considered and reverted: org-level channel exclusivity (AIX-724/AIX-742)
+
+The package/JSONL scan and otel (OTLP export) channels both report the same Claude Code activity for
+`claude_code` tool_accounts. AIX-724's own `package ↔ OTLP` pair had "no join key designed" until
+task 04 shipped a working matcher (`ToolEvents::PackageOtlpDedupMatcher` + `PackageOtlpDedupJob`), which
+reconciles duplicates **after the fact** on an hourly cron — this is the mechanism actually in place
+today (see §2.13's dedup summary above).
+
+A later session briefly explored a stronger alternative: an explicit `OrganizationConnector` type
+("package", then renamed "npm-insights") that was mutually exclusive with `otel` per org — enforced
+via a model-level validation, an `Organization`-creation hook, a backfill migration for every existing
+org, and an ingest-time gate — so duplicate-producing overlap couldn't occur at all, rather than being
+cleaned up afterward. This was **reverted** before shipping: the package↔otlp pair already had a
+working matcher predating that work, so the added machinery's only real marginal benefit over the
+existing dedup job was closing the hourly reconciliation window and not depending on the `request_id`
+join key's reliability — while its cost was a new connector type, a backfill affecting every
+organization, and a model-level invariant that doesn't generalize to more than two channels (Bedrock
+had to be deliberately excluded from it, since it can legitimately serve non-Claude-Code usage too).
+Priority-based deduplication (extend the existing matcher pattern, in the same shape as the
+package↔bedrock pair) was judged simpler and more consistent with AIX-724's own already-ticketed
+design intent (precedence-based suppression, not exclusivity) for this app's actual scale. If real
+production traffic later shows the dedup job's window or the `request_id` join key to be an actual
+problem (not just a theoretical one), revisit exclusivity then, with that evidence in hand rather than
+building it preemptively.
+
+**Update (AIX-724 task 11, 2026-08-27)**: this happened — a live staging incident showed the
+`request_id` join key was never actually reachable (see §2.13's dedup summary above for the root
+cause and the `prompt_id` replacement). The evidence did not favor exclusivity, though: the failure
+mode was "OTEL priority never engages" (package always wins by default), not "duplicates leak
+through uncontrolled" — a correctness bug in the existing priority-based matcher, not a case for the
+stronger exclusivity mechanism this section describes reverting. Fixed by giving the matcher a join
+key that actually exists in production data, with additional guards (`event_type == "api_request"`
+eligibility, an OTLP-side sibling-count check) the original `request_id`-based design didn't need
+but the `prompt_id`-based one does, since `prompt_id` scopes to a whole turn rather than one specific
+API call.
+
+**Known accepted gap** (unaffected by the above, and still true): there is no `bedrock ↔ otel` dedup
+matcher. An org with both an active Bedrock connector and Claude Code routed through it via
+`CLAUDE_CODE_USE_BEDROCK=1` **and** an active `otel` connector can double-count that traffic today —
+package↔bedrock and package↔otlp are each individually covered, but the third leg of the triangle is
+not. Recorded here explicitly, per this ticket's own "not designed must be stated, not silent"
+convention, rather than left as an undocumented surprise.
 
 ---
 

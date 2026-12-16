@@ -8,6 +8,10 @@ module Oauth
     AI_CREDIT_PATH   = "settings/billing/ai_credit/usage"
     PREMIUM_REQ_PATH = "settings/billing/premium_request/usage"
     PER_USER_SEAT_CAP = 200
+    # Closed calendar months backfilled on first connect (~90 days, matching the usage connectors).
+    CLOSED_MONTH_BACKFILL = 3
+
+    class TransientBillingError < StandardError; end
 
     # Probe billing endpoint to verify manage_billing:copilot scope is active.
     # GET /orgs/{org}/copilot/billing returns 200 with seat summary or
@@ -203,14 +207,45 @@ module Oauth
       end
     end
 
+    # The billing sync only asks for the current month, so a fresh connector never sees the
+    # closed ones (AIX-886). Both billing endpoints take year/month (24 months retained);
+    # walks back from last month, newest first, org-level rollup only. Months with no billable
+    # usage are skipped. Returns config-ready hashes shaped like fetch_billing_usage's.
+    def fetch_closed_months(count: CLOSED_MONTH_BACKFILL)
+      current = Date.current.beginning_of_month
+      (1..count).filter_map { |n| fetch_month(current - n.months) }
+    end
+
+    # One calendar month's org-level rollup in the fetch_closed_months entry shape, or nil when it
+    # has no billable usage. Also used to finalize a month that just rolled over.
+    def fetch_month(month)
+      month  = Date.parse(month.to_s).beginning_of_month
+      org    = connector.external_org_name
+      period = { year: month.year, month: month.month }
+
+      raw, billing_model = try_billing_endpoint(org, AI_CREDIT_PATH, "ai_credits", period, raise_transient: true) ||
+                           try_billing_endpoint(org, PREMIUM_REQ_PATH, "premium_requests", period, raise_transient: true)
+      return nil if raw.nil?
+
+      rollup = aggregate_usage_items(raw["usageItems"])
+      return nil if rollup.empty?
+
+      rollup.merge(
+        "billing_model"        => billing_model,
+        "billing_period_start" => month.iso8601,
+        "billing_period_end"   => month.end_of_month.iso8601
+      )
+    end
+
     private
 
     # Attempts a single billing endpoint. Returns [parsed_body, model_name] on success
     # with non-empty usageItems, nil otherwise. 404 is expected (endpoint doesn't apply
     # to this org's billing model) and logged at debug. Other non-2xx responses indicate
     # scope/auth issues and are logged at warn so billing gaps are observable.
-    def try_billing_endpoint(org, path, model_name)
-      response = copilot_client.get("#{BILLING_BASE}/#{org}/#{path}")
+    # period: optional { year:, month: } — omitted, GitHub defaults to the current month.
+    def try_billing_endpoint(org, path, model_name, period = {}, raise_transient: false)
+      response = copilot_client.get("#{BILLING_BASE}/#{org}/#{path}", period)
 
       unless response.success?
         if response.status == 404
@@ -220,6 +255,7 @@ module Oauth
             "[GithubCopilotProvider] #{path} returned HTTP #{response.status} for org '#{org}'"
           )
         end
+        raise TransientBillingError, "#{path} returned HTTP #{response.status}" if raise_transient && transient_status?(response.status)
         return nil
       end
 
@@ -228,8 +264,13 @@ module Oauth
       return nil if items.empty?
 
       [ parsed, model_name ]
-    rescue Faraday::Error, JSON::ParserError
+    rescue Faraday::Error, JSON::ParserError => e
+      raise TransientBillingError, e.message if raise_transient
       nil
+    end
+
+    def transient_status?(status)
+      status == 429 || status >= 500
     end
 
     # Aggregates all usageItems into org-level canonical fields.

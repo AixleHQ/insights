@@ -58,6 +58,9 @@ class Invitation < ApplicationRecord
     transaction do
       membership = organization.organization_memberships.find_or_initialize_by(user: user)
       membership.role = role
+      # Viewers never see the welcome dialog; persist the acknowledgement with the
+      # role so there is no client-side race and it survives reloads (FLOW-240).
+      membership.welcomed_at ||= Time.current if role == "viewer"
       membership.save!
 
       update!(

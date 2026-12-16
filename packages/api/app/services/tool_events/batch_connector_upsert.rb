@@ -26,43 +26,65 @@ module ToolEvents
   #       ...
   #     ]
   #   )
+  #
+  # Options:
+  #   dedup_tool_name:           namespace used for every connector_event_dedup read
+  #                              and write instead of the record's tool_name. Lets a
+  #                              source whose rows can change tool_name (Aixle Flow)
+  #                              keep one dedup identity. Default: the record's tool_name.
+  #   refresh_canonical_columns: keep each record's own cost_source and refresh
+  #                              cost_source / principal_resolution on re-sends.
+  #                              Default false: existing callers are unchanged.
   class BatchConnectorUpsert
     IMMUTABLE_LOOKUP_FIELDS = %i[organization_id repository_id tool_name event_type].freeze
+    REFRESHABLE_CANONICAL_KEYS = %i[cost_source principal_resolution].freeze
 
-    def self.call(unique_key:, records:)
-      new(unique_key:, records:).call
+    def self.call(unique_key:, records:, ingest_channel:, user_resolution: "native",
+                  dedup_tool_name: nil, refresh_canonical_columns: false)
+      new(unique_key:, records:, ingest_channel:, user_resolution:,
+          dedup_tool_name:, refresh_canonical_columns:).call
     end
 
-    def initialize(unique_key:, records:)
+    def initialize(unique_key:, records:, ingest_channel:, user_resolution: "native",
+                   dedup_tool_name: nil, refresh_canonical_columns: false)
       @unique_key = unique_key.to_s
-      @records    = records.map { |r| r.deep_symbolize_keys }
+      @dedup_tool_name = dedup_tool_name&.to_s
+      @refresh_canonical_columns = refresh_canonical_columns
+      @records    = records.map do |r|
+        record = r.deep_symbolize_keys
+        stamped = CanonicalColumns.stamp(record, ingest_channel:, user_resolution:)
+        stamped[:cost_source] = record[:cost_source] if refresh_canonical_columns && record[:cost_source].present?
+        stamped
+      end
     end
 
     def call # rubocop:disable Metrics/MethodLength
-      return if @records.empty?
+      return {} if @records.empty?
 
       # --- Step 1: find already-deduped keys in one query ---
       sample      = @records.first
       org_id      = sample[:organization_id]
       tool_name   = sample[:tool_name].to_s
-      event_type  = sample[:event_type].to_s
+      dedup_name  = @dedup_tool_name || tool_name
+      event_types = @records.map { |r| r[:event_type].to_s }.uniq
       unique_vals = @records.map { |r| r[:unique_value].to_s }
 
       existing_map = ConnectorEventDedup
         .where(
           organization_id: org_id,
-          tool_name:        tool_name,
-          event_type:       event_type,
+          tool_name:        dedup_name,
+          event_type:       event_types,
           unique_key:       @unique_key,
           unique_value:     unique_vals
         )
-        .pluck(:unique_value, :tool_event_id)
-        .to_h
+        .pluck(:event_type, :unique_value, :tool_event_id)
+        .each_with_object({}) { |(type, val, id), h| h[[ type, val ]] = id }
 
-      new_records      = @records.reject { |r| existing_map.key?(r[:unique_value].to_s) }
-      existing_records = @records.select { |r| existing_map.key?(r[:unique_value].to_s) }
+      new_records      = @records.reject { |r| existing_map.key?(dedup_key(r)) }
+      existing_records = @records.select { |r| existing_map.key?(dedup_key(r)) }
 
       now = Time.current
+      new_event_ids = {}
 
       # --- Step 2: bulk-insert new ToolEvents ---
       unless new_records.empty?
@@ -73,30 +95,19 @@ module ToolEvents
 
         bulk_insert_tool_events(event_rows)
 
-        # Re-query to get IDs (raw INSERT doesn't return records on hypertables).
-        # Arel.sql is safe here: @unique_key is set from a developer-controlled
-        # symbol (e.g. :issue_snapshot_id), never from user input.
-        unique_key_sql = Arel.sql("metadata ->> '#{@unique_key}'")
-        new_event_ids = ToolEvent
-          .where(
-            organization_id: org_id,
-            tool_name:        tool_name,
-            event_type:       event_type
-          )
-          .where("metadata ->> ? IN (?)", @unique_key, new_records.map { |r| r[:unique_value].to_s })
-          .order(occurred_at: :desc)
-          .pluck(unique_key_sql, :id)
-          .to_h
+        # The ids were generated above, so no re-query: reading them back by
+        # metadata ->> unique_key scanned every row of the batch's tool and time
+        # window (no index on the key), and on compressed chunks decompressed them.
+        new_event_ids = new_records.zip(event_rows).to_h { |r, row| [ r[:unique_value].to_s, row[:id] ] }
 
-        dedup_rows = new_records.map do |r|
-          val = r[:unique_value].to_s
+        dedup_rows = new_records.zip(event_rows).map do |r, row|
           {
             organization_id: org_id,
-            tool_name:        tool_name,
-            event_type:       event_type,
+            tool_name:        dedup_name,
+            event_type:       r[:event_type].to_s,
             unique_key:       @unique_key,
-            unique_value:     val,
-            tool_event_id:    new_event_ids[val] || "00000000-0000-0000-0000-000000000000",
+            unique_value:     r[:unique_value].to_s,
+            tool_event_id:    row[:id],
             updated_at:       now
           }
         end
@@ -105,33 +116,50 @@ module ToolEvents
       end
 
       # --- Step 3: update mutable fields on existing ToolEvents ---
+      events_by_id = existing_events(existing_records.filter_map { |r| existing_map[dedup_key(r)] }.uniq, existing_records)
       existing_records.each do |r|
-        event_id = existing_map[r[:unique_value].to_s]
+        event_id = existing_map[dedup_key(r)]
         next unless event_id
 
-        event = ToolEvent.find_by(id: event_id)
-        event&.update!(r.except(*IMMUTABLE_LOOKUP_FIELDS, :unique_value))
+        events_by_id[event_id]&.update!(r.except(*IMMUTABLE_LOOKUP_FIELDS, *skipped_canonical_keys, :unique_value))
       end
 
-      # --- Step 4: auto-add contributing users to project members ---
-      ensure_project_memberships
+      existing_map.transform_keys { |(_type, val)| val }.merge(new_event_ids)
     end
 
     private
 
-    # Raw-SQL inserts bypass the after_create callback on ToolEvent, and the
-    # update path above never fires it either — so auto-membership
-    # (AutoMembershipService) must be invoked explicitly, once per unique
-    # user/project pair in the batch.
-    def ensure_project_memberships
-      @records
-        .map { |r| r.values_at(:user_id, :project_id, :organization_id) }
-        .uniq
-        .each do |user_id, project_id, organization_id|
-          next if user_id.blank? || project_id.blank?
+    # tool_events' primary key is (id, occurred_at): a lookup by id alone probes every
+    # hypertable chunk and decompresses the compressed ones. Look within the batch's
+    # time window first; only ids not found there (a re-send whose occurred_at moved)
+    # fall back to the unbounded lookup.
+    def existing_events(ids, records)
+      return {} if ids.empty?
 
-          AutoMembershipService.call_with(user_id:, project_id:, organization_id:)
-        end
+      bounds = occurred_at_bounds(records)
+      found = bounds.empty? ? [] : ToolEvent.where(id: ids).where(bounds).to_a
+      missing = ids - found.map(&:id)
+      found += ToolEvent.where(id: missing).to_a if missing.any?
+      found.index_by(&:id)
+    end
+
+    # Canonical columns left untouched when an existing event is updated.
+    def skipped_canonical_keys
+      @refresh_canonical_columns ? CanonicalColumns::KEYS - REFRESHABLE_CANONICAL_KEYS : CanonicalColumns::KEYS
+    end
+
+    # Time window of the batch, so an id lookup only touches the hypertable
+    # chunks the batch can live in. Empty (no restriction) when any record has no
+    # usable occurred_at, which keeps existing callers' behaviour.
+    def occurred_at_bounds(records)
+      times = records.map { |r| r[:occurred_at] }
+      return {} unless times.all? { |t| t.is_a?(Time) }
+
+      { occurred_at: times.min..times.max }
+    end
+
+    def dedup_key(record)
+      [ record[:event_type].to_s, record[:unique_value].to_s ]
     end
 
     # Rails upsert_all includes every column in the INSERT list, which causes

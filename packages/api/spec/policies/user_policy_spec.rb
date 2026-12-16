@@ -59,6 +59,20 @@ RSpec.describe UserPolicy, type: :policy do
     end
   end
 
+  describe '#acknowledge_organization_welcome?' do
+    it 'allows users to acknowledge their own welcome screen' do
+      expect(policy(user, current_user: user).apply(:acknowledge_organization_welcome?)).to be true
+    end
+
+    it 'denies acknowledging another user\'s welcome screen' do
+      expect(policy(other_user, current_user: user).apply(:acknowledge_organization_welcome?)).to be false
+    end
+
+    it 'allows global admins to acknowledge any user\'s welcome screen' do
+      expect(policy(other_user, current_user: global_admin).apply(:acknowledge_organization_welcome?)).to be true
+    end
+  end
+
   describe '#stop_impersonation?' do
     it 'allows users to stop their own impersonation session' do
       expect(policy(user, current_user: user).apply(:stop_impersonation?)).to be true

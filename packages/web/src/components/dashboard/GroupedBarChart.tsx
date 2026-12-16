@@ -78,7 +78,7 @@ export function GroupedBarChart({
     <Card className={cn("col-span-full", className)}>
       {(title || description || headerAction) && (
         <CardHeader className="pb-2">
-          <div className="flex items-start justify-between gap-4">
+          <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
             <div>
               {title && <CardTitle className="text-base font-medium">{title}</CardTitle>}
               {description && (

@@ -61,13 +61,13 @@ export function ApiKeyConnectSheet({
 
     try {
       if (onConnect) {
-        await onConnect(apiKey);
+        await onConnect(apiKey.trim());
       } else {
         if (!currentOrg) return;
         await connectWithApiKey.mutateAsync({
           orgId: currentOrg.id,
           connectorType: provider.id,
-          apiKey,
+          apiKey: apiKey.trim(),
           ...(label.trim() ? { label: label.trim() } : {}),
         });
       }

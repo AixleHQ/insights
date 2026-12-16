@@ -1,6 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
+import { toast } from "sonner";
 import { useOrg } from "@/contexts/OrgContext";
+import { ApiError } from "@/lib/api";
+import { copyTextFromPromise } from "@/lib/clipboard";
 import {
   useConnectors,
   useConnectorHealth,
@@ -8,6 +11,13 @@ import {
   useDeleteConnector,
   useTestConnector,
   useUpdateConnector,
+  useSendTestInvoiceEmail,
+  useRegenerateInboxToken,
+  useDisableConnector,
+  useEnableConnector,
+  useRegenerateConnectorToken,
+  useRevealConnectorToken,
+  useCurrentUser,
 } from "@/hooks/useApi";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
@@ -28,16 +38,23 @@ import {
   type ProviderInfo,
 } from "@/components/integrations";
 import type { ConnectorStatus } from "@/lib/types";
-import type { IntegrationScope } from "@/components/integrations";
+import type { IntegrationData, IntegrationScope } from "@/components/integrations";
 import { ApiKeyConnectSheet } from "@/components/integrations/ApiKeyConnectSheet";
 import { OrgSlackConnectSheet } from "@/components/integrations/OrgSlackConnectSheet";
 import { OpenrouterWebhookSheet } from "@/components/integrations/OpenrouterWebhookSheet";
-import { availableProviders, categoryLabels } from "@/lib/providers";
+import { EmailInvoiceConnectSheet } from "@/components/integrations/EmailInvoiceConnectSheet";
+import { AixleFlowConnectSheet } from "@/components/integrations/AixleFlowConnectSheet";
+import { AixleFlowConnectionsPanel } from "@/components/integrations/AixleFlowConnectionsPanel";
+import { EmailInvoicesSheet } from "@/components/integrations/EmailInvoicesSheet";
+import { AnthropicSeatPriceSheet } from "@/components/integrations/AnthropicSeatPriceSheet";
+import { availableProviders, categoryLabels, supportsSync } from "@/lib/providers";
 import { AppRoutes } from "@/lib/routes";
 import { SHOW_INTEGRATION_CATALOG } from "@/lib/featureFlags";
 
-const AI_PROVIDERS = new Set(["anthropic", "openai", "openrouter", "gemini"]);
+const AI_PROVIDERS = new Set(["anthropic", "openai", "openrouter", "gemini", "cursor"]);
 const SLACK_PROVIDERS = new Set(["slack"]);
+const EMAIL_INVOICE_PROVIDERS = new Set(["email_invoice"]);
+const AIXLE_FLOW_PROVIDER = "aixle_flow";
 
 
 
@@ -52,7 +69,7 @@ export function Integrations() {
     currentOrg?.id || "",
   );
   const isAnyConnectorSyncing = useMemo(
-    () => (connectorsData ?? []).some((c) => c.status === "testing"),
+    () => (connectorsData ?? []).some((c) => c.status === "testing" && supportsSync((c.connectorType ?? "github") as IntegrationProvider)),
     [connectorsData],
   );
   const { data: healthData } = useConnectorHealth(currentOrg?.id || "", {
@@ -71,6 +88,22 @@ export function Integrations() {
   const deleteConnector = useDeleteConnector();
   const testConnector = useTestConnector();
   const updateConnector = useUpdateConnector();
+  const sendTestInvoiceEmail = useSendTestInvoiceEmail();
+  const regenerateInboxToken = useRegenerateInboxToken();
+  const disableConnector = useDisableConnector();
+  const enableConnector = useEnableConnector();
+  const regenerateConnectorToken = useRegenerateConnectorToken();
+  const revealConnectorToken = useRevealConnectorToken();
+  const { data: currentUser } = useCurrentUser();
+  const canCopyOtelToken = isOwner || Boolean(currentUser?.globalAdmin ?? currentUser?.super_admin);
+
+  // Aixle Flow is visible to org owners and super admins only — no read-only variant for anyone else.
+  const canSeeAixleFlow = isOwner || Boolean(currentUser?.globalAdmin ?? currentUser?.super_admin);
+  const [aixleFlowSheetOpen, setAixleFlowSheetOpen] = useState(false);
+  // Switching to an org where the user cannot see Flow closes the sheet (no stale open state on switch back).
+  useEffect(() => {
+    if (!canSeeAixleFlow) setAixleFlowSheetOpen(false);
+  }, [canSeeAixleFlow]);
 
   const activeTab = status === "available" ? "available" : "connected";
   const [scopeFilter, setScopeFilter] = useState<IntegrationScope | "all">("all");
@@ -78,8 +111,11 @@ export function Integrations() {
   const [connectingProvider, setConnectingProvider] =
     useState<ProviderInfo | null>(null);
   const [slackSheetOpen, setSlackSheetOpen] = useState(false);
+  const [emailInvoiceSheetOpen, setEmailInvoiceSheetOpen] = useState(false);
+  const [invoicesSheetOpen, setInvoicesSheetOpen] = useState(false);
   const [testingConnectorId, setTestingConnectorId] = useState<string | null>(null);
   const [disconnectingConnectorId, setDisconnectingConnectorId] = useState<string | null>(null);
+  const [regeneratingConnectorId, setRegeneratingConnectorId] = useState<string | null>(null);
   const [webhookSheetOpen, setWebhookSheetOpen] = useState(false);
   const [webhookSheetData, setWebhookSheetData] = useState<{
     connectorId: string;
@@ -87,35 +123,51 @@ export function Integrations() {
     webhookToken?: string;
     webhookSecretSet?: boolean;
   } | null>(null);
+  const [seatPriceSheetOpen, setSeatPriceSheetOpen] = useState(false);
+  const [seatPriceSheetData, setSeatPriceSheetData] = useState<{
+    connectorId: string;
+    seatCount?: number | null;
+    activeUsers?: number | null;
+    pricePerSeatUsd?: number | null;
+  } | null>(null);
 
   const handleConnectSuccess = () => navigate(AppRoutes.integrations.connected);
 
   // Transform API response to component format
   const integrations = useMemo(() => {
-    return (connectorsData ?? []).map((c) => {
+    // aixle_flow connectors render in AixleFlowConnectionsPanel, never as generic cards.
+    return (connectorsData ?? []).filter((c) => c.connectorType !== AIXLE_FLOW_PROVIDER).map((c) => {
       const connectorType = c.connectorType ?? "github";
       const providerInfo = availableProviders.find((p) => p.id === connectorType);
 
       return {
         id: c.id,
         provider: connectorType as IntegrationProvider,
-        name: c.externalAccountName || providerInfo?.name || connectorType,
+        name: c.externalAccountName || c.externalAccountId || providerInfo?.name || connectorType,
         status: c.status as ConnectorStatus,
         label: c.label,
         last_sync_at: c.lastSyncAt ?? undefined,
         last_event_at: c.lastEventAt ?? undefined,
         sync_error: c.lastError ?? undefined,
+        rejection: c.rejection ?? undefined,
         metadata: {
-          account_name: c.externalAccountName || "",
+          account_name: c.externalAccountName || c.externalAccountId || "",
           resources_count: c.repositoryCount ?? 0,
           event_count: c.syncedEventCount ?? 0,
         },
         copilotConnector: c.copilotConnector,
         seatCount: c.seatCount,
         activeUsersCount: c.activeUsersCount,
+        pricePerSeatUsd: connectorType === "anthropic" ? c.pricePerSeatUsd : undefined,
         webhookActive: connectorType === "openrouter" ? (c.webhookActive ?? false) : undefined,
         webhookToken: connectorType === "openrouter" ? c.webhookToken : undefined,
         webhookSecretSet: connectorType === "openrouter" ? (c.webhookSecretSet ?? false) : undefined,
+        inboxAddress: connectorType === "email_invoice" ? c.inboxAddress ?? undefined : undefined,
+        invoiceCount: connectorType === "email_invoice" ? c.invoiceCount ?? undefined : undefined,
+        invoiceCountThisMonth:
+          connectorType === "email_invoice" ? c.invoiceCountThisMonth ?? undefined : undefined,
+        lastInvoiceReceivedAt:
+          connectorType === "email_invoice" ? c.lastInvoiceReceivedAt ?? undefined : undefined,
         scope: c.scope as IntegrationScope,
       };
     });
@@ -128,6 +180,10 @@ export function Integrations() {
       setSheetOpen(true);
     } else if (SLACK_PROVIDERS.has(providerId)) {
       setSlackSheetOpen(true);
+    } else if (providerId === AIXLE_FLOW_PROVIDER) {
+      setAixleFlowSheetOpen(true);
+    } else if (EMAIL_INVOICE_PROVIDERS.has(providerId)) {
+      setEmailInvoiceSheetOpen(true);
     } else {
       navigate(AppRoutes.integrations.setup(providerId));
     }
@@ -171,12 +227,20 @@ export function Integrations() {
 
   const handleTest = async (id: string) => {
     if (!currentOrg) return;
+    const integration = integrations.find((i) => i.id === id);
     setTestingConnectorId(id);
     try {
-      await testConnector.mutateAsync({
-        orgId: currentOrg.id,
-        connectorId: id,
-      });
+      if (integration?.provider === "email_invoice") {
+        await sendTestInvoiceEmail.mutateAsync({
+          orgId: currentOrg.id,
+          connectorId: id,
+        });
+      } else {
+        await testConnector.mutateAsync({
+          orgId: currentOrg.id,
+          connectorId: id,
+        });
+      }
     } catch (error) {
       console.error("Failed to test connector:", error);
     } finally {
@@ -184,8 +248,88 @@ export function Integrations() {
     }
   };
 
+  const handleRegenerateToken = async (id: string) => {
+    if (!currentOrg) return;
+    try {
+      await regenerateInboxToken.mutateAsync({
+        orgId: currentOrg.id,
+        connectorId: id,
+      });
+    } catch (error) {
+      console.error("Failed to regenerate inbox token:", error);
+    }
+  };
+
+  const handleDisable = async (id: string) => {
+    if (!currentOrg) return;
+    try {
+      await disableConnector.mutateAsync({ orgId: currentOrg.id, connectorId: id });
+    } catch (error) {
+      console.error("Failed to disable connector:", error);
+    }
+  };
+
+  const handleEnable = async (id: string) => {
+    if (!currentOrg) return;
+    try {
+      await enableConnector.mutateAsync({ orgId: currentOrg.id, connectorId: id });
+    } catch (error) {
+      console.error("Failed to enable connector:", error);
+    }
+  };
+
+  const handleRegenerateOtelToken = (id: string) => {
+    setRegeneratingConnectorId(id);
+  };
+
+  const handleRegenerateOtelTokenConfirm = async () => {
+    if (!currentOrg || !regeneratingConnectorId) return;
+    const connectorId = regeneratingConnectorId;
+    setRegeneratingConnectorId(null);
+    try {
+      // The organization token is transitional: the new value is copied rather than shown in the
+      // setup dialog, which now only deals with personal tokens.
+      await copyTextFromPromise(async () => {
+        const response = await regenerateConnectorToken.mutateAsync({
+          orgId: currentOrg.id,
+          connectorId,
+        });
+        return response.data.ingestToken ?? "";
+      });
+      toast.success("New organization token copied. The previous one stopped working.");
+    } catch (error) {
+      console.error("Failed to regenerate ingest token:", error);
+      toast.error("Couldn't regenerate the token");
+    }
+  };
+
+  const handleCopyOtelToken = async (id: string) => {
+    if (!currentOrg) return;
+    try {
+      await copyTextFromPromise(async () => {
+        const response = await revealConnectorToken.mutateAsync({
+          orgId: currentOrg.id,
+          connectorId: id,
+        });
+        return response.data.ingestToken;
+      });
+      toast.success("Token copied");
+    } catch (error) {
+      const notRetrievable =
+        error instanceof ApiError &&
+        (error.data as { code?: string } | null)?.code === "token_not_retrievable";
+      toast.error(
+        notRetrievable
+          ? "This token can't be read back. Regenerate it to get a new one."
+          : "Couldn't copy the token"
+      );
+    } finally {
+      revealConnectorToken.reset();
+    }
+  };
+
   const handleSetupWebhook = (id: string) => {
-    const integration = integrations.find((i) => i.id === id);
+    const integration = integrations.find((i: IntegrationData) => i.id === id);
     if (!integration) return;
     setWebhookSheetData({
       connectorId: id,
@@ -196,25 +340,39 @@ export function Integrations() {
     setWebhookSheetOpen(true);
   };
 
+  const handleSetSeatPrice = (id: string) => {
+    const integration = integrations.find((i) => i.id === id);
+    if (!integration) return;
+    setSeatPriceSheetData({
+      connectorId: id,
+      seatCount: integration.seatCount,
+      activeUsers: integration.activeUsersCount,
+      pricePerSeatUsd: integration.pricePerSeatUsd,
+    });
+    setSeatPriceSheetOpen(true);
+  };
+
   // Filtered integrations by scope
   const filteredIntegrations = scopeFilter === "all"
     ? integrations
-    : integrations.filter((i) => i.scope === scopeFilter);
+    : integrations.filter((i: IntegrationData) => i.scope === scopeFilter);
 
   // Scope counts for filter pills
   const scopeCounts = useMemo(() => ({
-    org: integrations.filter((i) => i.scope === "org").length,
-    project: integrations.filter((i) => i.scope === "project").length,
-    persona: integrations.filter((i) => i.scope === "persona").length,
+    org: integrations.filter((i: IntegrationData) => i.scope === "org").length,
+    project: integrations.filter((i: IntegrationData) => i.scope === "project").length,
+    persona: integrations.filter((i: IntegrationData) => i.scope === "persona").length,
   }), [integrations]);
 
   // Get providers that are already connected
-  const connectedProviders = new Set(integrations.map((c) => c.provider));
+  const connectedProviders = new Set(integrations.map((c: IntegrationData) => c.provider));
 
   // Multi-instance providers (github, gitlab, etc.) always appear in Available.
   // Single-instance providers are hidden once connected.
   const unconnectedProviders = availableProviders.filter(
-    (p) => p.multiInstance || !connectedProviders.has(p.id),
+    (p) =>
+      (p.id !== AIXLE_FLOW_PROVIDER || canSeeAixleFlow) &&
+      (p.multiInstance || !connectedProviders.has(p.id)),
   );
 
   // Group unconnected providers by category
@@ -224,6 +382,7 @@ export function Integrations() {
       project: [],
       ai: [],
       design: [],
+      billing: [],
       communication: [],
     };
     unconnectedProviders.forEach((p) => {
@@ -242,11 +401,22 @@ export function Integrations() {
             more
           </p>
         </div>
-        {isOwner && SHOW_INTEGRATION_CATALOG && (
-          <Button variant="outline" size="sm" onClick={() => navigate(AppRoutes.integrations.manage)}>
-            Manage Catalog
-          </Button>
-        )}
+        <div className="flex items-center gap-2">
+          {isOwner && currentOrg && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => navigate(AppRoutes.settings.webhookDeliveries(currentOrg.id))}
+            >
+              Webhook deliveries
+            </Button>
+          )}
+          {isOwner && SHOW_INTEGRATION_CATALOG && (
+            <Button variant="outline" size="sm" onClick={() => navigate(AppRoutes.integrations.manage)}>
+              Manage Catalog
+            </Button>
+          )}
+        </div>
       </div>
 
       <Tabs
@@ -327,6 +497,9 @@ export function Integrations() {
               })}
             </div>
           )}
+          {canSeeAixleFlow && (
+            <AixleFlowConnectionsPanel onConnect={() => setAixleFlowSheetOpen(true)} />
+          )}
           {isLoading ? (
             <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
               {Array.from({ length: 3 }).map((_, i) => (
@@ -350,16 +523,32 @@ export function Integrations() {
             </div>
           ) : (
             <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-              {filteredIntegrations.map((integration) => (
+              {filteredIntegrations.map((integration: IntegrationData) => (
                 <IntegrationCard
                   key={integration.id}
                   integration={integration}
                   healthStats={healthStatsById.get(integration.id) ?? null}
-                  onSync={integration.provider === "slack" ? undefined : handleSync}
-                  onTest={handleTest}
+                  onSync={integration.provider === "slack" || integration.provider === "email_invoice" || !supportsSync(integration.provider) ? undefined : handleSync}
+                  onTest={integration.provider === "email_invoice" || !supportsSync(integration.provider) ? undefined : handleTest}
                   onDisconnect={handleDisconnect}
+                  onDisable={integration.provider === "email_invoice" ? handleDisable : undefined}
+                  onEnable={integration.provider === "email_invoice" ? handleEnable : undefined}
                   onRename={handleRename}
+                  onViewInvoices={integration.provider === "email_invoice" ? () => setInvoicesSheetOpen(true) : undefined}
                   onSetupWebhook={integration.provider === "openrouter" ? handleSetupWebhook : undefined}
+                  onRegenerateToken={
+                    integration.provider === "email_invoice"
+                      ? handleRegenerateToken
+                      : integration.provider === "otel"
+                        ? handleRegenerateOtelToken
+                        : undefined
+                  }
+                  onCopyToken={
+                    integration.provider === "otel" && canCopyOtelToken ? handleCopyOtelToken : undefined
+                  }
+                  onSetSeatPrice={integration.provider === "anthropic" ? handleSetSeatPrice : undefined}
+                  otelOrgId={currentOrg?.id}
+                  otelIsViewer={hasRole("viewer")}
                   isTesting={testingConnectorId === integration.id}
                 />
               ))}
@@ -403,6 +592,22 @@ export function Integrations() {
         onSuccess={handleConnectSuccess}
       />
 
+      <EmailInvoiceConnectSheet
+        open={emailInvoiceSheetOpen}
+        onOpenChange={setEmailInvoiceSheetOpen}
+        onSuccess={handleConnectSuccess}
+      />
+
+      {canSeeAixleFlow && (
+        <AixleFlowConnectSheet open={aixleFlowSheetOpen} onOpenChange={setAixleFlowSheetOpen} />
+      )}
+
+      <EmailInvoicesSheet
+        open={invoicesSheetOpen}
+        onOpenChange={setInvoicesSheetOpen}
+        orgId={currentOrg?.id || ""}
+      />
+
       {webhookSheetData && (
         <OpenrouterWebhookSheet
           open={webhookSheetOpen}
@@ -414,23 +619,76 @@ export function Integrations() {
         />
       )}
 
+      {seatPriceSheetData && (
+        <AnthropicSeatPriceSheet
+          open={seatPriceSheetOpen}
+          onOpenChange={setSeatPriceSheetOpen}
+          connectorId={seatPriceSheetData.connectorId}
+          seatCount={seatPriceSheetData.seatCount}
+          activeUsers={seatPriceSheetData.activeUsers}
+          pricePerSeatUsd={seatPriceSheetData.pricePerSeatUsd}
+        />
+      )}
+
+      <AlertDialog
+        open={regeneratingConnectorId !== null}
+        onOpenChange={(open) => { if (!open) setRegeneratingConnectorId(null); }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Regenerate the ingest token?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This issues a new organization ingest token and invalidates the current one
+              immediately. Everyone who sends telemetry with the old token (Claude Code, Cursor,
+              Codex, Gemini CLI) will stop being able to send it until they switch to the new
+              one. You will see the new token once it is issued.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={handleRegenerateOtelTokenConfirm}>
+              Regenerate token
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       <AlertDialog
         open={disconnectingConnectorId !== null}
         onOpenChange={(open) => { if (!open) setDisconnectingConnectorId(null); }}
       >
         <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Disconnect integration?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This will remove the integration from your organization. You can reconnect it at any time.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={handleDisconnectConfirm}>
-              Disconnect
-            </AlertDialogAction>
-          </AlertDialogFooter>
+          {(() => {
+            const disconnecting = integrations.find((i) => i.id === disconnectingConnectorId);
+            const isEmailInvoice = disconnecting?.provider === "email_invoice";
+            return (
+              <>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>
+                    {isEmailInvoice ? "Delete this connector permanently?" : "Disconnect integration?"}
+                  </AlertDialogTitle>
+                  <AlertDialogDescription>
+                    {isEmailInvoice ? (
+                      <>
+                        This removes the connector and its forwarding address for good.
+                        The address stops accepting mail and cannot be restored, and every
+                        invoice received through it is deleted. If you only want to pause
+                        it, use Disable instead — that keeps the address and history.
+                      </>
+                    ) : (
+                      <>This will remove the integration from your organization. You can reconnect it at any time.</>
+                    )}
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Cancel</AlertDialogCancel>
+                  <AlertDialogAction onClick={handleDisconnectConfirm}>
+                    {isEmailInvoice ? "Delete permanently" : "Disconnect"}
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </>
+            );
+          })()}
         </AlertDialogContent>
       </AlertDialog>
     </div>

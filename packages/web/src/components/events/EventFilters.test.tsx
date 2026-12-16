@@ -2,9 +2,16 @@ import { describe, it, expect, vi, beforeEach, type Mock } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { EventFilters, type EventFiltersState } from "./EventFilters";
+import { resolveRepositoryId } from "@/lib/eventRepositoryFilter";
+import type { ProjectRepository } from "@/hooks/useApi";
 import { CANONICAL_TOOL_NAMES, type EventsToolFilterOption } from "@/lib/eventsToolFilters";
 import { humanizeToolName } from "@/lib/utils";
 import { EVENT_TYPES, EVENT_TYPE_META } from "@/lib/event-types";
+
+async function pick(user: ReturnType<typeof userEvent.setup>, el: HTMLElement) {
+  el.focus();
+  await user.keyboard("{Enter}");
+}
 
 describe("EventFilters", () => {
   const defaultTools: EventsToolFilterOption[] = [
@@ -42,7 +49,7 @@ describe("EventFilters", () => {
 
     it("renders the Filter button", () => {
       renderFilters();
-      expect(screen.getByRole("button", { name: /filter/i })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Filter" })).toBeInTheDocument();
     });
 
     it("does not show active filters section when no filters", () => {
@@ -52,12 +59,13 @@ describe("EventFilters", () => {
 
     it("renders with empty tools array", () => {
       renderFilters({}, []);
-      expect(screen.getByRole("button", { name: /filter/i })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Filter" })).toBeInTheDocument();
     });
 
     it("shows ⌘K shortcut hint on empty search", () => {
       renderFilters();
-      expect(screen.getByText("⌘K")).toBeInTheDocument();
+      // SearchBar renders Lucide Command icon + K (same as global header)
+      expect(screen.getByText("K")).toBeInTheDocument();
     });
   });
 
@@ -245,7 +253,7 @@ describe("EventFilters", () => {
   // through the filter UI, so no data source is silently unfilterable.
   describe("Enum coverage guards", () => {
     const openSubmenu = async (user: ReturnType<typeof userEvent.setup>, name: RegExp) => {
-      await user.click(screen.getByRole("button", { name: /filter/i }));
+      await user.click(screen.getByRole("button", { name: "Filter" }));
       await user.click(await screen.findByRole("menuitem", { name }));
     };
 
@@ -278,7 +286,7 @@ describe("EventFilters", () => {
       }
     });
 
-    it("covers exactly the 14 backend event types (tripwire on enum drift)", () => {
+    it("covers exactly the 34 backend event types (tripwire on enum drift)", () => {
       // Mirror of ToolEvent::EVENT_TYPES (packages/api/app/models/tool_event.rb).
       const EXPECTED_EVENT_TYPES = [
         "chat",
@@ -295,8 +303,184 @@ describe("EventFilters", () => {
         "comment",
         "sprint",
         "tool_use",
+        "tool_decision",
+        "api_request",
+        "user_prompt",
+        "assistant_response",
+        "mcp_server_connection",
+        "plugin_loaded",
+        "hook_registered",
+        "subagent_completed",
+        "api_error",
+        "api_retries_exhausted",
+        "compaction",
+        "hook_execution_start",
+        "hook_execution_complete",
+        "retention_sweep",
+        "skill_activated",
+        "transport",
+        "startup_phase",
+        "turn_ttft",
+        "semantic_duplicate",
+        "model_routing",
       ];
       expect([...EVENT_TYPES].sort()).toEqual([...EXPECTED_EVENT_TYPES].sort());
+    });
+  });
+
+  describe("Toolbar layout (FLOW-334)", () => {
+    it("puts Filter first in the actions cluster, with trailing content after it", () => {
+      render(
+        <EventFilters
+          filters={defaultFilters}
+          onFiltersChange={mockOnFiltersChange}
+          tools={defaultTools}
+          trailing={<button type="button">Export</button>}
+        />
+      );
+      const actions = screen.getByTestId("event-filters-actions");
+      const filter = screen.getByRole("button", { name: "Filter" });
+      const exportBtn = screen.getByRole("button", { name: "Export" });
+      expect(actions.firstElementChild).toBe(filter);
+      expect(actions).toContainElement(exportBtn);
+      expect(filter.compareDocumentPosition(exportBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      const search = screen.getByPlaceholderText("Search");
+      expect(actions).not.toContainElement(search);
+      expect(search.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it("renders the hint on its own row outside the actions cluster", () => {
+      render(
+        <EventFilters
+          filters={defaultFilters}
+          onFiltersChange={mockOnFiltersChange}
+          tools={defaultTools}
+          trailing={<button type="button">Export</button>}
+          hint={<p>Exports are limited</p>}
+        />
+      );
+      const actions = screen.getByTestId("event-filters-actions");
+      const hint = screen.getByTestId("event-filters-hint");
+      expect(actions).not.toContainElement(hint);
+      expect(actions.children).toHaveLength(2);
+      expect(actions.compareDocumentPosition(hint) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it("contains only Filter when there is no trailing content", () => {
+      renderFilters();
+      const actions = screen.getByTestId("event-filters-actions");
+      expect(actions.children).toHaveLength(1);
+      expect(actions.firstElementChild).toBe(screen.getByRole("button", { name: "Filter" }));
+    });
+
+    it("keeps the actions cluster before the active-filter chips", () => {
+      renderFilters({ tools: ["cursor"] });
+      const actions = screen.getByTestId("event-filters-actions");
+      const chips = screen.getByText("Active filters:");
+      expect(actions.compareDocumentPosition(chips) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+  });
+
+  describe("Repository filter", () => {
+    const mkRepo = (id: string, fullName: string) => ({ id, name: fullName, fullName }) as ProjectRepository;
+    const repos = [mkRepo("r1", "org/one"), mkRepo("r2", "org/two")];
+    const renderWithRepos = (filters: EventFiltersState, repositories?: ProjectRepository[], projects?: never) =>
+      render(
+        <EventFilters
+          filters={filters}
+          onFiltersChange={mockOnFiltersChange}
+          tools={defaultTools}
+          repositories={repositories}
+          projects={projects}
+        />
+      );
+
+    it("is absent without repositories or with fewer than two", async () => {
+      const user = userEvent.setup();
+      const { unmount } = renderWithRepos({});
+      await user.click(screen.getByRole("button", { name: "Filter" }));
+      expect(screen.queryByRole("menuitem", { name: "Repository" })).not.toBeInTheDocument();
+      unmount();
+
+      renderWithRepos({}, [repos[0]]);
+      await user.click(screen.getByRole("button", { name: "Filter" }));
+      expect(screen.queryByRole("menuitem", { name: "Repository" })).not.toBeInTheDocument();
+    });
+
+    it("lists repositories with 'No repository' last and selects one", async () => {
+      const user = userEvent.setup();
+      renderWithRepos({}, repos);
+      await user.click(screen.getByRole("button", { name: "Filter" }));
+      await user.click(screen.getByRole("menuitem", { name: "Repository" }));
+      const items = await screen.findAllByRole("menuitemcheckbox");
+      expect(items.map((i) => i.textContent)).toEqual(["org/one", "org/two", "No repository"]);
+
+      await pick(user, items[1]);
+      expect(mockOnFiltersChange).toHaveBeenLastCalledWith({ repositoryId: "r2" });
+    });
+
+    it("selects 'No repository' as the none sentinel and unchecking clears it", async () => {
+      const user = userEvent.setup();
+      renderWithRepos({}, repos);
+      await user.click(screen.getByRole("button", { name: "Filter" }));
+      await user.click(screen.getByRole("menuitem", { name: "Repository" }));
+      await pick(user, await screen.findByRole("menuitemcheckbox", { name: "No repository" }));
+      expect(mockOnFiltersChange).toHaveBeenLastCalledWith({ repositoryId: "none" });
+    });
+
+    it("unchecking the selected repository clears it", async () => {
+      const user = userEvent.setup();
+      renderWithRepos({ repositoryId: "r1" }, repos);
+      await user.click(screen.getByRole("button", { name: "Filter" }));
+      await user.click(screen.getByRole("menuitem", { name: "Repository" }));
+      await pick(user, await screen.findByRole("menuitemcheckbox", { name: "org/one" }));
+      expect(mockOnFiltersChange).toHaveBeenLastCalledWith({ repositoryId: undefined });
+    });
+
+    it("renders chips for a repository and for none; removing clears only the repository", async () => {
+      const user = userEvent.setup();
+      const { unmount } = renderWithRepos({ repositoryId: "r1", tools: ["cursor"] }, repos);
+      expect(screen.getByText("org/one")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Remove Repository filter" }));
+      expect(mockOnFiltersChange).toHaveBeenLastCalledWith({ repositoryId: undefined, tools: ["cursor"] });
+      unmount();
+
+      renderWithRepos({ repositoryId: "none" }, repos);
+      expect(screen.getByText("No repository")).toBeInTheDocument();
+    });
+
+    it("clear all resets the repository", async () => {
+      const user = userEvent.setup();
+      renderWithRepos({ repositoryId: "r1" }, repos);
+      await user.click(screen.getByRole("button", { name: "Filter" }));
+      await user.click(screen.getByRole("menuitem", { name: /clear all filters/i }));
+      expect(mockOnFiltersChange).toHaveBeenLastCalledWith({});
+    });
+
+    it("changing the project selection clears the repository", async () => {
+      const user = userEvent.setup();
+      const projects = [{ id: "p1", name: "Alpha" }, { id: "p2", name: "Beta" }] as never;
+      renderWithRepos({ projectIds: ["p1"], repositoryId: "r1" }, repos, projects);
+      await user.click(screen.getByRole("button", { name: "Filter" }));
+      await user.click(screen.getByRole("menuitem", { name: "Project" }));
+      await pick(user, await screen.findByRole("menuitemcheckbox", { name: "Beta" }));
+      expect(mockOnFiltersChange).toHaveBeenLastCalledWith({
+        projectIds: ["p1", "p2"],
+        repositoryId: undefined,
+      });
+    });
+  });
+
+  describe("resolveRepositoryId", () => {
+    const mk = (id: string) => ({ id, name: id, fullName: id }) as ProjectRepository;
+    it("keeps valid selections and drops invalid ones", () => {
+      const repos = [mk("a"), mk("b")];
+      expect(resolveRepositoryId(repos, "a")).toBe("a");
+      expect(resolveRepositoryId(repos, "none")).toBe("none");
+      expect(resolveRepositoryId(repos, "gone")).toBeUndefined();
+      expect(resolveRepositoryId(undefined, "a")).toBeUndefined();
+      expect(resolveRepositoryId([mk("a")], "a")).toBeUndefined();
+      expect(resolveRepositoryId(repos, undefined)).toBeUndefined();
     });
   });
 });

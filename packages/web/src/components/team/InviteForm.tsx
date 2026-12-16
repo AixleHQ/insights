@@ -266,7 +266,7 @@ export function InviteForm({ onSubmit, className }: InviteFormProps) {
               <p className="font-medium">Role Permissions</p>
               <ul className="mt-2 space-y-1 type-caption text-muted-foreground">
                 <li>
-                  <strong>Owner:</strong> Full access — manage members, settings, and all projects
+                  <strong>Owner:</strong> Full control over organization settings and member management
                 </li>
                 <li>
                   <strong>Member:</strong> View dashboards and contribute to projects

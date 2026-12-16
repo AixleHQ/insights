@@ -1,25 +1,11 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import type { ComponentProps } from "react";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import type { MemberRole, OrganizationMembership } from "@/contexts/OrgContext";
 import type { FavoriteProject } from "@/hooks/useFavorites";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { AppSidebar } from "./AppSidebar";
-
-// Radix's Avatar.Image only mounts an <img> after an offscreen preload reports
-// "loaded", which never happens in jsdom — render a plain <img> synchronously
-// instead so tests can assert on avatarSrc without simulating image loads.
-vi.mock("@radix-ui/react-avatar", async () => {
-  const actual = await vi.importActual<typeof import("@radix-ui/react-avatar")>(
-    "@radix-ui/react-avatar",
-  );
-  return {
-    ...actual,
-    Image: (props: ComponentProps<"img">) => <img {...props} />,
-  };
-});
 
 // Hoisted mutable values so mock factories can read them at render time
 const orgMock = vi.hoisted(() => ({
@@ -36,42 +22,21 @@ const favoritesMock = vi.hoisted(() => ({
   isFavorite: vi.fn(() => false),
 }));
 
-const authMock = vi.hoisted(() => ({
-  profile: { name: "Test User", email: "test@example.com" } as {
-    name: string;
-    email: string;
-    picture?: string;
-  },
-  logout: vi.fn(),
-}));
-
-vi.mock("@/contexts/AuthContext", () => ({
-  useAuth: () => authMock,
-}));
-
 vi.mock("@/contexts/OrgContext", () => ({
   useOrg: () => orgMock,
 }));
 
-const impersonationMock = vi.hoisted(() => ({
-  isImpersonating: false,
-}));
+const guardMock = vi.hoisted(() => ({ expectOrgSwitchTo: vi.fn() }));
 
-const currentUserMock = vi.hoisted(() => ({
-  data: { name: "Test User", email: "test@example.com", avatarUrl: null } as {
-    name: string;
-    email: string;
-    avatarUrl: string | null;
-  } | undefined,
-}));
+vi.mock("@/hooks/useOrgNavGuard", () => guardMock);
 
-vi.mock("@/contexts/ImpersonationContext", () => ({
-  useImpersonation: () => impersonationMock,
+const userMock = vi.hoisted(() => ({
+  me: { globalAdmin: false } as { globalAdmin: boolean } | undefined,
 }));
 
 vi.mock("@/hooks/useApi", () => ({
-  useCurrentUser: () => currentUserMock,
   useCreateOrganization: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useCurrentUser: () => ({ data: userMock.me }),
 }));
 
 vi.mock("@/hooks/useFavorites", () => ({
@@ -91,10 +56,33 @@ function renderSidebar(initialPath = "/") {
 describe("AppSidebar", () => {
   beforeEach(() => {
     orgMock.currentRole = "owner";
+    orgMock.currentOrg = { id: "org-1", name: "Test Org", slug: "test" };
+    orgMock.memberships = [];
+    userMock.me = { globalAdmin: false };
     favoritesMock.favorites = [];
-    impersonationMock.isImpersonating = false;
-    authMock.profile = { name: "Test User", email: "test@example.com" };
-    currentUserMock.data = { name: "Test User", email: "test@example.com", avatarUrl: null };
+    guardMock.expectOrgSwitchTo.mockClear();
+    orgMock.setCurrentOrg.mockClear();
+  });
+
+  describe("org switcher", () => {
+    async function openSwitcher() {
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("button", { name: /Test Org/i }));
+      await screen.findByText("Switch Organization");
+    }
+
+    it("hides Create Organization for a normal user", async () => {
+      renderSidebar();
+      await openSwitcher();
+      expect(screen.queryByText("Create Organization")).not.toBeInTheDocument();
+    });
+
+    it("shows Create Organization for a Super Admin", async () => {
+      userMock.me = { globalAdmin: true };
+      renderSidebar();
+      await openSwitcher();
+      expect(screen.getByText("Create Organization")).toBeInTheDocument();
+    });
   });
 
   describe("owner role", () => {
@@ -167,19 +155,191 @@ describe("AppSidebar", () => {
     });
   });
 
-  describe("Favorites section", () => {
-    it("is absent when favorites list is empty", () => {
+  describe("Favorites sections", () => {
+    const orgA = { id: "org-a", name: "Alpha Org", slug: "alpha" };
+    const orgB = { id: "org-b", name: "Beta Org", slug: "beta" };
+    const orgC = { id: "org-c", name: "Gamma Org", slug: "gamma" };
+    const member = (organization: typeof orgA): OrganizationMembership => ({ organization, role: "owner" });
+    const fav = (id: string, name: string, organization: FavoriteProject["organization"]): FavoriteProject => ({
+      id,
+      name,
+      organization,
+    });
+    const OTHER = "Favorites · other orgs";
+
+    beforeEach(() => {
+      orgMock.currentOrg = orgA;
+      orgMock.memberships = [member(orgA), member(orgB), member(orgC)];
+      orgMock.setCurrentOrg.mockClear();
+    });
+
+    it("renders no favorites sections when there are no favorites", () => {
       renderSidebar();
+      expect(screen.queryByText("Favorites")).not.toBeInTheDocument();
+      expect(screen.queryByText(OTHER)).not.toBeInTheDocument();
+    });
+
+    it("AC1: current-org favorite is under Favorites and the other-orgs section is absent", () => {
+      favoritesMock.favorites = [fav("p1", "Alpha Project", orgA)];
+      renderSidebar();
+      expect(screen.getByText("Favorites")).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: /Alpha Project/ })).toBeInTheDocument();
+      expect(screen.queryByText(OTHER)).not.toBeInTheDocument();
+      expect(screen.queryByText(/other orgs/i)).not.toBeInTheDocument();
+    });
+
+    it("AC2/AC4: the same project moves to other orgs when the org changes, on rerender", () => {
+      favoritesMock.favorites = [fav("p1", "Alpha Project", orgA)];
+      const { unmount } = renderSidebar();
+      expect(screen.getByText("Favorites")).toBeInTheDocument();
+      expect(screen.queryByText(OTHER)).not.toBeInTheDocument();
+      unmount();
+
+      orgMock.currentOrg = orgB;
+      renderSidebar();
+      expect(screen.queryByText("Favorites")).not.toBeInTheDocument();
+      expect(screen.getByText(OTHER)).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: /Alpha Project/ })).toBeInTheDocument();
+    });
+
+    it("AC3: splits favorites across several organizations", () => {
+      favoritesMock.favorites = [
+        fav("p1", "Alpha One", orgA),
+        fav("p2", "Beta One", orgB),
+        fav("p3", "Gamma One", orgC),
+        fav("p4", "Alpha Two", orgA),
+      ];
+      renderSidebar();
+      const mainGroup = screen.getByText("Favorites").closest("[data-sidebar='group']") as HTMLElement;
+      const otherGroup = screen.getByText(OTHER).closest("[data-sidebar='group']") as HTMLElement;
+      expect(within(mainGroup).getByText("Alpha One")).toBeInTheDocument();
+      expect(within(mainGroup).getByText("Alpha Two")).toBeInTheDocument();
+      expect(within(mainGroup).queryByText("Beta One")).not.toBeInTheDocument();
+      expect(within(otherGroup).getByText("Beta One")).toBeInTheDocument();
+      expect(within(otherGroup).getByText("Gamma One")).toBeInTheDocument();
+      expect(within(otherGroup).queryByText("Alpha One")).not.toBeInTheDocument();
+    });
+
+    it("places the other-orgs section directly below Favorites", () => {
+      favoritesMock.favorites = [fav("p1", "Alpha One", orgA), fav("p2", "Beta One", orgB)];
+      renderSidebar();
+      const mainGroup = screen.getByText("Favorites").closest("[data-sidebar='group']") as HTMLElement;
+      const otherGroup = screen.getByText(OTHER).closest("[data-sidebar='group']") as HTMLElement;
+      expect(mainGroup.nextElementSibling).toBe(otherGroup);
+    });
+
+    it("AC5: other-org items show the organization name", () => {
+      favoritesMock.favorites = [fav("p2", "Beta One", orgB)];
+      renderSidebar();
+      const link = screen.getByRole("link", { name: /Beta One/ });
+      expect(within(link).getByText("Beta Org")).toBeInTheDocument();
+    });
+
+    it("AC6: clicking an other-org item switches org and links to the project", () => {
+      favoritesMock.favorites = [fav("p2", "Beta One", orgB)];
+      renderSidebar();
+      const link = screen.getByRole("link", { name: /Beta One/ });
+      expect(link).toHaveAttribute("href", "/projects/p2");
+      fireEvent.click(link);
+      expect(orgMock.setCurrentOrg).toHaveBeenCalledWith(orgB);
+    });
+
+    it("AC6: announces the org switch to the nav guard before switching org", () => {
+      favoritesMock.favorites = [fav("p2", "Beta One", orgB)];
+      renderSidebar();
+      fireEvent.click(screen.getByRole("link", { name: /Beta One/ }));
+      expect(guardMock.expectOrgSwitchTo).toHaveBeenCalledWith(orgB.id);
+      expect(guardMock.expectOrgSwitchTo.mock.invocationCallOrder[0]).toBeLessThan(
+        orgMock.setCurrentOrg.mock.invocationCallOrder[0],
+      );
+    });
+
+    it("AC6: clicking a current-org item does not switch org", () => {
+      favoritesMock.favorites = [fav("p1", "Alpha One", orgA)];
+      renderSidebar();
+      fireEvent.click(screen.getByRole("link", { name: /Alpha One/ }));
+      expect(orgMock.setCurrentOrg).not.toHaveBeenCalled();
+      expect(guardMock.expectOrgSwitchTo).not.toHaveBeenCalled();
+    });
+
+    it("AC7: long names are truncated with a title tooltip and stay inside min-w-0", () => {
+      const longProject = "P".repeat(120);
+      const longOrg = "O".repeat(120);
+      const longOrgObj = { id: "org-long", name: longOrg, slug: "long" };
+      orgMock.memberships = [member(orgA), member(longOrgObj)];
+      favoritesMock.favorites = [fav("p9", longProject, longOrgObj)];
+      renderSidebar();
+      const nameEl = screen.getByText(longProject);
+      const orgEl = screen.getByText(longOrg);
+      expect(nameEl).toHaveClass("truncate");
+      expect(nameEl).toHaveAttribute("title", longProject);
+      expect(orgEl).toHaveClass("truncate");
+      expect(orgEl).toHaveAttribute("title", longOrg);
+      expect(nameEl.parentElement).toHaveClass("min-w-0");
+    });
+
+    it("edge: a personal project is listed under other orgs labelled Personal and navigates only", () => {
+      favoritesMock.favorites = [fav("pp", "My Personal", null)];
+      renderSidebar();
+      expect(screen.queryByText("Favorites")).not.toBeInTheDocument();
+      const link = screen.getByRole("link", { name: /My Personal/ });
+      expect(within(link).getByText("Personal")).toBeInTheDocument();
+      fireEvent.click(link);
+      expect(orgMock.setCurrentOrg).not.toHaveBeenCalled();
+    });
+
+    it("edge: a favorite from an org outside the active memberships is not rendered", () => {
+      orgMock.memberships = [member(orgA)];
+      favoritesMock.favorites = [fav("p2", "Beta One", orgB)];
+      renderSidebar();
+      expect(screen.queryByText("Beta One")).not.toBeInTheDocument();
+      expect(screen.queryByText(OTHER)).not.toBeInTheDocument();
       expect(screen.queryByText("Favorites")).not.toBeInTheDocument();
     });
 
-    it("shows pinned project name as a link when favorites exist", () => {
-      favoritesMock.favorites = [{ id: "p1", name: "My Favorite Project" }];
+    it("edge: two organizations with the same name both render, tooltip carries project and org", () => {
+      const twin1 = { id: "org-t1", name: "Twin", slug: "t1" };
+      const twin2 = { id: "org-t2", name: "Twin", slug: "t2" };
+      orgMock.memberships = [member(orgA), member(twin1), member(twin2)];
+      favoritesMock.favorites = [fav("t1p", "Proj One", twin1), fav("t2p", "Proj Two", twin2)];
       renderSidebar();
+      expect(screen.getAllByText("Twin")).toHaveLength(2);
+      expect(screen.getByRole("link", { name: /Proj One/ })).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: /Proj Two/ })).toBeInTheDocument();
+    });
+
+    it("edge: renders no favorites sections while the current org is unknown", () => {
+      orgMock.currentOrg = null as unknown as typeof orgA;
+      orgMock.memberships = [];
+      favoritesMock.favorites = [fav("p1", "Alpha One", orgA), fav("pp", "My Personal", null)];
+      renderSidebar();
+      expect(screen.queryByText("Favorites")).not.toBeInTheDocument();
+      expect(screen.queryByText(OTHER)).not.toBeInTheDocument();
+      expect(screen.queryByText("Alpha One")).not.toBeInTheDocument();
+    });
+
+    it("edge: other-org item keeps a star icon and hides labels via the icon-mode class", () => {
+      favoritesMock.favorites = [fav("p2", "Beta One", orgB)];
+      renderSidebar();
+      const link = screen.getByRole("link", { name: /Beta One/ });
+      expect(link.querySelector("svg")).not.toBeNull();
+      expect(link.querySelector("span.flex")).toHaveClass("group-data-[collapsible=icon]:hidden");
+    });
+
+    it("edge: removing the last other-org favorite hides the whole section", () => {
+      favoritesMock.favorites = [fav("p1", "Alpha One", orgA), fav("p2", "Beta One", orgB)];
+      const { rerender } = renderSidebar();
+      expect(screen.getByText(OTHER)).toBeInTheDocument();
+      favoritesMock.favorites = [fav("p1", "Alpha One", orgA)];
+      rerender(
+        <MemoryRouter initialEntries={["/"]}>
+          <SidebarProvider>
+            <AppSidebar />
+          </SidebarProvider>
+        </MemoryRouter>,
+      );
+      expect(screen.queryByText(OTHER)).not.toBeInTheDocument();
       expect(screen.getByText("Favorites")).toBeInTheDocument();
-      expect(
-        screen.getByRole("link", { name: /My Favorite Project/i }),
-      ).toBeInTheDocument();
     });
   });
 
@@ -194,97 +354,6 @@ describe("AppSidebar", () => {
       renderSidebar("/events");
       const dashboardLink = screen.getByRole("link", { name: /Dashboard/i });
       expect(dashboardLink).not.toHaveAttribute("data-active", "true");
-    });
-  });
-
-  describe("UserMenu Settings", () => {
-    async function openUserMenu() {
-      const user = userEvent.setup();
-      await user.click(screen.getByRole("button", { name: /Test User/i }));
-    }
-
-    it("shows Settings in the avatar menu for owner", async () => {
-      orgMock.currentRole = "owner";
-      renderSidebar();
-      await openUserMenu();
-      expect(screen.getByRole("menuitem", { name: /Settings/i })).toBeInTheDocument();
-    });
-
-    it("hides Settings in the avatar menu for member", async () => {
-      orgMock.currentRole = "member";
-      renderSidebar();
-      await openUserMenu();
-      expect(screen.queryByRole("menuitem", { name: /Settings/i })).not.toBeInTheDocument();
-    });
-
-    it("hides Settings in the avatar menu for viewer", async () => {
-      orgMock.currentRole = "viewer";
-      renderSidebar();
-      await openUserMenu();
-      expect(screen.queryByRole("menuitem", { name: /Settings/i })).not.toBeInTheDocument();
-    });
-  });
-
-  describe("UserMenu during impersonation", () => {
-    it("does not fall back to admin Keycloak profile when currentUser is loading", () => {
-      impersonationMock.isImpersonating = true;
-      currentUserMock.data = undefined;
-
-      renderSidebar();
-
-      // Admin profile is "Test User" / test@example.com — must not appear while
-      // impersonating with no /users/me payload yet.
-      expect(screen.queryByText("Test User")).not.toBeInTheDocument();
-      expect(screen.queryByText("test@example.com")).not.toBeInTheDocument();
-      expect(screen.getByText("User")).toBeInTheDocument();
-    });
-
-    it("shows impersonated user from currentUser when available", () => {
-      impersonationMock.isImpersonating = true;
-      currentUserMock.data = {
-        name: "Edsger Dijkstra",
-        email: "ana@example.com",
-        avatarUrl: null,
-      };
-
-      renderSidebar();
-
-      expect(screen.getByText("Edsger Dijkstra")).toBeInTheDocument();
-      expect(screen.getByText("ana@example.com")).toBeInTheDocument();
-      expect(screen.queryByText("Test User")).not.toBeInTheDocument();
-    });
-  });
-
-  describe("UserMenu avatar", () => {
-    it("uses currentUser.avatarUrl when set", () => {
-      currentUserMock.data = {
-        name: "Test User",
-        email: "test@example.com",
-        avatarUrl: "https://example.com/uploaded-avatar.png",
-      };
-      authMock.profile = { name: "Test User", email: "test@example.com", picture: "https://keycloak.example.com/picture.png" };
-      renderSidebar();
-      expect(screen.getByRole("img", { name: /Test User/i })).toHaveAttribute(
-        "src",
-        "https://example.com/uploaded-avatar.png",
-      );
-    });
-
-    it("falls back to the Keycloak picture only while currentUser hasn't loaded yet", () => {
-      currentUserMock.data = undefined;
-      authMock.profile = { name: "Test User", email: "test@example.com", picture: "https://keycloak.example.com/picture.png" };
-      renderSidebar();
-      expect(screen.getByRole("img", { name: /Test User/i })).toHaveAttribute(
-        "src",
-        "https://keycloak.example.com/picture.png",
-      );
-    });
-
-    it("does not fall back to the Keycloak picture once currentUser has loaded with no avatar (e.g. just removed)", () => {
-      currentUserMock.data = { name: "Test User", email: "test@example.com", avatarUrl: null };
-      authMock.profile = { name: "Test User", email: "test@example.com", picture: "https://keycloak.example.com/picture.png" };
-      renderSidebar();
-      expect(screen.queryByRole("img", { name: /Test User/i })).not.toBeInTheDocument();
     });
   });
 });

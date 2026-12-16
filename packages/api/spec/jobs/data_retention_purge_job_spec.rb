@@ -23,7 +23,8 @@ RSpec.describe DataRetentionPurgeJob, type: :job do
         tokens_in: 100,
         tokens_out: 200,
         tokens_total: 300,
-        cost_usd: 0.01
+        cost_usd: 0.01,
+        **ToolEvents::CanonicalColumns.for(ingest_channel: "package")
       )
     end
 

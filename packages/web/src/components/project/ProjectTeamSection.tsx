@@ -5,7 +5,7 @@ import { AppRoutes } from "@/lib/routes";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { getMemberDisplayName } from "@/lib/utils";
+import { getInitials, getMemberDisplayName } from "@/lib/utils";
 import { formatCost, formatCount } from "@/lib/formatters";
 import type { ProjectMember } from "@/hooks/useApi";
 
@@ -15,19 +15,6 @@ interface ProjectTeamSectionProps {
   className?: string;
   projectId?: string;
   orgId?: string;
-  canManage?: boolean;
-}
-
-function getInitials(name?: string | null, email?: string): string {
-  if (name) {
-    return name
-      .split(" ")
-      .map((word) => word[0])
-      .join("")
-      .toUpperCase()
-      .slice(0, 2);
-  }
-  return email?.slice(0, 2).toUpperCase() || "U";
 }
 
 export function ProjectTeamSection({

@@ -41,6 +41,8 @@ required_by_env = {
       RAILS_LOG_LEVEL
       RAILS_MAX_THREADS
       WEB_CONCURRENCY
+      INBOUND_AUTHSERV_ID
+      RAW_INVOICE_ENCRYPTION_KEY
     ]
   },
   "staging" => {
@@ -79,6 +81,8 @@ required_by_env = {
       MAILTRAP_ADDRESS
       MAILTRAP_PORT
       MAX_RETENTION_DAYS
+      INBOUND_AUTHSERV_ID
+      RAW_INVOICE_ENCRYPTION_KEY
     ]
   }
 }.freeze

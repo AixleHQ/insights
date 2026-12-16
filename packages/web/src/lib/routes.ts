@@ -14,6 +14,7 @@ export const AppRoutes = {
   login: "/login",
   loginEmail: "/login/email",
   signup: "/signup",
+  device: "/device",
   authCallback: "/auth/callback",
   authSilentCallback: "/auth/silent-callback",
   authIframeCallback: "/auth/iframe-callback",
@@ -24,6 +25,11 @@ export const AppRoutes = {
 
   // Core
   dashboard: "/",
+  dashboardCharts: {
+    costTrend: "/dashboard/cost-trend",
+    usageByTool: "/dashboard/usage-by-tool",
+    engineeringOutput: "/dashboard/engineering-output",
+  },
   notifications: "/notifications",
   alerts: "/alerts",
   exports: "/exports",
@@ -65,11 +71,12 @@ export const AppRoutes = {
   // Settings (organization)
   settings: {
     root: "/settings",
-    policies: "/settings/policies",
     retention: "/settings/retention",
     alerts: "/settings/alerts",
     pricing: "/settings/pricing",
     security: "/settings/security",
+    webhookDeliveriesPath: "/settings/webhook-deliveries/:organizationId",
+    webhookDeliveries: (orgId: string) => `/settings/webhook-deliveries/${orgId}`,
   },
 
   // Profile (user settings)
@@ -77,17 +84,12 @@ export const AppRoutes = {
     root: "/profile",
     tools: "/profile/tools",
     settings: "/profile/settings",
-    settingsNotifications: "/profile/settings/notifications",
     settingsSecurity: "/profile/settings/security",
   },
 
-  // Admin
+  // Admin — root kept for isAdminPath() guard (Rails Administrate owns /admin*)
   admin: {
     root: "/admin",
-    users: "/admin/users",
-    organizations: "/admin/organizations",
-    orgWebhookDeliveries: (orgId: string) =>
-      `/admin/organizations/${orgId}/webhook-deliveries`,
   },
 } as const;
 

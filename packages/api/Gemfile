@@ -39,8 +39,10 @@ gem "sprockets-rails"
 gem "rswag-api"
 gem "rswag-specs"
 
-# AWS S3 storage
+# AWS
 gem "aws-sdk-s3"
+gem "aws-sdk-bedrock"
+gem "aws-sdk-cloudwatchlogs"
 
 # Authentication & HTTP
 gem "jwt"

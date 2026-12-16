@@ -17,11 +17,26 @@ module Api
       }, status: :created
     rescue ActiveRecord::RecordInvalid => e
       render json: { error: "Validation failed", errors: e.record.errors.to_hash }, status: :unprocessable_content
+    rescue ActiveRecord::StatementInvalid => e
+      # AIX-858. The TimescaleDB session-dedup lookup can exhaust backend
+      # memory (PG::OutOfMemory) on a decompression scan. The connector re-sends
+      # the session, so letting this escape as an uncaught 500 reports to Rollbar
+      # on every retry (6.5k+ here). Report once at warning and return a retryable
+      # 503 so the client backs off instead of hammering an error.
+      Rollbar.warning(e, context: "api/internal#create_tool_event")
+      render json: { error: "Service temporarily unavailable" }, status: :service_unavailable
     end
 
     # POST /api/internal/audit_logs
+    # Idempotent per (tool_event_id, temporal_workflow_id): a Temporal activity retried after
+    # a lost response gets the audit log it already created instead of a second one.
     def create_audit_log
-      audit_log = AuditLog.create!(audit_log_params)
+      attrs = audit_log_params
+      existing = attrs[:temporal_workflow_id].present? &&
+                 AuditLog.find_by(tool_event_id: attrs[:tool_event_id], temporal_workflow_id: attrs[:temporal_workflow_id])
+      return render(json: { data: { id: existing.id } }, status: :created) if existing
+
+      audit_log = AuditLog.create!(attrs)
       render json: { data: { id: audit_log.id } }, status: :created
     rescue ActiveRecord::RecordInvalid => e
       render json: { error: "Validation failed", errors: e.record.errors.to_hash }, status: :unprocessable_content
@@ -130,10 +145,11 @@ module Api
 
     def tool_event_params
       params.require(:tool_event).permit(
-        :organization_id, :user_id, :project_id,
+        :organization_id, :user_id, :project_id, :repository_id,
         :tool_name, :event_type, :model,
         :tokens_in, :tokens_out, :cost_usd, :duration_ms,
-        :occurred_at,
+        :occurred_at, :ingest_channel,
+        :cache_read_tokens, :cache_write_tokens, :base_input_tokens,
         metadata: {}
       ).tap do |permitted|
         # Ensure metadata is a hash even if deeply nested

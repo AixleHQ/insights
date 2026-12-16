@@ -245,8 +245,8 @@ Browser MCP connects to the developer's already-running Chrome via the Browser M
 
 ```bash
 # 1. Clone and install
-git clone git@github.com:dualboot-partners/db90-rails.git
-cd db90-rails
+git clone git@github.com:AixleHQ/insights.git
+cd insights
 make up            # Start Docker services
 make api &         # Run Rails in background
 make web &         # Run Vite in background

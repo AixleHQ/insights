@@ -150,7 +150,12 @@ export function Projects() {
               onDelete={handleDelete}
               canManage={currentRole === "owner"}
               isFavorited={isFavorite(project.id)}
-              onToggleFavorite={toggleFavorite}
+              onToggleFavorite={(p) =>
+                toggleFavorite({
+                  ...p,
+                  organization: currentOrg ? { id: currentOrg.id, name: currentOrg.name } : undefined,
+                })
+              }
             />
           ))}
         </div>

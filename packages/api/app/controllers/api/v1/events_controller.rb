@@ -8,18 +8,21 @@ module Api
       before_action :require_organization!
       before_action :set_event, only: %i[show audit_trail attribute]
 
-      EXPORT_ROW_CAP = 100_000
+      # AIX-847: hard ceiling on rows in one export (default 25k, EXPORT_MAX_ROWS to override;
+      # see ExportRowLimit). Enforced here and again in the job.
+      EXPORT_HARD_CAP = ExportRowLimit.max_rows
+      CONNECTOR_TOOL_NAMES = UserToolAccount::CONNECTOR_TOOL_NAMES
 
       # GET /api/v1/organizations/:organization_id/events
       def index
         authorize! current_organization, to: :show?
         events = authorized_scope(current_organization.tool_events)
         events = apply_filters(events)
-        events = events.includes(:user, :project, :audit_logs)
+        events = events.includes(:user, :project, :repository, :audit_logs)
         events = ToolEventSortScope.new(scope: events, params: params).call
 
         render_collection(events, ToolEventSerializer, serializer_params: ->(paginated) {
-          { candidate_users: candidate_users_for(paginated) }
+          { candidate_users: candidate_users_for(paginated) }.merge(project_contributor_params)
         })
       end
 
@@ -30,14 +33,17 @@ module Api
         # receive captured prompt text. Computed once, passed to the serializer.
         show_event_text = allowed_to?(:show?, @event, with: EventTextPolicy)
         render_resource(@event, ToolEventDetailSerializer,
-                        serializer_params: { show_event_text: show_event_text, candidate_users: candidate_users_for(@event) })
+                        serializer_params: {
+                          show_event_text: show_event_text,
+                          candidate_users: candidate_users_for(@event)
+                        }.merge(project_contributor_params))
       end
 
       # GET /api/v1/organizations/:organization_id/events/summary
       def summary
         authorize! current_organization, to: :show?
 
-        events = current_organization.tool_events
+        events = authorized_scope(current_organization.tool_events)
         events = apply_time_filter(events)
 
         summary_data = {
@@ -47,11 +53,12 @@ module Api
           totalCostUsd: events.sum(:cost_usd).to_f,
           byTool: events.group(:tool_name).count,
           byEventType: events.group(:event_type).count,
-          byUser: events.where.not(user_id: nil).group(:user_id).count,
+          byUser: by_user_facet(events),
           timeRange: {
             start: events.minimum(:occurred_at)&.iso8601,
             end: events.maximum(:occurred_at)&.iso8601
-          }
+          },
+          exportMaxRows: EXPORT_HARD_CAP # lets the UI show the export limit (AIX-847)
         }
 
         render json: { data: summary_data }
@@ -68,7 +75,7 @@ module Api
           events = events.where("(metadata->>'correlation_confidence')::float >= ?", params[:min_confidence].to_f)
         end
 
-        events = events.includes(:project, :audit_logs).order(occurred_at: :desc)
+        events = events.includes(:project, :repository, :audit_logs).order(occurred_at: :desc)
 
         render_collection(events, ToolEventSerializer, serializer_params: ->(paginated) {
           { candidate_users: candidate_users_for(paginated) }
@@ -140,6 +147,80 @@ module Api
         render json: { data: { updated: updated } }
       end
 
+      def unmapped_actors
+        authorize! current_organization, to: :list_unattributed?
+        render json: { data: EventsUnmappedActorsQuery.new(organization: current_organization).call }
+      end
+
+      def map_actor
+        authorize! current_organization, to: :map_actor?
+
+        membership = current_organization.organization_memberships.find_by(user_id: params[:user_id])
+        if membership.nil?
+          render json: { error: "User is not a member of this organization" }, status: :unprocessable_content
+          return
+        end
+
+        tool_name = params[:tool_name].to_s
+        identifier = params[:identifier].to_s
+
+        unless CONNECTOR_TOOL_NAMES.include?(tool_name)
+          render json: { error: "tool_name must be one of: #{CONNECTOR_TOOL_NAMES.join(', ')}" }, status: :unprocessable_content
+          return
+        end
+        if identifier.blank?
+          render json: { error: "identifier is required" }, status: :unprocessable_content
+          return
+        end
+
+        account = membership.user_tool_accounts.new(tool_name: tool_name, external_user_id: identifier)
+        saved = current_organization.with_lock { account.save }
+
+        if saved
+          AttributionJob.perform_async(current_organization.id)
+          log_actor_mapping!(account, membership)
+          render json: { data: { id: account.id, tool_name: account.tool_name, external_user_id: account.external_user_id, user_id: membership.user_id } }, status: :created
+        elsif account.errors.of_kind?(:external_user_id, :already_linked)
+          render json: { error: "#{tool_name} identity '#{identifier}' is already linked to another member", errors: account.errors.full_messages }, status: :unprocessable_content
+        else
+          render json: { error: "Unprocessable Entity", errors: account.errors.full_messages }, status: :unprocessable_content
+        end
+      end
+
+      # GET /api/v1/organizations/:organization_id/events/attribution_status
+      def attribution_status
+        authorize! current_organization, to: :list_unattributed?
+        render json: { data: AttributionRun.new(current_organization).as_json }
+      end
+
+      # POST /api/v1/organizations/:organization_id/events/run_attribution
+      def run_attribution
+        authorize! current_organization, to: :run_attribution?
+
+        run = nil
+        refusal = current_organization.with_lock do
+          run = AttributionRun.new(current_organization)
+          next :in_progress if run.in_progress?
+          next :cooldown if run.cooldown_until
+
+          run.request!
+          nil
+        end
+
+        case refusal
+        when :in_progress
+          render json: { error: "Attribution is already running", code: "attribution_in_progress", data: run.as_json },
+                 status: :conflict
+        when :cooldown
+          response.headers["Retry-After"] = (run.cooldown_until - Time.current).ceil.clamp(1, nil).to_s
+          render json: { error: "Attribution was run moments ago", code: "attribution_cooldown", data: run.as_json },
+                 status: :too_many_requests
+        else
+          AttributionJob.perform_async(current_organization.id)
+          render json: { data: run.as_json }, status: :accepted
+        end
+      end
+
       # GET /api/v1/organizations/:organization_id/events/:id/audit_trail
       def audit_trail
         authorize! @event, to: :show?
@@ -155,44 +236,97 @@ module Api
 
       # GET /api/v1/organizations/:organization_id/events/export
       def export
-        authorize! current_organization, to: :show?
+        if params[:project_id].present?
+          # Scope to current org so a project_id from another tenant cannot authorize here.
+          @project = authorized_scope(Project.all)
+            .where(organization_id: current_organization.id)
+            .find(params[:project_id])
+          authorize! @project, to: :export?
+        else
+          authorize! current_organization, to: :export_events?
+        end
 
         events = authorized_scope(current_organization.tool_events)
         events = apply_filters(events)
-        events = events.includes(:user, :project, :audit_logs)
+        events = events.includes(:user, :project, :repository, :audit_logs)
         events = ToolEventSortScope.new(scope: events, params: params).call
-        total_count = events.count
+        # Bounded COUNT: we only need to know whether the result exceeds the cap.
+        total_count = events.limit(EXPORT_HARD_CAP + 1).count
 
-        if total_count > EXPORT_ROW_CAP
-          role = export_role
-          job_id = ToolEventExportJob.perform_async(
-            export_filter_params.to_h,
-            current_user.id,
-            current_organization.id,
-            role.to_s
-          )
-          response.set_header(
-            "Link",
-            "<#{api_v1_organization_event_export_job_url(current_organization, job_id)}>; rel=\"job_status\""
-          )
-          render json: { job_id: job_id, message: "Export queued" }, status: :accepted
-          return
+        if total_count > EXPORT_HARD_CAP
+          cap_display = ActiveSupport::NumberHelper.number_to_delimited(EXPORT_HARD_CAP)
+          return render json: {
+            error: "export_limit_exceeded",
+            message: "Too many events (more than #{cap_display}). Narrow the date range or add filters.",
+            limit: EXPORT_HARD_CAP
+          }, status: :unprocessable_content
         end
 
-        # No respond_to — ActionController::API does not include MimeResponds
-        summary_lines = ToolEventCsvExporter.filter_summary_lines_for_export(
-          export_filter_params.to_h,
-          organization: current_organization
+        # Every export runs as a Sidekiq job in the single-threaded export capsule so
+        # concurrent requests queue up instead of piling onto web workers (AIX-847).
+        job_id = ToolEventExportJob.perform_async(
+          export_filter_params.to_h.to_hash,
+          current_user.id,
+          current_organization.id,
+          export_role.to_s
         )
-        csv_data = ToolEventCsvExporter.generate(
-          events.limit(EXPORT_ROW_CAP),
-          export_role,
-          filter_summary_lines: summary_lines
+        response.set_header(
+          "Link",
+          "<#{api_v1_organization_event_export_job_url(current_organization, job_id)}>; rel=\"job_status\""
         )
-        send_data csv_data, filename: export_filename, type: "text/csv", disposition: "attachment"
+        render json: { job_id: job_id, message: "Export queued" }, status: :accepted
       end
 
       private
+
+      # AIX-861: resolve the single project an Events view is scoped to, or
+      # nil. Masking only engages for exactly one project_id (not the "none"
+      # sentinel, not a multi-project filter, not org-wide) — the one case where
+      # a single contributor set is unambiguous.
+      def single_project_for_mask
+        raw = params[:project_id]
+        return nil if raw.is_a?(Array) || raw.to_s.strip.empty? || raw.to_s == "none"
+
+        @single_project_for_mask ||= current_organization.projects.find_by(id: raw)
+      end
+
+      def project_contributor_params
+        project = single_project_for_mask
+        return {} if project.nil?
+
+        { project_contributor_ids: Projects::ContributorUserIds.call(project) }
+      end
+
+      # byUser facet for the summary: { user_id => count }. When scoped to a
+      # single project, non-contributor authors collapse under a single nil key
+      # (Unattributed) so the facet mirrors the per-user views.
+      def by_user_facet(events)
+        project = single_project_for_mask
+        scoped = project ? events.where(project_id: project.id) : events
+        counts = scoped.where.not(user_id: nil).group(:user_id).count
+        return counts if project.nil?
+
+        contributor_ids = Projects::ContributorUserIds.call(project)
+        counts.each_with_object(Hash.new(0)) do |(uid, count), memo|
+          key = contributor_ids.include?(uid) ? uid : "unattributed"
+          memo[key] += count
+        end
+      end
+
+      def log_actor_mapping!(account, membership)
+        OrganizationAuditLog.log(
+          organization: current_organization,
+          actor: current_user,
+          action: "events.map_actor",
+          resource: account,
+          tracked_changes: {
+            tool_name: account.tool_name,
+            external_user_id: account.external_user_id,
+            user_id: membership.user_id
+          },
+          request: request
+        )
+      end
 
       def candidate_users_for(events_or_event)
         events = Array(events_or_event)
@@ -200,11 +334,11 @@ module Api
         ids.any? ? current_organization.members.where(id: ids).index_by { |u| u.id.to_s } : {}
       end
 
-      # All organization members can view every event in the org (AIX-381).
-      # Per-event authorization is still enforced via ToolEventPolicy in each action.
+      # Loaded org-wide on purpose (keeps 403 vs 404 behaviour); per-event visibility
+      # (OO/SA all, PO owned projects + own, PM own) is enforced by ToolEventPolicy#show?.
       def set_event
         @event = current_organization.tool_events
-                                     .includes(:user, :project, :audit_logs, :event_text)
+                                     .includes(:user, :project, :repository, :audit_logs, :event_text)
                                      .find(params[:id])
       end
 
@@ -222,23 +356,18 @@ module Api
           :global_admin
         elsif current_user.admin_of?(current_organization)
           :org_admin
+        elsif @project && allowed_to?(:export?, @project)
+          :org_admin
         else
           :member
         end
       end
 
-      def export_filename
-        start_str = params[:start_date].presence || "all"
-        zone      = ActiveSupport::TimeZone[params[:tz].to_s] || Time.zone
-        end_str   = params[:end_date].presence || zone.today.iso8601
-        "aixle-insights-events-#{start_str}-#{end_str}.csv"
-      end
-
       def export_filter_params
-        params.permit(:tool_name, :user_id, :project_id,
+        params.permit(:tool_name, :user_id, :project_id, :repository_id,
                       :model, :start_date, :end_date, :risk_level,
                       :sort_by, :direction, :tz, :search,
-                      :event_type, event_type: [])
+                      :event_type, event_type: [], repository_id: [])
       end
     end
   end

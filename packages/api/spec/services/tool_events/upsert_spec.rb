@@ -29,9 +29,9 @@ RSpec.describe ToolEvents::Upsert do
         expect(result[:tool_event].cost_usd.to_f).to eq(0.042)
       end
 
-      it "sets cost_source to 'client' in metadata" do
+      it "sets cost_source to 'client'" do
         result = described_class.call(attributes)
-        expect(result[:tool_event].metadata["cost_source"]).to eq("client")
+        expect(result[:tool_event].cost_source).to eq("client")
       end
     end
 
@@ -51,9 +51,9 @@ RSpec.describe ToolEvents::Upsert do
         expect(result[:tool_event].cost_usd.to_f).to eq(expected)
       end
 
-      it "sets cost_source to 'server_estimated' in metadata" do
+      it "sets cost_source to 'server_estimated'" do
         result = described_class.call(attributes)
-        expect(result[:tool_event].metadata["cost_source"]).to eq("server_estimated")
+        expect(result[:tool_event].cost_source).to eq("server_estimated")
       end
     end
 
@@ -73,9 +73,9 @@ RSpec.describe ToolEvents::Upsert do
         expect(result[:tool_event].cost_usd.to_f).to eq(expected)
       end
 
-      it "sets cost_source to 'server_estimated' in metadata" do
+      it "sets cost_source to 'server_estimated'" do
         result = described_class.call(attributes)
-        expect(result[:tool_event].metadata["cost_source"]).to eq("server_estimated")
+        expect(result[:tool_event].cost_source).to eq("server_estimated")
       end
     end
 
@@ -87,9 +87,9 @@ RSpec.describe ToolEvents::Upsert do
         expect(result[:tool_event].cost_usd.to_f).to be > 0
       end
 
-      it "sets cost_source to 'server_estimated' in metadata" do
+      it "sets cost_source to 'server_estimated'" do
         result = described_class.call(attributes)
-        expect(result[:tool_event].metadata["cost_source"]).to eq("server_estimated")
+        expect(result[:tool_event].cost_source).to eq("server_estimated")
       end
     end
 
@@ -110,7 +110,7 @@ RSpec.describe ToolEvents::Upsert do
 
       it "sets cost_source to 'client'" do
         result = described_class.call(line_attrs)
-        expect(result[:tool_event].metadata["cost_source"]).to eq("client")
+        expect(result[:tool_event].cost_source).to eq("client")
       end
 
       it "nils out tokens_in and tokens_out so line counts do not inflate token aggregations" do
@@ -132,7 +132,7 @@ RSpec.describe ToolEvents::Upsert do
 
       it "does not re-estimate when cost_usd is nil" do
         result = described_class.call(line_attrs.merge(cost_usd: nil))
-        expect(result[:tool_event].metadata["cost_source"]).to eq("client")
+        expect(result[:tool_event].cost_source).to eq("client")
         expect(result[:tool_event].tokens_in).to be_nil
         expect(result[:tool_event].tokens_out).to be_nil
       end
@@ -140,7 +140,7 @@ RSpec.describe ToolEvents::Upsert do
       it "preserves a positive client cost untouched" do
         result = described_class.call(line_attrs.merge(cost_usd: 0.00012))
         expect(result[:tool_event].cost_usd.to_f).to eq(0.00012)
-        expect(result[:tool_event].metadata["cost_source"]).to eq("client")
+        expect(result[:tool_event].cost_source).to eq("client")
         expect(result[:tool_event].tokens_in).to be_nil
         expect(result[:tool_event].tokens_out).to be_nil
       end
@@ -159,7 +159,7 @@ RSpec.describe ToolEvents::Upsert do
       it "resolves the symbol-keyed cost_model and skips token re-estimation" do
         result = described_class.call(symbol_key_attrs)
         expect(result[:tool_event].cost_usd.to_f).to eq(0)
-        expect(result[:tool_event].metadata["cost_source"]).to eq("client")
+        expect(result[:tool_event].cost_source).to eq("client")
         expect(result[:tool_event].tokens_in).to be_nil
         expect(result[:tool_event].tokens_out).to be_nil
       end
@@ -182,7 +182,7 @@ RSpec.describe ToolEvents::Upsert do
 
       it "sets cost_source to 'client'" do
         result = described_class.call(transcript_attrs)
-        expect(result[:tool_event].metadata["cost_source"]).to eq("client")
+        expect(result[:tool_event].cost_source).to eq("client")
       end
 
       it "nils out tokens_in and tokens_out so char/4 estimates do not inflate token aggregations" do
@@ -204,7 +204,7 @@ RSpec.describe ToolEvents::Upsert do
 
       it "does not re-estimate when cost_usd is zero" do
         result = described_class.call(transcript_attrs.merge(cost_usd: 0))
-        expect(result[:tool_event].metadata["cost_source"]).to eq("client")
+        expect(result[:tool_event].cost_source).to eq("client")
         expect(result[:tool_event].tokens_in).to be_nil
       end
     end
@@ -287,7 +287,7 @@ RSpec.describe ToolEvents::Upsert do
 
       it "sets cost_source to 'server_estimated'" do
         result = described_class.call(unknown_model_attrs)
-        expect(result[:tool_event].metadata["cost_source"]).to eq("server_estimated")
+        expect(result[:tool_event].cost_source).to eq("server_estimated")
       end
 
       it "does not use generic default pricing ($1/$3) for Cursor unknown-model events" do
@@ -338,7 +338,7 @@ RSpec.describe ToolEvents::Upsert do
       }
       result = described_class.call(attributes)
       expect(result[:tool_event].cost_usd.to_f).to be > 0
-      expect(result[:tool_event].metadata["cost_source"]).to eq("server_estimated")
+      expect(result[:tool_event].cost_source).to eq("server_estimated")
     end
 
     it "does not overwrite an existing model column value with metadata model" do
@@ -438,6 +438,12 @@ RSpec.describe ToolEvents::Upsert do
       )[:total_cost]
       expect(event.cost_usd.to_f).to eq(expected)
     end
+
+    it "persists cache_read_tokens/cache_write_tokens columns from metadata-only values" do
+      event = described_class.call(cache_attributes)[:tool_event]
+      expect(event.cache_read_tokens).to eq(900_000)
+      expect(event.cache_write_tokens).to eq(0)
+    end
   end
 
   # AIX-519 (regression of AIX-350): server-side normalisation of
@@ -505,6 +511,84 @@ RSpec.describe ToolEvents::Upsert do
     end
   end
 
+  describe ".call — cache-aware cost enrichment via top-level attributes (AIX-752)" do
+    let(:organization) { create(:organization) }
+    let(:user) { create(:user) }
+
+    let(:cache_attributes) do
+      {
+        organization_id: organization.id,
+        user_id: user.id,
+        tool_name: "claude_code",
+        event_type: "chat",
+        model: "claude-sonnet-4",
+        tokens_in: 100_000,
+        tokens_out: 200_000,
+        cost_usd: nil,
+        cache_read_tokens: 900_000,
+        cache_write_tokens: 0,
+        occurred_at: Time.current,
+        metadata: { "session_id" => SecureRandom.uuid }
+      }
+    end
+
+    it "uses the top-level cache_read_tokens for cost calculation and persists both columns" do
+      result = described_class.call(cache_attributes)
+      event = result[:tool_event]
+
+      expect(event.cost_usd.to_f).to be_within(0.01).of(3.57)
+      expect(event.cache_read_tokens).to eq(900_000)
+      expect(event.cache_write_tokens).to eq(0)
+    end
+
+    it "prefers the top-level value over a conflicting metadata value" do
+      attrs = cache_attributes.merge(
+        metadata: { "session_id" => SecureRandom.uuid, "cache_read_tokens" => 0 }
+      )
+      event = described_class.call(attrs)[:tool_event]
+      expect(event.cost_usd.to_f).to be_within(0.01).of(3.57)
+    end
+  end
+
+  describe ".call — cache-inflated tokens_in normalisation via top-level base_input_tokens (AIX-752)" do
+    let(:organization) { create(:organization) }
+    let(:user)         { create(:user) }
+
+    let(:inflated_attributes) do
+      {
+        organization_id: organization.id,
+        user_id:         user.id,
+        tool_name:       "claude_code",
+        event_type:      "chat",
+        model:           "claude-sonnet-5",
+        tokens_in:       12_680_246,
+        tokens_out:      16_889,
+        cost_usd:        nil,
+        cache_read_tokens:  12_650_378,
+        cache_write_tokens: 29_413,
+        base_input_tokens:  455,
+        occurred_at:     Time.current,
+        metadata: {
+          "session_id"        => SecureRandom.uuid,
+          "transcript_source" => "claude_jsonl"
+        }
+      }
+    end
+
+    it "stores tokens_in equal to the top-level base_input_tokens, not the inflated value" do
+      event = described_class.call(inflated_attributes)[:tool_event]
+      expect(event.tokens_in).to eq(455)
+      expect(event.tokens_total).to eq(455 + 16_889)
+      expect(event.cache_read_tokens).to eq(12_650_378)
+      expect(event.cache_write_tokens).to eq(29_413)
+    end
+
+    it "never persists base_input_tokens itself — it is a correction signal, not a column" do
+      event = described_class.call(inflated_attributes)[:tool_event]
+      expect(event.metadata).not_to have_key("base_input_tokens")
+      expect(event).not_to respond_to(:base_input_tokens)
+    end
+  end
 
   describe ".call — model normalisation" do
     let(:organization) { create(:organization) }
@@ -613,7 +697,7 @@ RSpec.describe ToolEvents::Upsert do
     it "enriches cost_usd > 0 server-side when client did not send a cost" do
       event = described_class.call(mcp_chat_attributes)[:tool_event]
       expect(event.cost_usd.to_f).to be > 0
-      expect(event.metadata["cost_source"]).to eq("server_estimated")
+      expect(event.cost_source).to eq("server_estimated")
     end
 
     it "preserves project_id so the Events page shows the project name (NOT '-')" do
@@ -630,11 +714,12 @@ RSpec.describe ToolEvents::Upsert do
       attrs = mcp_chat_attributes.merge(cost_usd: 0.0123)
       event = described_class.call(attrs)[:tool_event]
       expect(event.cost_usd.to_f).to eq(0.0123)
-      expect(event.metadata["cost_source"]).to eq("client")
+      expect(event.cost_source).to eq("client")
     end
   end
 
-  describe ".call — auto membership on update path" do
+  # AIX-861: ingest never auto-adds the author to the project.
+  describe ".call — project membership on update path" do
     let(:organization) { create(:organization) }
     let(:user) { create(:user) }
     let(:project) { create(:project, organization: organization) }
@@ -642,7 +727,7 @@ RSpec.describe ToolEvents::Upsert do
 
     before { create(:organization_membership, user: user, organization: organization) }
 
-    it "does not duplicate membership when existing event with project is updated" do
+    it "does not create a membership when an existing event with project is updated" do
       attrs = {
         organization_id: organization.id,
         user_id: user.id,
@@ -661,10 +746,9 @@ RSpec.describe ToolEvents::Upsert do
       expect {
         described_class.call(attrs.merge(tokens_in: 999))
       }.not_to change(ProjectMembership, :count)
-      expect(ProjectMembership.count).to eq(1)
     end
 
-    it "creates project membership when project_id appears on a deduplicated update" do
+    it "does not create a project membership when project_id appears on a deduplicated update" do
       first_attributes = {
         organization_id: organization.id,
         user_id: user.id,
@@ -686,9 +770,58 @@ RSpec.describe ToolEvents::Upsert do
 
       expect {
         described_class.call(second_attributes)
-      }.to change(ProjectMembership, :count).by(1)
+      }.not_to change(ProjectMembership, :count)
     end
   end
+
+  # AIX-858 — the session dedup lookup is bounded to the uncompressed
+  # TimescaleDB window so it never decompression-scans old chunks (PG::OutOfMemory).
+  describe ".call — dedup window (AIX-858)" do
+    let(:organization) { create(:organization) }
+    let(:user) { create(:user) }
+    let(:session_id) { SecureRandom.uuid }
+
+    def attrs_at(occurred_at)
+      {
+        organization_id: organization.id,
+        user_id: user.id,
+        tool_name: "cursor",
+        event_type: "chat",
+        model: "gpt-4o",
+        tokens_in: 10,
+        tokens_out: 20,
+        occurred_at: occurred_at,
+        metadata: { "session_id" => session_id }
+      }
+    end
+
+    it "updates an existing event when the re-send is within the dedup window" do
+      first = described_class.call(attrs_at(1.day.ago))[:tool_event]
+
+      result = described_class.call(attrs_at(1.day.ago).merge(tokens_in: 999))
+
+      expect(result[:created]).to be(false)
+      expect(result[:tool_event].id).to eq(first.id)
+      expect(result[:tool_event].tokens_in).to eq(999)
+    end
+
+    it "constrains the lookup to the dedup window (never scans compressed chunks)" do
+      # The query must carry an occurred_at lower bound so TimescaleDB prunes
+      # compressed chunks instead of decompression-scanning the full history.
+      queries = []
+      subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") do |*, payload|
+        queries << payload[:sql] if payload[:sql].include?("session_id")
+      end
+
+      described_class.call(attrs_at(Time.current))
+
+      ActiveSupport::Notifications.unsubscribe(subscriber)
+
+      expect(queries).not_to be_empty
+      expect(queries).to all(match(/occurred_at >=/i))
+    end
+  end
+
 
   # AIX-260 — server-side event_type re-tagging for pre-T-02 CLIs
   describe ".call — event_type normalization (AIX-260)" do
@@ -728,7 +861,7 @@ RSpec.describe ToolEvents::Upsert do
 
       it "preserves cost_source stamping alongside the renormalized keys" do
         event = described_class.call(attributes)[:tool_event]
-        expect(event.metadata["cost_source"]).to eq("client")
+        expect(event.cost_source).to eq("client")
       end
 
       it "leaves tokens and cost untouched" do
@@ -1003,7 +1136,7 @@ RSpec.describe ToolEvents::Upsert do
       expect(event.event_type).to eq("commit")
       expect(event.metadata["renormalized_from"]).to eq("chat")
       expect(event.metadata["jira_ticket"]).to eq("AIX-3")
-      expect(event.metadata["cost_source"]).to eq("client")
+      expect(event.cost_source).to eq("client")
     end
   end
 
@@ -1155,6 +1288,249 @@ RSpec.describe ToolEvents::Upsert do
     it "preserves unrelated metadata keys" do
       result = described_class.call(base_attributes)
       expect(result[:tool_event].metadata["other_key"]).to eq("should remain")
+    end
+  end
+
+  describe ".call — ingest_channel provenance (AIX-742)" do
+    let(:organization) { create(:organization) }
+    let(:user) { create(:user) }
+
+    let(:base_attributes) do
+      {
+        organization_id: organization.id,
+        user_id: user.id,
+        tool_name: "claude_code",
+        event_type: "chat",
+        occurred_at: Time.current,
+        metadata: {}
+      }
+    end
+
+    it "stamps the top-level ingest_channel into metadata" do
+      result = described_class.call(base_attributes.merge(ingest_channel: "otlp"))
+      expect(result[:tool_event].ingest_channel).to eq("otlp")
+    end
+
+    it "overwrites a client-forged metadata['ingest_channel'] with the trusted top-level value" do
+      attrs = base_attributes.merge(
+        ingest_channel: "package",
+        metadata: { "ingest_channel" => "otlp" }
+      )
+      result = described_class.call(attrs)
+      expect(result[:tool_event].ingest_channel).to eq("package")
+    end
+
+    it "does not pass ingest_channel through as a top-level ToolEvent attribute" do
+      expect { described_class.call(base_attributes.merge(ingest_channel: "otlp")) }.not_to raise_error
+    end
+
+    it "leaves metadata without an ingest_channel key when absent (legacy call sites unaffected)" do
+      result = described_class.call(base_attributes)
+      expect(result[:tool_event].metadata).not_to have_key("ingest_channel")
+    end
+
+    context "on the session-re-send update path" do
+      let(:session_attributes) { base_attributes.merge(metadata: { "session_id" => "sess-1" }) }
+
+      it "stamps ingest_channel on first insert" do
+        result = described_class.call(session_attributes.merge(ingest_channel: "otlp"))
+        expect(result[:tool_event].ingest_channel).to eq("otlp")
+      end
+
+      it "re-stamps ingest_channel on the update branch too" do
+        described_class.call(session_attributes.merge(ingest_channel: "otlp"))
+        result = described_class.call(session_attributes.merge(ingest_channel: "otlp", tokens_in: 10))
+        expect(result[:tool_event].ingest_channel).to eq("otlp")
+        expect(result[:created]).to be false
+      end
+    end
+  end
+
+  describe ".call — canonical contract columns (AIX-776)" do
+    let(:organization) { create(:organization) }
+    let(:user) { create(:user) }
+
+    let(:base_attributes) do
+      {
+        organization_id: organization.id,
+        user_id: user.id,
+        tool_name: "claude_code",
+        event_type: "chat",
+        model: "claude-sonnet-4-5",
+        tokens_in: 100,
+        tokens_out: 50,
+        occurred_at: Time.current,
+        ingest_channel: "package",
+        metadata: {}
+      }
+    end
+
+    it "persists a v2 event that satisfies the canonical contract" do
+      event = described_class.call(base_attributes)[:tool_event]
+
+      expect(event).to have_attributes(
+        schema_version: "v2", ingest_channel: "package", aggregation_level: "raw",
+        principal_resolution: "native", cost_source: "server_estimated"
+      )
+      expect(event).to satisfy_event_contract
+    end
+
+    it "no longer mirrors the promoted columns into metadata" do
+      event = described_class.call(base_attributes)[:tool_event]
+
+      expect(event.metadata).to eq({})
+      expect(event).to have_attributes(ingest_channel: "package", cost_source: "server_estimated")
+    end
+
+    it "removes metadata keys that duplicate a column, after promoting them" do
+      attrs = base_attributes.merge(metadata: {
+        "ingest_channel" => "otlp", "cost_source" => "client", "prompt_id" => "p-1", "prompt.id" => "p-2",
+        "aixle.prompt.id" => "p-3", "cache_read_tokens" => 5, "cache_write_tokens" => 6, "cache_creation_tokens" => 6,
+        "session_id" => "keep-me", "risk_level" => "low"
+      })
+      event = described_class.call(attrs)[:tool_event]
+
+      expect(event.metadata).to eq("session_id" => "keep-me", "risk_level" => "low")
+      expect(event).to have_attributes(
+        ingest_channel: "package", prompt_id: "p-1", cache_read_tokens: 5, cache_write_tokens: 6, cost_source: "server_estimated"
+      )
+    end
+
+    it "keeps the other client-sent keys" do
+      attrs = base_attributes.merge(metadata: { "transcript_source" => "claude_jsonl", "base_input_tokens" => 10 })
+      event = described_class.call(attrs)[:tool_event]
+
+      expect(event.metadata).to include("transcript_source" => "claude_jsonl", "base_input_tokens" => 10)
+    end
+
+    it "strips symbol keys too and keeps the update path consistent" do
+      first = described_class.call(base_attributes.merge(metadata: { session_id: "s-9", cost_source: "client" }))[:tool_event]
+      again = described_class.call(base_attributes.merge(tokens_in: 7, metadata: { session_id: "s-9", ingest_channel: "otlp" }))
+
+      expect(again[:tool_event].id).to eq(first.id)
+      expect(again[:tool_event].reload.metadata).to eq("session_id" => "s-9")
+    end
+
+    describe "ingest_channel" do
+      it "stores 'other' when the caller supplies none" do
+        event = described_class.call(base_attributes.except(:ingest_channel))[:tool_event]
+
+        expect(event.ingest_channel).to eq("other")
+        expect(event.metadata).not_to have_key("ingest_channel")
+      end
+
+      it "stores 'other' for a value outside the contract" do
+        event = described_class.call(base_attributes.merge(ingest_channel: "carrier_pigeon"))[:tool_event]
+
+        expect(event.ingest_channel).to eq("other")
+        expect(event.metadata).not_to have_key("ingest_channel")
+      end
+    end
+
+    describe "cost_source" do
+      it "is client when the caller supplies a non-zero cost" do
+        event = described_class.call(base_attributes.merge(cost_usd: 0.5))[:tool_event]
+
+        expect(event.cost_source).to eq("client")
+      end
+
+      it "is client for relocated estimated-metric events" do
+        attrs = base_attributes.merge(metadata: { "cost_model" => "estimated_line_count" })
+        event = described_class.call(attrs)[:tool_event]
+
+        expect(event.cost_source).to eq("client")
+      end
+    end
+
+    describe "principal_resolution" do
+      it "is native when a user id is present" do
+        expect(described_class.call(base_attributes)[:tool_event].principal_resolution).to eq("native")
+      end
+
+      it "is unresolved when there is no user" do
+        event = described_class.call(base_attributes.merge(user_id: nil))[:tool_event]
+
+        expect(event.principal_resolution).to eq("unresolved")
+      end
+
+      it "accepts an explicit valid value from the caller" do
+        event = described_class.call(base_attributes.merge(principal_resolution: "inferred"))[:tool_event]
+
+        expect(event.principal_resolution).to eq("inferred")
+      end
+
+      it "ignores an invalid value and derives it" do
+        event = described_class.call(base_attributes.merge(principal_resolution: "wizard"))[:tool_event]
+
+        expect(event.principal_resolution).to eq("native")
+      end
+    end
+
+    describe "aggregation_level" do
+      it "is raw without a session id" do
+        expect(described_class.call(base_attributes)[:tool_event].aggregation_level).to eq("raw")
+      end
+
+      it "is conversation for session-collapsed events" do
+        attrs = base_attributes.merge(metadata: { "session_id" => "sess-776" })
+
+        expect(described_class.call(attrs)[:tool_event].aggregation_level).to eq("conversation")
+      end
+    end
+
+    describe "prompt_id" do
+      it "is promoted from metadata.prompt_id (package)" do
+        attrs = base_attributes.merge(metadata: { "prompt_id" => "pkg-1" })
+
+        expect(described_class.call(attrs)[:tool_event].prompt_id).to eq("pkg-1")
+      end
+
+      it "is promoted from metadata['prompt.id'] (OTLP)" do
+        attrs = base_attributes.merge(metadata: { "prompt.id" => "otlp-1" })
+
+        expect(described_class.call(attrs)[:tool_event].prompt_id).to eq("otlp-1")
+      end
+
+      it "is nil when absent or blank" do
+        attrs = base_attributes.merge(metadata: { "prompt_id" => "  " })
+
+        expect(described_class.call(attrs)[:tool_event].prompt_id).to be_nil
+      end
+    end
+
+    describe "server-owned fields" do
+      it "ignores a caller-supplied schema_version and aggregation_level" do
+        attrs = base_attributes.merge(schema_version: "v1", aggregation_level: "conversation")
+        event = described_class.call(attrs)[:tool_event]
+
+        expect(event).to have_attributes(schema_version: "v2", aggregation_level: "raw")
+      end
+    end
+
+    context "on a session re-send" do
+      let(:session_attrs) { base_attributes.merge(metadata: { "session_id" => "sess-resend" }) }
+
+      it "keeps the columns of the original row" do
+        first = described_class.call(session_attrs)[:tool_event]
+        result = described_class.call(session_attrs.merge(tokens_in: 999, ingest_channel: "otlp", user_id: nil))
+
+        expect(result[:created]).to be false
+        expect(result[:tool_event].id).to eq(first.id)
+        expect(result[:tool_event].reload).to have_attributes(
+          schema_version: "v2", ingest_channel: "package", principal_resolution: "native",
+          aggregation_level: "conversation", tokens_in: 999
+        )
+      end
+
+      it "does not upgrade a legacy v1 row" do
+        legacy = create(:tool_event, :legacy, organization: organization, user: user, tool_name: "claude_code",
+                                     metadata: { "session_id" => "sess-resend" })
+        expect(legacy.schema_version).to eq("v1")
+
+        described_class.call(session_attrs.merge(tokens_in: 7))
+
+        expect(legacy.reload).to have_attributes(schema_version: "v1", tokens_in: 7)
+      end
     end
   end
 end

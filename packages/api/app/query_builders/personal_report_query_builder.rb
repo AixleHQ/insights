@@ -20,7 +20,7 @@ class PersonalReportQueryBuilder
 
   COLUMNS = {
     "my_cost_by_tool"    => %w[tool_name total_cost_usd total_tokens event_count],
-    "my_token_by_tool"   => %w[tool_name input_tokens output_tokens total_tokens],
+    "my_token_by_tool"   => %w[tool_name input_tokens output_tokens total_tokens cache_read_tokens cache_write_tokens],
     "my_cost_by_project" => %w[project_name total_cost_usd total_tokens],
     "my_events"          => %w[occurred_at tool_name event_type tokens_in tokens_out cost_usd project_name]
   }.freeze
@@ -89,7 +89,9 @@ class PersonalReportQueryBuilder
           "tool_name,
            SUM(tokens_in) AS input_tokens,
            SUM(tokens_out) AS output_tokens,
-           SUM(tokens_in + tokens_out) AS total_tokens"
+           SUM(tokens_in + tokens_out) AS total_tokens,
+           SUM(cache_read_tokens) AS cache_read_tokens,
+           SUM(cache_write_tokens) AS cache_write_tokens"
         )
       )
       .order(Arel.sql("SUM(tokens_in + tokens_out) DESC"))
@@ -138,7 +140,8 @@ class PersonalReportQueryBuilder
     when "total_cost_usd", "cost_usd"            then val.to_f.round(6)
     when "total_tokens", "input_tokens",
          "output_tokens", "event_count",
-         "tokens_in", "tokens_out"               then val.to_i
+         "tokens_in", "tokens_out",
+         "cache_read_tokens", "cache_write_tokens" then val.to_i
     when "occurred_at"                           then val&.iso8601
     else val
     end

@@ -1,4 +1,3 @@
-import { useState } from "react";
 import {
   Table,
   TableBody,
@@ -9,10 +8,10 @@ import {
 } from "@/components/ui/table";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState } from "@/components/ui/error-state";
-import { Button } from "@/components/ui/button";
-import { ArrowUpDown, ArrowUp, ArrowDown } from "lucide-react";
 import type { ToolModelStat } from "@/lib/types";
 import { formatCost, formatTokens, formatPerMillion, formatCount } from "@/lib/formatters";
+import { cn } from "@/lib/utils";
+import { getModelDisplayName } from "@/lib/model-names";
 
 interface ToolModelTableProps {
   models: ToolModelStat[];
@@ -21,46 +20,10 @@ interface ToolModelTableProps {
   onRetry?: () => void;
 }
 
-type SortKey = "eventCount" | "costUsd";
-type SortDir = "asc" | "desc";
+const HEAD_CLASS = "type-caption text-muted-foreground font-normal";
 
 function modelLabel(model: ToolModelStat): string {
-  return model.displayName || model.name;
-}
-
-function SortButton({
-  label,
-  sortKey,
-  current,
-  dir,
-  onSort,
-}: {
-  label: string;
-  sortKey: SortKey;
-  current: SortKey;
-  dir: SortDir;
-  onSort: (key: SortKey) => void;
-}) {
-  const isActive = current === sortKey;
-  return (
-    <Button
-      variant="ghost"
-      size="sm"
-      className="-ml-3 h-8 text-xs font-medium"
-      onClick={() => onSort(sortKey)}
-    >
-      {label}
-      {isActive ? (
-        dir === "desc" ? (
-          <ArrowDown className="ml-1 size-3" />
-        ) : (
-          <ArrowUp className="ml-1 size-3" />
-        )
-      ) : (
-        <ArrowUpDown className="ml-1 size-3 text-muted-foreground" />
-      )}
-    </Button>
-  );
+  return getModelDisplayName(model.name, model.displayName);
 }
 
 function SkeletonRow() {
@@ -78,51 +41,18 @@ function SkeletonRow() {
 }
 
 export function ToolModelTable({ models, isLoading, isError, onRetry }: ToolModelTableProps) {
-  const [sortKey, setSortKey] = useState<SortKey>("costUsd");
-  const [sortDir, setSortDir] = useState<SortDir>("desc");
-
-  function handleSort(key: SortKey) {
-    if (sortKey === key) {
-      setSortDir((d) => (d === "desc" ? "asc" : "desc"));
-    } else {
-      setSortKey(key);
-      setSortDir("desc");
-    }
-  }
-
-  const sorted = [...models].sort((a, b) => {
-    const diff = a[sortKey] - b[sortKey];
-    return sortDir === "desc" ? -diff : diff;
-  });
-
   return (
-    <div className="rounded-md border">
+    <div>
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead>Model</TableHead>
-            <TableHead className="text-right">
-              <SortButton
-                label="Requests"
-                sortKey="eventCount"
-                current={sortKey}
-                dir={sortDir}
-                onSort={handleSort}
-              />
-            </TableHead>
-            <TableHead className="hidden md:table-cell text-right">Tokens In</TableHead>
-            <TableHead className="hidden md:table-cell text-right">Tokens Out</TableHead>
-            <TableHead className="text-right">
-              <SortButton
-                label="Cost"
-                sortKey="costUsd"
-                current={sortKey}
-                dir={sortDir}
-                onSort={handleSort}
-              />
-            </TableHead>
-            <TableHead className="hidden lg:table-cell text-right">$/M input</TableHead>
-            <TableHead className="hidden lg:table-cell text-right">$/M output</TableHead>
+            <TableHead className={HEAD_CLASS}>Model</TableHead>
+            <TableHead className={cn(HEAD_CLASS, "text-right")}>Requests</TableHead>
+            <TableHead className={cn(HEAD_CLASS, "hidden md:table-cell text-right")}>Tokens In</TableHead>
+            <TableHead className={cn(HEAD_CLASS, "hidden md:table-cell text-right")}>Tokens Out</TableHead>
+            <TableHead className={cn(HEAD_CLASS, "text-right")}>Cost</TableHead>
+            <TableHead className={cn(HEAD_CLASS, "hidden lg:table-cell text-right")}>$/M input</TableHead>
+            <TableHead className={cn(HEAD_CLASS, "hidden lg:table-cell text-right")}>$/M output</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -139,32 +69,32 @@ export function ToolModelTable({ models, isLoading, isError, onRetry }: ToolMode
             </TableRow>
           ) : isLoading ? (
             Array.from({ length: 4 }).map((_, i) => <SkeletonRow key={i} />)
-          ) : sorted.length === 0 ? (
+          ) : models.length === 0 ? (
             <TableRow>
               <TableCell colSpan={7} className="h-24 text-center text-sm text-muted-foreground">
                 No model data for this period.
               </TableCell>
             </TableRow>
           ) : (
-            sorted.map((row) => (
+            models.map((row) => (
               <TableRow key={row.name}>
-                <TableCell className="font-medium font-mono text-sm">{modelLabel(row)}</TableCell>
-                <TableCell className="text-right font-mono text-sm">
+                <TableCell className="type-body font-medium font-mono">{modelLabel(row)}</TableCell>
+                <TableCell className="text-right type-body font-mono text-muted-foreground">
                   {formatCount(row.eventCount)}
                 </TableCell>
-                <TableCell className="hidden md:table-cell text-right font-mono text-sm text-muted-foreground">
+                <TableCell className="hidden md:table-cell text-right type-body font-mono text-muted-foreground">
                   {formatTokens(row.tokensIn)}
                 </TableCell>
-                <TableCell className="hidden md:table-cell text-right font-mono text-sm text-muted-foreground">
+                <TableCell className="hidden md:table-cell text-right type-body font-mono text-muted-foreground">
                   {formatTokens(row.tokensOut)}
                 </TableCell>
-                <TableCell className="text-right font-mono text-sm">
+                <TableCell className="text-right type-body font-mono text-muted-foreground">
                   {formatCost(row.costUsd)}
                 </TableCell>
-                <TableCell className="hidden lg:table-cell text-right font-mono text-sm text-muted-foreground">
+                <TableCell className="hidden lg:table-cell text-right type-body font-mono text-muted-foreground">
                   {formatPerMillion(row.price_per_million_input)}
                 </TableCell>
-                <TableCell className="hidden lg:table-cell text-right font-mono text-sm text-muted-foreground">
+                <TableCell className="hidden lg:table-cell text-right type-body font-mono text-muted-foreground">
                   {formatPerMillion(row.price_per_million_output)}
                 </TableCell>
               </TableRow>

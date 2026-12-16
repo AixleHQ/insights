@@ -106,8 +106,32 @@ RSpec.describe ProjectAuditLogPolicy, type: :policy do
       expect(policy(project, current_user: global_admin).apply(:full_access?)).to be false
     end
 
-    it "denies project admin (non-org-admin) full access" do
-      expect(policy(project, current_user: project_admin_user).apply(:full_access?)).to be false
+    it "grants the project owner (non-org-admin) full access" do
+      expect(policy(project, current_user: project_admin_user).apply(:full_access?)).to be true
+    end
+
+    it "denies project member full access" do
+      expect(policy(project, current_user: project_member_user).apply(:full_access?)).to be false
+    end
+
+    it "denies project viewer full access" do
+      expect(policy(project, current_user: project_viewer_user).apply(:full_access?)).to be false
+    end
+
+    it "denies the owner of a different project full access" do
+      other_project = create(:project, organization: organization)
+      create(:project_membership, user: project_member_user, project: other_project, role: "owner")
+
+      expect(policy(project, current_user: project_member_user).apply(:full_access?)).to be false
+    end
+
+    it "denies a project owner whose org membership lapsed (AIX-611)" do
+      lapsed = create(:user)
+      org_membership = create(:organization_membership, user: lapsed, organization: organization, role: "member")
+      create(:project_membership, user: lapsed, project: project, role: "owner")
+      org_membership.delete # leave the project_membership orphaned
+
+      expect(policy(project, current_user: lapsed).apply(:full_access?)).to be false
     end
 
     context "for a personal project" do

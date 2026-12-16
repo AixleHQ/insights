@@ -66,28 +66,39 @@ const riskIcon: Record<RiskLevel, ReactNode> = {
 };
 
 const riskPillClass: Record<RiskLevel, string> = {
-  critical: "bg-risk-critical/15 text-risk-critical border-risk-critical/30",
-  high:     "bg-risk-high/15 text-risk-high border-risk-high/30",
-  medium:   "bg-risk-medium/15 text-risk-medium border-risk-medium/30",
-  low:      "bg-risk-low/15 text-risk-low border-risk-low/30",
-  none:     "bg-muted text-muted-foreground border-border",
+  critical: "text-risk-critical border-risk-critical/30",
+  high:     "text-risk-high border-risk-high/30",
+  medium:   "text-risk-medium border-risk-medium/30",
+  low:      "text-risk-low border-risk-low/30",
+  none:     "text-muted-foreground border-border",
+};
+
+const riskBgClass: Record<RiskLevel, string> = {
+  critical: "bg-risk-critical/10",
+  high:     "bg-risk-high/10",
+  medium:   "bg-risk-medium/10",
+  low:      "bg-risk-low/10",
+  none:     "bg-transparent",
 };
 
 export interface RiskBadgeProps {
   level: RiskLevel;
+  showIcon?: boolean;
+  showBackground?: boolean;
   className?: string;
 }
 
-export function RiskBadge({ level, className }: RiskBadgeProps) {
+export function RiskBadge({ level, showIcon = true, showBackground = false, className }: RiskBadgeProps) {
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 type-caption font-medium",
+        "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 type-caption",
         riskPillClass[level],
+        showBackground && riskBgClass[level],
         className
       )}
     >
-      {riskIcon[level]}
+      {showIcon && riskIcon[level]}
       {riskLabel[level]}
     </span>
   );

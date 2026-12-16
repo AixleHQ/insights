@@ -14,6 +14,18 @@ class OrganizationAuditLog < ApplicationRecord
     connector.delete
     connector.test
     connector.sync
+    connector.regenerate_token
+    connector.reveal_token
+    connector.send_test
+    connector.disable
+    connector.enable
+    invoice.verify
+    aixle_flow_pairing_code_issued
+    aixle_flow_connected
+    aixle_flow_reconnected
+    aixle_flow_secret_rotated
+    aixle_flow_disconnected_by_partner
+    aixle_flow_revoked_by_owner
     notification_route.create
     notification_route.update
     notification_route.delete

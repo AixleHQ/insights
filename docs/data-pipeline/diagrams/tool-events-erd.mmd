@@ -1,0 +1,80 @@
+erDiagram
+    organizations ||--o{ tool_events : "owns (required)"
+    users |o--o{ tool_events : "actor (nullable)"
+    projects |o--o{ tool_events : "context"
+    repositories |o--o{ tool_events : "context (singular)"
+
+    tool_events ||--o| event_texts : "opt-in content"
+    tool_events ||--o{ audit_logs : "audited by"
+    tool_events ||--o| connector_event_dedup : "self-dedup key"
+    tool_events ||--|| metadata_keys : "closed jsonb set"
+    tool_events }o..o{ billing_line_items : "aggregated into (logical, not FK)"
+
+    tool_events {
+        uuid id PK "row identity, server-assigned | ex 5f1c0b6e-9a3d-4b2e-8c7a-1d2e3f4a5b6c"
+        timestamptz occurred_at PK "event time, part of PK | ex 2026-09-08T11:00:00Z"
+        uuid organization_id FK "owning org, required | ex 0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9"
+        uuid user_id FK "resolved actor, null for service keys | ex 1b2c3d4e-5f60-7182-93a4-b5c6d7e8f901"
+        uuid project_id FK "project association | ex 2c3d4e5f-6071-8293-a4b5-c6d7e8f90123"
+        uuid repository_id FK "primary repo, singular | ex 3d4e5f60-7182-93a4-b5c6-d7e8f9012345"
+        enum ingest_channel "channel that produced it, server-stamped | ex otlp"
+        string schema_version "contract version | ex v1"
+        string prompt_id "canonical dedup key, single per channel | ex prompt_9c1f2a"
+        enum principal_resolution "how user_id resolved | ex native"
+        enum tool_name "producing tool | ex claude_code"
+        enum event_type "what happened | ex api_request"
+        string model "normalized model id | ex claude-sonnet-4"
+        enum aggregation_level "raw or session rollup | ex conversation"
+        int tokens_in "base uncached input | ex 1200"
+        int tokens_out "output tokens | ex 340"
+        int tokens_total "convenience total | ex 1540"
+        int cache_read_tokens "served from cache | ex 800"
+        int cache_write_tokens "written to cache, single; 5m/1h reserved | ex 200"
+        int duration_ms "wall-clock ms | ex 4200"
+        numeric cost_usd "weight, not invoice | ex 0.0182"
+        enum cost_source "client or server_estimated | ex client"
+        jsonb metadata "closed set, see metadata_keys | ex see below"
+        timestamptz created_at "server ingest time | ex 2026-09-08T11:00:01Z"
+    }
+
+    metadata_keys {
+        string session_id "session/dialog id, basis for conversation grain | ex sess_abc123"
+        string parent_session_id "parent session for derivative events | ex sess_root_01"
+        string tool_use_id "id of a specific tool use | ex toolu_77"
+        string tool_name_inner "nested tool, sub-agent or MCP | ex mcp_search"
+        array request_ids "provider request ids, package channel | ex [req_a1, req_a2]"
+        array message_ids "message ids for Bedrock-to-package join | ex [msg_9]"
+        string external_id "provider-sync natural key | ex copilot:2024-06-24:vscode:python"
+        string identity_arn "AWS ARN principal signal, Bedrock only | ex arn:aws:iam::123:user/dev"
+        string risk_level "classification result | ex low"
+        number risk_score "numeric risk score | ex 0.12"
+        array risk_categories "matched categories | ex [secret_scan]"
+        boolean scannable "falls under server-side scanning | ex true"
+        string commit_hash "allowed on the wire | ex 9f8e7d6"
+        string branch_name "allowed on the wire | ex feature/AIX-754"
+        string commit_message "org policy raw/truncated/hashed | ex Add event contract"
+        string cost_model "pricing model applied | ex anthropic_rate_card"
+        string otel_event_name "original OTLP event.name, debug | ex gen_ai.request"
+    }
+
+    event_texts {
+        uuid tool_event_id PK "FK to tool_events | ex 5f1c0b6e-...-5b6c"
+        timestamptz occurred_at PK "matches event | ex 2026-09-08T11:00:00Z"
+        text user_text "opt-in only, never default | ex (captured prompt)"
+        text assistant_text "opt-in only, never default | ex (captured response)"
+    }
+
+    connector_event_dedup {
+        bigint id PK "dedup row id | ex 4821"
+        uuid organization_id "scope | ex 0a1b2c3d-...-e8f9"
+        string unique_key "per-source key name | ex external_id"
+        string unique_value "the natural key value | ex gen_or_5521"
+        uuid tool_event_id FK "the deduped event | ex 5f1c0b6e-...-5b6c"
+    }
+
+    billing_line_items {
+        uuid id PK "line item id | ex 7b8c9d0e-...-b3c4"
+        uuid organization_id FK "scope | ex 0a1b2c3d-...-e8f9"
+        string cost_source "billed or derived, NOT the event cost_source | ex derived"
+        jsonb token_breakdown "typed token types | ex input_uncached:1200"
+    }

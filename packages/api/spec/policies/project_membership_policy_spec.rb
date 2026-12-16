@@ -72,7 +72,29 @@ RSpec.describe ProjectMembershipPolicy, type: :policy do
         expect(policy(record, current_user: org_owner_user).apply(:create?)).to be true
       end
 
-      it "denies project row-owner who is not org owner" do
+      it "allows project row-owner who is not org owner" do
+        record = ProjectMembership.new(user: new_member, project: org_project, role: "member")
+        expect(policy(record, current_user: project_owner_user).apply(:create?)).to be true
+      end
+
+      it "denies project row-owner on another project" do
+        other_project = create(:project, organization: organization, owner: nil)
+        record = ProjectMembership.new(user: new_member, project: other_project, role: "member")
+        expect(policy(record, current_user: project_owner_user).apply(:create?)).to be false
+      end
+
+      it "denies project viewers and outsiders" do
+        viewer = create(:user)
+        create(:organization_membership, user: viewer, organization: organization)
+        create(:project_membership, user: viewer, project: org_project, role: "viewer")
+        record = ProjectMembership.new(user: new_member, project: org_project, role: "member")
+        expect(policy(record, current_user: viewer).apply(:create?)).to be false
+        expect(policy(record, current_user: outsider).apply(:create?)).to be false
+      end
+
+      it "denies an orphaned row-owner who left the organization" do
+        # delete (not destroy) skips the after_destroy cleanup, leaving the stale owner row.
+        OrganizationMembership.where(user: project_owner_user, organization: organization).delete_all
         record = ProjectMembership.new(user: new_member, project: org_project, role: "member")
         expect(policy(record, current_user: project_owner_user).apply(:create?)).to be false
       end
@@ -97,8 +119,14 @@ RSpec.describe ProjectMembershipPolicy, type: :policy do
         expect(policy(project_owner_membership, current_user: org_owner_user).apply(:update?)).to be true
       end
 
-      it "denies project row-owner who is not org owner" do
-        expect(policy(member_membership, current_user: project_owner_user).apply(:update?)).to be false
+      it "allows project row-owner who is not org owner" do
+        expect(policy(member_membership, current_user: project_owner_user).apply(:update?)).to be true
+      end
+
+      it "denies project row-owner on another project" do
+        other_project = create(:project, organization: organization, owner: nil)
+        other = create(:project_membership, user: member_user, project: other_project, role: "member")
+        expect(policy(other, current_user: project_owner_user).apply(:update?)).to be false
       end
 
       it "allows global admins" do
@@ -111,8 +139,18 @@ RSpec.describe ProjectMembershipPolicy, type: :policy do
         expect(policy(member_membership, current_user: org_owner_user).apply(:destroy?)).to be true
       end
 
-      it "denies project row-owner who is not org owner" do
-        expect(policy(member_membership, current_user: project_owner_user).apply(:destroy?)).to be false
+      it "allows project row-owner who is not org owner" do
+        expect(policy(member_membership, current_user: project_owner_user).apply(:destroy?)).to be true
+      end
+
+      it "denies project row-owner on another project" do
+        other_project = create(:project, organization: organization, owner: nil)
+        other = create(:project_membership, user: member_user, project: other_project, role: "member")
+        expect(policy(other, current_user: project_owner_user).apply(:destroy?)).to be false
+      end
+
+      it "denies project members" do
+        expect(policy(member_membership, current_user: member_user).apply(:destroy?)).to be false
       end
 
       it "allows global admins" do

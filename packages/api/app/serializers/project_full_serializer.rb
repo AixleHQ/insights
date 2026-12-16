@@ -58,14 +58,18 @@ class ProjectFullSerializer < ProjectSerializer
   class << self
     def build_source_control_summary(project)
       repositories_by_provider = project.repositories.includes(:organization_connector).group_by(&:provider)
+      linked_by_provider = project.linked_repositories.merge(ProjectRepository.secondary)
+                                  .includes(:organization_connector).group_by(&:provider)
       all_repo_ids = repositories_by_provider.values.flatten.map(&:id)
-      return [] if all_repo_ids.empty?
+      providers = (repositories_by_provider.keys + linked_by_provider.keys).uniq
+      return [] if providers.empty?
 
       events_scope = project.tool_events.where(repository_id: all_repo_ids)
       aggregates = source_control_event_aggregates(events_scope)
 
-      repositories_by_provider.map do |provider, repositories|
-        source_control_provider_row(provider, repositories, aggregates)
+      providers.map do |provider|
+        source_control_provider_row(provider, repositories_by_provider[provider] || [],
+                                    aggregates, linked_by_provider[provider] || [])
       end
     end
 
@@ -83,7 +87,7 @@ class ProjectFullSerializer < ProjectSerializer
       }
     end
 
-    def source_control_provider_row(provider, repositories, aggregates)
+    def source_control_provider_row(provider, repositories, aggregates, linked_repositories = [])
       counts = aggregates.fetch(:counts_by_repo_and_type)
       pipelines = aggregates.fetch(:pipeline_counts_by_repo_and_tool)
       max_at = aggregates.fetch(:max_occurred_at_by_repo)
@@ -97,6 +101,7 @@ class ProjectFullSerializer < ProjectSerializer
       {
         "provider" => provider,
         "repositoryCount" => repositories.size,
+        "linkedRepositoryCount" => linked_repositories.size,
         "commitCount" => commit_count,
         "reviewCount" => review_count,
         "pipelineCount" => pipeline_count,

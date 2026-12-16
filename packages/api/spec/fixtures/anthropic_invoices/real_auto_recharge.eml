@@ -1,0 +1,22 @@
+From: invoice+statements@mail.anthropic.com
+To: billing@example.test
+Subject: Your receipt from Anthropic, PBC #1000-0000-0003
+Date: Sun, 31 Aug 2026 22:00:00 +0000
+Message-ID: <real-auto-recharge@example.test>
+Authentication-Results: mx.example.test; dkim=pass header.i=@mail.anthropic.com; spf=pass; dmarc=pass
+Content-Type: text/plain; charset=UTF-8
+
+Receipt from Anthropic, PBC $950.63 Paid August 31, 2026
+
+invoice illustration Download invoice Download receipt
+
+Receipt number 1000-0000-0003
+Invoice number EXAMPLE2-0125
+Payment method Mastercard - 4242
+
+Receipt #1000-0000-0003
+
+Auto-recharge credits Qty 1 $950.63
+
+Total $950.63
+Amount paid $950.63

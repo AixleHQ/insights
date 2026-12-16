@@ -41,6 +41,15 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public;
 COMMENT ON EXTENSION pgcrypto IS 'cryptographic functions';
 
 --
+-- Name: aggregation_level; Type: TYPE; Schema: public; Owner: -
+--
+
+CREATE TYPE public.aggregation_level AS ENUM (
+    'raw',
+    'conversation'
+);
+
+--
 -- Name: connector_type; Type: TYPE; Schema: public; Owner: -
 --
 
@@ -56,7 +65,20 @@ CREATE TYPE public.connector_type AS ENUM (
     'gemini',
     'slack',
     'github_copilot',
-    'cursor'
+    'cursor',
+    'bedrock',
+    'otel',
+    'email_invoice',
+    'aixle_flow'
+);
+
+--
+-- Name: cost_source; Type: TYPE; Schema: public; Owner: -
+--
+
+CREATE TYPE public.cost_source AS ENUM (
+    'client',
+    'server_estimated'
 );
 
 --
@@ -88,7 +110,27 @@ CREATE TYPE public.event_type AS ENUM (
     'issue',
     'comment',
     'sprint',
-    'tool_use'
+    'tool_use',
+    'tool_decision',
+    'api_request',
+    'user_prompt',
+    'assistant_response',
+    'mcp_server_connection',
+    'plugin_loaded',
+    'hook_registered',
+    'subagent_completed',
+    'api_error',
+    'api_retries_exhausted',
+    'compaction',
+    'hook_execution_start',
+    'hook_execution_complete',
+    'retention_sweep',
+    'skill_activated',
+    'transport',
+    'startup_phase',
+    'turn_ttft',
+    'semantic_duplicate',
+    'model_routing'
 );
 
 --
@@ -100,6 +142,21 @@ CREATE TYPE public.hourly_aggregate_retention AS ENUM (
     '180_days',
     '365_days',
     '730_days'
+);
+
+--
+-- Name: ingest_channel; Type: TYPE; Schema: public; Owner: -
+--
+
+CREATE TYPE public.ingest_channel AS ENUM (
+    'package',
+    'mcp',
+    'otlp',
+    'provider_sync',
+    'webhook',
+    'cloudwatch',
+    'other',
+    'partner'
 );
 
 --
@@ -121,6 +178,16 @@ CREATE TYPE public.member_role AS ENUM (
     'owner',
     'member',
     'viewer'
+);
+
+--
+-- Name: principal_resolution; Type: TYPE; Schema: public; Owner: -
+--
+
+CREATE TYPE public.principal_resolution AS ENUM (
+    'native',
+    'inferred',
+    'unresolved'
 );
 
 --
@@ -183,7 +250,15 @@ CREATE TYPE public.tool_name AS ENUM (
     'linear',
     'github',
     'gitlab',
-    'bitbucket'
+    'bitbucket',
+    'bedrock_api',
+    'otel',
+    'codex',
+    'gemini_cli',
+    'kiro',
+    'grok',
+    'antigravity',
+    'copilot_cli'
 );
 
 --
@@ -236,7 +311,15 @@ CREATE TABLE timeseries.tool_events (
     metadata jsonb DEFAULT '{}'::jsonb,
     occurred_at timestamp with time zone NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    duration_ms integer
+    duration_ms integer,
+    cache_read_tokens integer DEFAULT 0,
+    cache_write_tokens integer DEFAULT 0,
+    ingest_channel public.ingest_channel NOT NULL,
+    schema_version text NOT NULL,
+    cost_source public.cost_source NOT NULL,
+    principal_resolution public.principal_resolution NOT NULL,
+    aggregation_level public.aggregation_level NOT NULL,
+    prompt_id text
 );
 
 --
@@ -254,7 +337,9 @@ CREATE VIEW _timescaledb_internal._direct_view_3 AS
     sum(tokens_in) AS total_tokens_in,
     sum(tokens_out) AS total_tokens_out,
     sum(tokens_total) AS total_tokens,
-    sum(cost_usd) AS total_cost
+    sum(cost_usd) AS total_cost,
+    sum(cache_read_tokens) AS total_cache_read_tokens,
+    sum(cache_write_tokens) AS total_cache_write_tokens
    FROM timeseries.tool_events
   GROUP BY (public.time_bucket('01:00:00'::interval, occurred_at)), organization_id, user_id, project_id, tool_name, event_type;
 
@@ -273,9 +358,32 @@ CREATE VIEW _timescaledb_internal._direct_view_4 AS
     sum(tokens_in) AS total_tokens_in,
     sum(tokens_out) AS total_tokens_out,
     sum(tokens_total) AS total_tokens,
-    sum(cost_usd) AS total_cost
+    sum(cost_usd) AS total_cost,
+    sum(cache_read_tokens) AS total_cache_read_tokens,
+    sum(cache_write_tokens) AS total_cache_write_tokens
    FROM timeseries.tool_events
   GROUP BY (public.time_bucket('1 day'::interval, occurred_at)), organization_id, user_id, project_id, tool_name, event_type;
+
+--
+-- Name: _materialized_hypertable_2; Type: TABLE; Schema: _timescaledb_internal; Owner: -
+--
+
+CREATE TABLE _timescaledb_internal._materialized_hypertable_2 (
+    bucket timestamp with time zone NOT NULL,
+    organization_id uuid,
+    user_id uuid,
+    project_id uuid,
+    tool_name public.tool_name,
+    event_type public.event_type,
+    event_count bigint,
+    total_tokens_in bigint,
+    total_tokens_out bigint,
+    total_tokens bigint,
+    total_cost numeric,
+    total_cache_read_tokens bigint,
+    total_cache_write_tokens bigint
+);
+
 --
 -- Name: _materialized_hypertable_3; Type: TABLE; Schema: _timescaledb_internal; Owner: -
 --
@@ -291,8 +399,11 @@ CREATE TABLE _timescaledb_internal._materialized_hypertable_3 (
     total_tokens_in bigint,
     total_tokens_out bigint,
     total_tokens bigint,
-    total_cost numeric
+    total_cost numeric,
+    total_cache_read_tokens bigint,
+    total_cache_write_tokens bigint
 );
+
 --
 -- Name: _materialized_hypertable_4; Type: TABLE; Schema: _timescaledb_internal; Owner: -
 --
@@ -310,6 +421,7 @@ CREATE TABLE _timescaledb_internal._materialized_hypertable_4 (
     total_tokens bigint,
     total_cost numeric
 );
+
 --
 -- Name: _partial_view_3; Type: VIEW; Schema: _timescaledb_internal; Owner: -
 --
@@ -325,7 +437,9 @@ CREATE VIEW _timescaledb_internal._partial_view_3 AS
     sum(tokens_in) AS total_tokens_in,
     sum(tokens_out) AS total_tokens_out,
     sum(tokens_total) AS total_tokens,
-    sum(cost_usd) AS total_cost
+    sum(cost_usd) AS total_cost,
+    sum(cache_read_tokens) AS total_cache_read_tokens,
+    sum(cache_write_tokens) AS total_cache_write_tokens
    FROM timeseries.tool_events
   GROUP BY (public.time_bucket('01:00:00'::interval, occurred_at)), organization_id, user_id, project_id, tool_name, event_type;
 
@@ -344,9 +458,25 @@ CREATE VIEW _timescaledb_internal._partial_view_4 AS
     sum(tokens_in) AS total_tokens_in,
     sum(tokens_out) AS total_tokens_out,
     sum(tokens_total) AS total_tokens,
-    sum(cost_usd) AS total_cost
+    sum(cost_usd) AS total_cost,
+    sum(cache_read_tokens) AS total_cache_read_tokens,
+    sum(cache_write_tokens) AS total_cache_write_tokens
    FROM timeseries.tool_events
   GROUP BY (public.time_bucket('1 day'::interval, occurred_at)), organization_id, user_id, project_id, tool_name, event_type;
+
+--
+-- Name: action_mailbox_inbound_emails; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.action_mailbox_inbound_emails (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    status integer DEFAULT 0 NOT NULL,
+    message_id character varying NOT NULL,
+    message_checksum character varying NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
 --
 -- Name: active_storage_attachments; Type: TABLE; Schema: public; Owner: -
 --
@@ -522,6 +652,74 @@ CREATE TABLE public.audit_logs (
 );
 
 --
+-- Name: bedrock_subproduct_mappings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.bedrock_subproduct_mappings (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    organization_connector_id uuid NOT NULL,
+    subproduct character varying NOT NULL,
+    project_id uuid NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+--
+-- Name: billing_anomalies; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.billing_anomalies (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    organization_id uuid NOT NULL,
+    kind character varying NOT NULL,
+    scope_type character varying NOT NULL,
+    scope_id character varying,
+    detail jsonb DEFAULT '{}'::jsonb NOT NULL,
+    cost_usd numeric(14,6),
+    severity character varying DEFAULT 'warn'::character varying NOT NULL,
+    status character varying DEFAULT 'active'::character varying NOT NULL,
+    detected_at timestamp(6) without time zone NOT NULL,
+    resolved_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+--
+-- Name: billing_line_items; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.billing_line_items (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    organization_id uuid NOT NULL,
+    organization_connector_id uuid,
+    user_id uuid,
+    project_id uuid,
+    provider character varying NOT NULL,
+    billing_model character varying NOT NULL,
+    period_grain character varying NOT NULL,
+    period_start date NOT NULL,
+    period_end date NOT NULL,
+    model character varying,
+    subproduct character varying,
+    cost_usd numeric(14,6) DEFAULT 0.0 NOT NULL,
+    cost_source character varying NOT NULL,
+    estimated_cost_usd numeric(14,6),
+    variance_usd numeric(14,6),
+    variance_pct numeric(14,6),
+    native_amount numeric(14,6),
+    native_unit character varying,
+    tokens_in bigint,
+    tokens_out bigint,
+    quantity integer,
+    metadata jsonb DEFAULT '{}'::jsonb NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    cache_read_tokens bigint,
+    cache_write_tokens bigint,
+    token_breakdown jsonb DEFAULT '{}'::jsonb NOT NULL
+);
+
+--
 -- Name: connector_event_dedup; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -566,7 +764,7 @@ CREATE TABLE public.connector_health_snapshots (
     snapshotted_at timestamp(6) without time zone NOT NULL,
     created_at timestamp(6) without time zone NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
-    CONSTRAINT connector_health_snapshots_status_check CHECK (((status)::text = ANY ((ARRAY['success'::character varying, 'failure'::character varying])::text[])))
+    CONSTRAINT connector_health_snapshots_status_check CHECK (((status)::text = ANY (ARRAY[('success'::character varying)::text, ('failure'::character varying)::text])))
 );
 
 --
@@ -584,6 +782,39 @@ CREATE TABLE public.export_records (
     row_count integer,
     file_size_bytes integer,
     expires_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+--
+-- Name: flow_deployments; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.flow_deployments (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    name character varying NOT NULL,
+    kind character varying DEFAULT 'hosted'::character varying NOT NULL,
+    secret_hash character varying NOT NULL,
+    previous_secret_hash character varying,
+    previous_secret_expires_at timestamp(6) without time zone,
+    disabled_at timestamp(6) without time zone,
+    last_claim_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+--
+-- Name: flow_pairing_codes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.flow_pairing_codes (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    organization_id uuid NOT NULL,
+    code_hash character varying NOT NULL,
+    issued_by_user_id uuid,
+    expires_at timestamp(6) without time zone NOT NULL,
+    redeemed_at timestamp(6) without time zone,
+    redeemed_by_flow_deployment_id uuid,
     created_at timestamp(6) without time zone NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL
 );
@@ -736,7 +967,8 @@ CREATE TABLE public.organization_connectors (
     connector_scope character varying DEFAULT 'org'::character varying NOT NULL,
     activity_sync_started_at timestamp(6) without time zone,
     label character varying,
-    testing_started_at timestamp(6) without time zone
+    testing_started_at timestamp(6) without time zone,
+    token_hash character varying
 );
 
 --
@@ -749,7 +981,8 @@ CREATE TABLE public.organization_memberships (
     organization_id uuid NOT NULL,
     role public.member_role DEFAULT 'member'::public.member_role NOT NULL,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    welcomed_at timestamp(6) without time zone
 );
 
 --
@@ -793,7 +1026,7 @@ CREATE TABLE public.organization_settings (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     organization_id uuid NOT NULL,
     key character varying NOT NULL,
-    value jsonb DEFAULT '{}'::jsonb,
+    value jsonb DEFAULT '{}'::jsonb NOT NULL,
     created_at timestamp(6) without time zone NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL
 );
@@ -809,7 +1042,11 @@ CREATE TABLE public.organizations (
     description character varying,
     is_active boolean DEFAULT true NOT NULL,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    attribution_requested_at timestamp(6) without time zone,
+    attribution_started_at timestamp(6) without time zone,
+    attribution_finished_at timestamp(6) without time zone,
+    attribution_last_result jsonb
 );
 
 --
@@ -873,6 +1110,19 @@ CREATE TABLE public.project_memberships (
 );
 
 --
+-- Name: project_repositories; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.project_repositories (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    project_id uuid NOT NULL,
+    repository_id uuid NOT NULL,
+    is_primary boolean DEFAULT false NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+--
 -- Name: project_retention_policies; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -925,14 +1175,50 @@ CREATE TABLE public.projects (
 );
 
 --
+-- Name: provider_invoices; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.provider_invoices (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    organization_id uuid NOT NULL,
+    organization_connector_id uuid,
+    provider character varying DEFAULT 'anthropic'::character varying NOT NULL,
+    message_id character varying NOT NULL,
+    from_address character varying,
+    subject character varying,
+    received_at timestamp(6) without time zone NOT NULL,
+    raw_status character varying DEFAULT 'received'::character varying NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    source character varying DEFAULT 'inbound'::character varying NOT NULL,
+    dkim_pass boolean,
+    spf_pass boolean,
+    dmarc_pass boolean,
+    trust character varying DEFAULT 'unverified'::character varying NOT NULL,
+    raw_key character varying,
+    invoice_number character varying,
+    vendor_account_id character varying,
+    currency character varying,
+    subtotal numeric(14,2),
+    tax numeric(14,2),
+    total numeric(14,2),
+    amount_paid numeric(14,2),
+    parsed_lines jsonb DEFAULT '[]'::jsonb NOT NULL,
+    parse_status character varying DEFAULT 'unparsed'::character varying NOT NULL,
+    manually_verified_at timestamp(6) without time zone,
+    manually_verified_by_id uuid,
+    invoiced_at timestamp(6) without time zone
+);
+
+--
 -- Name: repositories; Type: TABLE; Schema: public; Owner: -
 --
 
 CREATE TABLE public.repositories (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     project_id uuid,
-    organization_connector_id uuid NOT NULL,
-    external_id character varying NOT NULL,
+    organization_connector_id uuid,
+    external_id character varying,
     name character varying NOT NULL,
     full_name character varying NOT NULL,
     url character varying,
@@ -943,7 +1229,10 @@ CREATE TABLE public.repositories (
     updated_at timestamp(6) without time zone NOT NULL,
     description text,
     clone_url character varying,
-    html_url character varying
+    html_url character varying,
+    git_remote_url character varying,
+    organization_id uuid,
+    owner_id uuid
 );
 
 --
@@ -1047,7 +1336,8 @@ CREATE TABLE public.user_personal_settings (
     theme character varying,
     timezone character varying,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    monthly_budget_cents integer
 );
 
 --
@@ -1149,8 +1439,10 @@ CREATE VIEW timeseries.daily_token_usage AS
     total_tokens_in,
     total_tokens_out,
     total_tokens,
-    total_cost
-   FROM _timescaledb_internal._materialized_hypertable_4;
+    total_cost,
+    total_cache_read_tokens,
+    total_cache_write_tokens
+   FROM _timescaledb_internal._materialized_hypertable_3;
 
 --
 -- Name: event_texts; Type: TABLE; Schema: timeseries; Owner: -
@@ -1181,8 +1473,11 @@ CREATE VIEW timeseries.hourly_token_usage AS
     total_tokens_in,
     total_tokens_out,
     total_tokens,
-    total_cost
-   FROM _timescaledb_internal._materialized_hypertable_3;
+    total_cost,
+    total_cache_read_tokens,
+    total_cache_write_tokens
+   FROM _timescaledb_internal._materialized_hypertable_2;
+
 --
 -- Name: active_storage_attachments id; Type: DEFAULT; Schema: public; Owner: -
 --
@@ -1218,6 +1513,14 @@ ALTER TABLE ONLY public.connector_event_dedup ALTER COLUMN id SET DEFAULT nextva
 --
 
 ALTER TABLE ONLY public.retention_purge_logs ALTER COLUMN id SET DEFAULT nextval('public.retention_purge_logs_id_seq'::regclass);
+
+--
+-- Name: action_mailbox_inbound_emails action_mailbox_inbound_emails_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.action_mailbox_inbound_emails
+    ADD CONSTRAINT action_mailbox_inbound_emails_pkey PRIMARY KEY (id);
+
 --
 -- Name: active_storage_attachments active_storage_attachments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
@@ -1268,6 +1571,27 @@ ALTER TABLE ONLY public.audit_logs
     ADD CONSTRAINT audit_logs_pkey PRIMARY KEY (id);
 
 --
+-- Name: bedrock_subproduct_mappings bedrock_subproduct_mappings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bedrock_subproduct_mappings
+    ADD CONSTRAINT bedrock_subproduct_mappings_pkey PRIMARY KEY (id);
+
+--
+-- Name: billing_anomalies billing_anomalies_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.billing_anomalies
+    ADD CONSTRAINT billing_anomalies_pkey PRIMARY KEY (id);
+
+--
+-- Name: billing_line_items billing_line_items_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.billing_line_items
+    ADD CONSTRAINT billing_line_items_pkey PRIMARY KEY (id);
+
+--
 -- Name: connector_event_dedup connector_event_dedup_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1287,6 +1611,20 @@ ALTER TABLE ONLY public.connector_health_snapshots
 
 ALTER TABLE ONLY public.export_records
     ADD CONSTRAINT export_records_pkey PRIMARY KEY (id);
+
+--
+-- Name: flow_deployments flow_deployments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.flow_deployments
+    ADD CONSTRAINT flow_deployments_pkey PRIMARY KEY (id);
+
+--
+-- Name: flow_pairing_codes flow_pairing_codes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.flow_pairing_codes
+    ADD CONSTRAINT flow_pairing_codes_pkey PRIMARY KEY (id);
 
 --
 -- Name: invitations invitations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -1394,6 +1732,13 @@ ALTER TABLE ONLY public.project_memberships
     ADD CONSTRAINT project_memberships_pkey PRIMARY KEY (id);
 
 --
+-- Name: project_repositories project_repositories_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_repositories
+    ADD CONSTRAINT project_repositories_pkey PRIMARY KEY (id);
+
+--
 -- Name: project_retention_policies project_retention_policies_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1413,6 +1758,13 @@ ALTER TABLE ONLY public.project_settings
 
 ALTER TABLE ONLY public.projects
     ADD CONSTRAINT projects_pkey PRIMARY KEY (id);
+
+--
+-- Name: provider_invoices provider_invoices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.provider_invoices
+    ADD CONSTRAINT provider_invoices_pkey PRIMARY KEY (id);
 
 --
 -- Name: repositories repositories_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -1504,6 +1856,7 @@ ALTER TABLE ONLY timeseries.event_texts
 
 ALTER TABLE ONLY timeseries.tool_events
     ADD CONSTRAINT tool_events_pkey PRIMARY KEY (id, occurred_at);
+
 --
 -- Name: _materialized_hypertable_3_bucket_idx; Type: INDEX; Schema: _timescaledb_internal; Owner: -
 --
@@ -1575,6 +1928,13 @@ CREATE INDEX _materialized_hypertable_4_tool_name_bucket_idx ON _timescaledb_int
 --
 
 CREATE INDEX _materialized_hypertable_4_user_id_bucket_idx ON _timescaledb_internal._materialized_hypertable_4 USING btree (user_id, bucket DESC);
+
+--
+-- Name: idx_bedrock_subproduct_mappings_on_connector_and_subproduct; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_bedrock_subproduct_mappings_on_connector_and_subproduct ON public.bedrock_subproduct_mappings USING btree (organization_connector_id, subproduct);
+
 --
 -- Name: idx_connector_event_dedup_event_id; Type: INDEX; Schema: public; Owner: -
 --
@@ -1612,10 +1972,22 @@ CREATE INDEX idx_on_organization_connector_id_created_at_49b9e3dabf ON public.we
 CREATE INDEX idx_on_organization_connector_id_snapshotted_at_80163c96c9 ON public.connector_health_snapshots USING btree (organization_connector_id, snapshotted_at);
 
 --
+-- Name: idx_on_organization_connector_id_source_a5571433d0; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_on_organization_connector_id_source_a5571433d0 ON public.provider_invoices USING btree (organization_connector_id, source);
+
+--
 -- Name: idx_on_organization_connector_id_status_35942419d4; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX idx_on_organization_connector_id_status_35942419d4 ON public.webhook_deliveries USING btree (organization_connector_id, status);
+
+--
+-- Name: idx_org_connectors_aixle_flow_company; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_org_connectors_aixle_flow_company ON public.organization_connectors USING btree (((config ->> 'flow_deployment_id'::text)), ((config ->> 'flow_company_id'::text))) WHERE ((connector_type = 'aixle_flow'::public.connector_type) AND ((status)::text <> 'disconnected'::text));
 
 --
 -- Name: idx_org_connectors_oauth_dedup; Type: INDEX; Schema: public; Owner: -
@@ -1627,13 +1999,19 @@ CREATE UNIQUE INDEX idx_org_connectors_oauth_dedup ON public.organization_connec
 -- Name: idx_org_connectors_single_instance; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX idx_org_connectors_single_instance ON public.organization_connectors USING btree (organization_id, connector_type) WHERE (connector_type <> ALL (ARRAY['github'::public.connector_type, 'gitlab'::public.connector_type, 'bitbucket'::public.connector_type, 'jira'::public.connector_type, 'linear'::public.connector_type, 'openrouter'::public.connector_type, 'openai'::public.connector_type]));
+CREATE UNIQUE INDEX idx_org_connectors_single_instance ON public.organization_connectors USING btree (organization_id, connector_type) WHERE (connector_type <> ALL (ARRAY['github'::public.connector_type, 'gitlab'::public.connector_type, 'bitbucket'::public.connector_type, 'jira'::public.connector_type, 'linear'::public.connector_type, 'openrouter'::public.connector_type, 'openai'::public.connector_type, 'aixle_flow'::public.connector_type]));
 
 --
 -- Name: idx_organization_connectors_key_hash; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX idx_organization_connectors_key_hash ON public.organization_connectors USING btree (key_hash) WHERE (key_hash IS NOT NULL);
+
+--
+-- Name: idx_organization_connectors_token_hash; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_organization_connectors_token_hash ON public.organization_connectors USING btree (token_hash) WHERE (token_hash IS NOT NULL);
 
 --
 -- Name: idx_organization_connectors_webhook_token; Type: INDEX; Schema: public; Owner: -
@@ -1648,16 +2026,28 @@ CREATE UNIQUE INDEX idx_organization_connectors_webhook_token ON public.organiza
 CREATE UNIQUE INDEX idx_project_connectors_single_instance ON public.project_connectors USING btree (project_id, connector_type) WHERE (connector_type <> 'slack'::public.connector_type);
 
 --
+-- Name: idx_provider_invoices_natural_key; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_provider_invoices_natural_key ON public.provider_invoices USING btree (organization_id, vendor_account_id, invoice_number) WHERE (invoice_number IS NOT NULL);
+
+--
 -- Name: idx_repositories_connector_external; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX idx_repositories_connector_external ON public.repositories USING btree (organization_connector_id, external_id);
+CREATE UNIQUE INDEX idx_repositories_connector_external ON public.repositories USING btree (organization_connector_id, external_id) WHERE ((organization_connector_id IS NOT NULL) AND (external_id IS NOT NULL));
 
 --
 -- Name: idx_user_tool_accounts_membership_tool; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE UNIQUE INDEX idx_user_tool_accounts_membership_tool ON public.user_tool_accounts USING btree (organization_membership_id, tool_name);
+
+--
+-- Name: index_action_mailbox_inbound_emails_uniqueness; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_action_mailbox_inbound_emails_uniqueness ON public.action_mailbox_inbound_emails USING btree (message_id, message_checksum);
 
 --
 -- Name: index_active_storage_attachments_on_blob_id; Type: INDEX; Schema: public; Owner: -
@@ -1756,6 +2146,90 @@ CREATE INDEX index_audit_logs_on_temporal_workflow_id ON public.audit_logs USING
 CREATE INDEX index_audit_logs_on_tool_event_id ON public.audit_logs USING btree (tool_event_id);
 
 --
+-- Name: index_audit_logs_on_tool_event_id_risky; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_audit_logs_on_tool_event_id_risky ON public.audit_logs USING btree (tool_event_id) WHERE (risk_level <> 'none'::public.risk_level);
+
+--
+-- Name: index_bedrock_subproduct_mappings_on_organization_connector_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_bedrock_subproduct_mappings_on_organization_connector_id ON public.bedrock_subproduct_mappings USING btree (organization_connector_id);
+
+--
+-- Name: index_bedrock_subproduct_mappings_on_project_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_bedrock_subproduct_mappings_on_project_id ON public.bedrock_subproduct_mappings USING btree (project_id);
+
+--
+-- Name: index_billing_anomalies_active_dedup; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_billing_anomalies_active_dedup ON public.billing_anomalies USING btree (organization_id, kind, scope_type, COALESCE(scope_id, ''::character varying)) WHERE ((status)::text = 'active'::text);
+
+--
+-- Name: index_billing_anomalies_on_organization_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_billing_anomalies_on_organization_id ON public.billing_anomalies USING btree (organization_id);
+
+--
+-- Name: index_billing_anomalies_on_organization_id_and_kind; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_billing_anomalies_on_organization_id_and_kind ON public.billing_anomalies USING btree (organization_id, kind);
+
+--
+-- Name: index_billing_anomalies_on_organization_id_and_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_billing_anomalies_on_organization_id_and_status ON public.billing_anomalies USING btree (organization_id, status);
+
+--
+-- Name: index_billing_line_items_idempotency; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_billing_line_items_idempotency ON public.billing_line_items USING btree (organization_id, COALESCE((organization_connector_id)::text, ''::text), provider, billing_model, COALESCE(model, subproduct, ''::character varying), period_start, COALESCE((user_id)::text, ''::text), COALESCE((project_id)::text, ''::text));
+
+--
+-- Name: index_billing_line_items_on_org_and_period; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_billing_line_items_on_org_and_period ON public.billing_line_items USING btree (organization_id, period_start);
+
+--
+-- Name: index_billing_line_items_on_org_provider_model; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_billing_line_items_on_org_provider_model ON public.billing_line_items USING btree (organization_id, provider, billing_model);
+
+--
+-- Name: index_billing_line_items_on_organization_connector_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_billing_line_items_on_organization_connector_id ON public.billing_line_items USING btree (organization_connector_id);
+
+--
+-- Name: index_billing_line_items_on_organization_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_billing_line_items_on_organization_id ON public.billing_line_items USING btree (organization_id);
+
+--
+-- Name: index_billing_line_items_on_project_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_billing_line_items_on_project_id ON public.billing_line_items USING btree (project_id);
+
+--
+-- Name: index_billing_line_items_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_billing_line_items_on_user_id ON public.billing_line_items USING btree (user_id);
+
+--
 -- Name: index_connector_health_snapshots_on_organization_connector_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -1790,6 +2264,30 @@ CREATE INDEX index_export_records_on_organization_id_and_created_at ON public.ex
 --
 
 CREATE INDEX index_export_records_on_status ON public.export_records USING btree (status);
+
+--
+-- Name: index_flow_pairing_codes_on_code_hash; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_flow_pairing_codes_on_code_hash ON public.flow_pairing_codes USING btree (code_hash);
+
+--
+-- Name: index_flow_pairing_codes_on_issued_by_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_flow_pairing_codes_on_issued_by_user_id ON public.flow_pairing_codes USING btree (issued_by_user_id);
+
+--
+-- Name: index_flow_pairing_codes_on_organization_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_flow_pairing_codes_on_organization_id ON public.flow_pairing_codes USING btree (organization_id);
+
+--
+-- Name: index_flow_pairing_codes_on_redeemed_by_flow_deployment_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_flow_pairing_codes_on_redeemed_by_flow_deployment_id ON public.flow_pairing_codes USING btree (redeemed_by_flow_deployment_id);
 
 --
 -- Name: index_invitations_on_invited_by_id; Type: INDEX; Schema: public; Owner: -
@@ -2092,6 +2590,30 @@ CREATE INDEX index_project_memberships_on_user_id ON public.project_memberships 
 CREATE UNIQUE INDEX index_project_memberships_on_user_id_and_project_id ON public.project_memberships USING btree (user_id, project_id);
 
 --
+-- Name: index_project_repositories_on_primary_repository; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_project_repositories_on_primary_repository ON public.project_repositories USING btree (repository_id) WHERE is_primary;
+
+--
+-- Name: index_project_repositories_on_project_and_repository; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_project_repositories_on_project_and_repository ON public.project_repositories USING btree (project_id, repository_id);
+
+--
+-- Name: index_project_repositories_on_project_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_project_repositories_on_project_id ON public.project_repositories USING btree (project_id);
+
+--
+-- Name: index_project_repositories_on_repository_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_project_repositories_on_repository_id ON public.project_repositories USING btree (repository_id);
+
+--
 -- Name: index_project_retention_policies_on_project_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -2158,10 +2680,76 @@ CREATE INDEX index_projects_on_owner_id ON public.projects USING btree (owner_id
 CREATE UNIQUE INDEX index_projects_on_owner_id_and_slug ON public.projects USING btree (owner_id, slug) WHERE (owner_id IS NOT NULL);
 
 --
+-- Name: index_provider_invoices_on_manually_verified_by_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_provider_invoices_on_manually_verified_by_id ON public.provider_invoices USING btree (manually_verified_by_id);
+
+--
+-- Name: index_provider_invoices_on_org_and_message_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_provider_invoices_on_org_and_message_id ON public.provider_invoices USING btree (organization_id, message_id);
+
+--
+-- Name: index_provider_invoices_on_organization_connector_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_provider_invoices_on_organization_connector_id ON public.provider_invoices USING btree (organization_connector_id);
+
+--
+-- Name: index_provider_invoices_on_organization_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_provider_invoices_on_organization_id ON public.provider_invoices USING btree (organization_id);
+
+--
+-- Name: index_provider_invoices_on_organization_id_and_invoiced_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_provider_invoices_on_organization_id_and_invoiced_at ON public.provider_invoices USING btree (organization_id, invoiced_at);
+
+--
+-- Name: index_provider_invoices_on_parse_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_provider_invoices_on_parse_status ON public.provider_invoices USING btree (parse_status);
+
+--
+-- Name: index_provider_invoices_on_trust; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_provider_invoices_on_trust ON public.provider_invoices USING btree (trust);
+
+--
+-- Name: index_repositories_on_org_and_git_remote_url; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_repositories_on_org_and_git_remote_url ON public.repositories USING btree (organization_id, git_remote_url) WHERE ((organization_id IS NOT NULL) AND (git_remote_url IS NOT NULL));
+
+--
 -- Name: index_repositories_on_organization_connector_id; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX index_repositories_on_organization_connector_id ON public.repositories USING btree (organization_connector_id);
+
+--
+-- Name: index_repositories_on_organization_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_repositories_on_organization_id ON public.repositories USING btree (organization_id);
+
+--
+-- Name: index_repositories_on_owner_and_git_remote_url; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_repositories_on_owner_and_git_remote_url ON public.repositories USING btree (owner_id, git_remote_url) WHERE ((owner_id IS NOT NULL) AND (git_remote_url IS NOT NULL));
+
+--
+-- Name: index_repositories_on_owner_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_repositories_on_owner_id ON public.repositories USING btree (owner_id);
 
 --
 -- Name: index_repositories_on_project_id; Type: INDEX; Schema: public; Owner: -
@@ -2314,6 +2902,12 @@ CREATE INDEX idx_event_texts_tool_event_id ON timeseries.event_texts USING btree
 CREATE INDEX idx_tool_events_external_id ON timeseries.tool_events USING btree (organization_id, ((metadata ->> 'external_id'::text))) WHERE ((metadata ->> 'external_id'::text) IS NOT NULL);
 
 --
+-- Name: idx_tool_events_org_channel_occurred; Type: INDEX; Schema: timeseries; Owner: -
+--
+
+CREATE INDEX idx_tool_events_org_channel_occurred ON timeseries.tool_events USING btree (organization_id, ingest_channel, occurred_at DESC);
+
+--
 -- Name: idx_tool_events_org_cost_occurred; Type: INDEX; Schema: timeseries; Owner: -
 --
 
@@ -2324,6 +2918,12 @@ CREATE INDEX idx_tool_events_org_cost_occurred ON timeseries.tool_events USING b
 --
 
 CREATE INDEX idx_tool_events_org_occurred ON timeseries.tool_events USING btree (organization_id, occurred_at DESC);
+
+--
+-- Name: idx_tool_events_org_prompt_id; Type: INDEX; Schema: timeseries; Owner: -
+--
+
+CREATE INDEX idx_tool_events_org_prompt_id ON timeseries.tool_events USING btree (organization_id, prompt_id) WHERE (prompt_id IS NOT NULL);
 
 --
 -- Name: idx_tool_events_org_tokens_in_occurred; Type: INDEX; Schema: timeseries; Owner: -
@@ -2348,6 +2948,12 @@ CREATE INDEX idx_tool_events_org_user_occurred ON timeseries.tool_events USING b
 --
 
 CREATE INDEX idx_tool_events_project_occurred ON timeseries.tool_events USING btree (project_id, occurred_at DESC);
+
+--
+-- Name: idx_tool_events_repository_occurred; Type: INDEX; Schema: timeseries; Owner: -
+--
+
+CREATE INDEX idx_tool_events_repository_occurred ON timeseries.tool_events USING btree (repository_id, occurred_at DESC) WHERE (repository_id IS NOT NULL);
 
 --
 -- Name: idx_tool_events_session_id; Type: INDEX; Schema: timeseries; Owner: -
@@ -2384,6 +2990,7 @@ CREATE INDEX tool_events_occurred_at_idx ON timeseries.tool_events USING btree (
 --
 
 CREATE TRIGGER retention_purge_logs_append_only BEFORE DELETE OR UPDATE ON public.retention_purge_logs FOR EACH ROW EXECUTE FUNCTION public.prevent_retention_purge_log_mutation();
+
 --
 -- Name: project_memberships fk_project_memberships_created_by_id; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
@@ -2397,6 +3004,13 @@ ALTER TABLE ONLY public.project_memberships
 
 ALTER TABLE ONLY public.webhook_deliveries
     ADD CONSTRAINT fk_rails_0afb2cd61a FOREIGN KEY (organization_connector_id) REFERENCES public.organization_connectors(id);
+
+--
+-- Name: repositories fk_rails_0b2b275277; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.repositories
+    ADD CONSTRAINT fk_rails_0b2b275277 FOREIGN KEY (owner_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 --
 -- Name: invitations fk_rails_0fe4c14f0e; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -2418,6 +3032,13 @@ ALTER TABLE ONLY public.audit_logs
 
 ALTER TABLE ONLY public.organization_provider_settings
     ADD CONSTRAINT fk_rails_167d6eba5a FOREIGN KEY (organization_id) REFERENCES public.organizations(id);
+
+--
+-- Name: project_repositories fk_rails_188f70d7bd; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_repositories
+    ADD CONSTRAINT fk_rails_188f70d7bd FOREIGN KEY (repository_id) REFERENCES public.repositories(id) ON DELETE CASCADE;
 
 --
 -- Name: project_memberships fk_rails_18b611e244; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -2462,6 +3083,27 @@ ALTER TABLE ONLY public.notifications
     ADD CONSTRAINT fk_rails_394d9847aa FOREIGN KEY (organization_id) REFERENCES public.organizations(id);
 
 --
+-- Name: bedrock_subproduct_mappings fk_rails_3d641a3f27; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bedrock_subproduct_mappings
+    ADD CONSTRAINT fk_rails_3d641a3f27 FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: flow_pairing_codes fk_rails_4307ebea30; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.flow_pairing_codes
+    ADD CONSTRAINT fk_rails_4307ebea30 FOREIGN KEY (issued_by_user_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+--
+-- Name: provider_invoices fk_rails_4a3c366387; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.provider_invoices
+    ADD CONSTRAINT fk_rails_4a3c366387 FOREIGN KEY (organization_connector_id) REFERENCES public.organization_connectors(id) ON DELETE SET NULL;
+
+--
 -- Name: issues fk_rails_4b8ef071a8; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -2504,6 +3146,13 @@ ALTER TABLE ONLY public.organization_audit_logs
     ADD CONSTRAINT fk_rails_6b6833732b FOREIGN KEY (organization_id) REFERENCES public.organizations(id);
 
 --
+-- Name: billing_line_items fk_rails_6c4a984854; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.billing_line_items
+    ADD CONSTRAINT fk_rails_6c4a984854 FOREIGN KEY (organization_id) REFERENCES public.organizations(id);
+
+--
 -- Name: retention_purge_logs fk_rails_6cfbc838f7; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -2544,6 +3193,20 @@ ALTER TABLE ONLY public.user_project_favorites
 
 ALTER TABLE ONLY public.user_project_favorites
     ADD CONSTRAINT fk_rails_770491029a FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+--
+-- Name: project_repositories fk_rails_7a810d4121; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_repositories
+    ADD CONSTRAINT fk_rails_7a810d4121 FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: flow_pairing_codes fk_rails_7c8e7380e2; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.flow_pairing_codes
+    ADD CONSTRAINT fk_rails_7c8e7380e2 FOREIGN KEY (redeemed_by_flow_deployment_id) REFERENCES public.flow_deployments(id);
 
 --
 -- Name: organization_connectors fk_rails_7f3b48aa2e; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -2609,11 +3272,39 @@ ALTER TABLE ONLY public.organization_audit_logs
     ADD CONSTRAINT fk_rails_8d2e99ef05 FOREIGN KEY (actor_id) REFERENCES public.users(id);
 
 --
+-- Name: billing_line_items fk_rails_8dc5456ee9; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.billing_line_items
+    ADD CONSTRAINT fk_rails_8dc5456ee9 FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+--
+-- Name: bedrock_subproduct_mappings fk_rails_926e7b7ea9; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bedrock_subproduct_mappings
+    ADD CONSTRAINT fk_rails_926e7b7ea9 FOREIGN KEY (organization_connector_id) REFERENCES public.organization_connectors(id);
+
+--
 -- Name: repositories fk_rails_92dbde9f4f; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.repositories
     ADD CONSTRAINT fk_rails_92dbde9f4f FOREIGN KEY (organization_connector_id) REFERENCES public.organization_connectors(id);
+
+--
+-- Name: provider_invoices fk_rails_968c8f1e23; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.provider_invoices
+    ADD CONSTRAINT fk_rails_968c8f1e23 FOREIGN KEY (manually_verified_by_id) REFERENCES public.users(id);
+
+--
+-- Name: billing_line_items fk_rails_9769255e3e; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.billing_line_items
+    ADD CONSTRAINT fk_rails_9769255e3e FOREIGN KEY (organization_connector_id) REFERENCES public.organization_connectors(id);
 
 --
 -- Name: active_storage_variant_records fk_rails_993965df05; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -2635,6 +3326,13 @@ ALTER TABLE ONLY public.projects
 
 ALTER TABLE ONLY public.organization_retention_policies
     ADD CONSTRAINT fk_rails_aea4165a3f FOREIGN KEY (organization_id) REFERENCES public.organizations(id);
+
+--
+-- Name: billing_anomalies fk_rails_aeee7936b9; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.billing_anomalies
+    ADD CONSTRAINT fk_rails_aeee7936b9 FOREIGN KEY (organization_id) REFERENCES public.organizations(id);
 
 --
 -- Name: notifications fk_rails_b080fb4855; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -2679,6 +3377,13 @@ ALTER TABLE ONLY public.organization_settings
     ADD CONSTRAINT fk_rails_c56e4690c0 FOREIGN KEY (organization_id) REFERENCES public.organizations(id);
 
 --
+-- Name: flow_pairing_codes fk_rails_c6080b5d9e; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.flow_pairing_codes
+    ADD CONSTRAINT fk_rails_c6080b5d9e FOREIGN KEY (organization_id) REFERENCES public.organizations(id);
+
+--
 -- Name: project_settings fk_rails_c6df6e6328; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -2712,6 +3417,27 @@ ALTER TABLE ONLY public.user_settings
 
 ALTER TABLE ONLY public.invitations
     ADD CONSTRAINT fk_rails_d799c974a1 FOREIGN KEY (invited_by_id) REFERENCES public.users(id);
+
+--
+-- Name: provider_invoices fk_rails_dac9f60853; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.provider_invoices
+    ADD CONSTRAINT fk_rails_dac9f60853 FOREIGN KEY (organization_id) REFERENCES public.organizations(id);
+
+--
+-- Name: repositories fk_rails_e6fd7f04f9; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.repositories
+    ADD CONSTRAINT fk_rails_e6fd7f04f9 FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: billing_line_items fk_rails_f1c6a8a506; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.billing_line_items
+    ADD CONSTRAINT fk_rails_f1c6a8a506 FOREIGN KEY (project_id) REFERENCES public.projects(id);
 
 --
 -- Name: notification_routes fk_rails_f38ba37cba; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -2776,8 +3502,68 @@ ALTER TABLE ONLY timeseries.tool_events
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20261118130248'),
+('20261113141611'),
+('20261113141602'),
+('20261111165949'),
+('20261111165947'),
+('20261111165944'),
+('20261111165548'),
+('20261027093831'),
+('20261020125755'),
+('20261002133059'),
+('20261001134625'),
+('20261001134624'),
+('20261001132857'),
+('20261001124952'),
+('20261001124951'),
+('20260930123136'),
+('20260929074753'),
+('20260928205055'),
+('20260928200707'),
+('20260928194853'),
+('20260928150014'),
+('20260923110354'),
+('20260923110353'),
+('20260923110352'),
+('20260923110351'),
+('20260923110350'),
+('20260922125830'),
+('20260917183600'),
+('20260917143000'),
+('20260916070000'),
+('20260915120000'),
+('20260902120000'),
+('20260831140100'),
+('20260831140000'),
+('20260831130100'),
+('20260831130000'),
+('20260828120000'),
+('20260827150000'),
+('20260827120000'),
+('20260825140000'),
+('20260824100431'),
+('20260824094019'),
+('20260824083914'),
+('20260824065211'),
+('20260823182031'),
+('20260821120000'),
+('20260819141152'),
+('20260817120000'),
+('20260810120000'),
+('20260807074844'),
+('20260806130001'),
+('20260806130000'),
 ('20260806120000'),
+('20260803120000'),
+('20260728160000'),
+('20260728103100'),
+('20260727150938'),
+('20260724150000'),
+('20260723143712'),
 ('20260722153000'),
+('20260722115334'),
+('20260722114831'),
 ('20260714120000'),
 ('20260706203934'),
 ('20260706000001'),

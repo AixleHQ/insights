@@ -13,14 +13,13 @@ module Api
       rescue_from Date::Error, with: :render_invalid_month_format
 
       before_action :require_organization!
+      before_action :authorize_overview!
       before_action :set_tool_scope, only: TOOL_SCOPED_ACTIONS
       after_action :no_store_tool_stats!, only: TOOL_SCOPED_ACTIONS
 
       # GET /api/v1/organizations/:organization_id/stats/overview
       # Optional param: project_id — scopes all counts to that project
       def overview
-        authorize! current_organization, to: :show?
-
         # Validate params before the cache block so 400s are never cached.
         all_time_flag = ActiveModel::Type::Boolean.new.cast(params[:all_time])
         parsed_month  = nil
@@ -43,7 +42,7 @@ module Api
             finish = Time.current
             start  = base_scope.minimum(:occurred_at)&.beginning_of_day || finish
             totals = stats_query.totals(start: start, finish: finish, timezone: client_timezone)
-            high_risk_count = base_scope.where(risky_event_condition).distinct.count
+            high_risk_count = base_scope.merge(ToolEvent.risky).distinct.count
             active_users = stats_query.distinct_user_count(start: start, finish: finish, timezone: client_timezone)
 
             all_events = base_scope.where(occurred_at: start..finish)
@@ -54,6 +53,8 @@ module Api
               active_users:          active_users,
               total_tokens_in:       all_events.sum(:tokens_in).to_i,
               total_tokens_out:      all_events.sum(:tokens_out).to_i,
+              total_cache_read_tokens:  all_events.sum(:cache_read_tokens).to_i,
+              total_cache_write_tokens: all_events.sum(:cache_write_tokens).to_i,
               events_change_percent: nil,
               cost_change_percent:   nil
             }
@@ -73,7 +74,7 @@ module Api
 
             # Count distinct tool_events flagged with a non-trivial risk level in the reporting period.
             # Checks audit_logs (canonical) OR metadata (fallback for events that bypassed Temporal).
-            high_risk_count = current_events.where(risky_event_condition).distinct.count
+            high_risk_count = current_events.merge(ToolEvent.risky).distinct.count
 
             current_count = current_totals[:event_count]
             prev_count    = prev_totals[:event_count]
@@ -90,6 +91,8 @@ module Api
               active_users:          active_users,
               total_tokens_in:       current_events.sum(:tokens_in).to_i,
               total_tokens_out:      current_events.sum(:tokens_out).to_i,
+              total_cache_read_tokens:  current_events.sum(:cache_read_tokens).to_i,
+              total_cache_write_tokens: current_events.sum(:cache_write_tokens).to_i,
               events_change_percent: events_change.round(1),
               cost_change_percent:   cost_change.round(1)
             }
@@ -103,8 +106,6 @@ module Api
       # decoupled from the dashboard month filter — see AIX-446. Still honours the
       # optional project_id scope.
       def active_users
-        authorize! current_organization, to: :show?
-
         days = (params[:days] || 7).to_i
         unless (1..MAX_ACTIVE_USERS_DAYS).cover?(days)
           return render_bad_request("days must be between 1 and #{MAX_ACTIVE_USERS_DAYS}")
@@ -118,7 +119,7 @@ module Api
         ) do
           events = scoped_events_base.where(occurred_at: time_range[:start]..time_range[:end])
           {
-            active_users: events.where.not(user_id: nil).distinct.count(:user_id),
+            active_users: active_user_count(events),
             timeRange: { start: time_range[:start].iso8601, end: time_range[:end].iso8601 }
           }
         end
@@ -127,8 +128,6 @@ module Api
 
       # GET /api/v1/organizations/:organization_id/stats/hourly
       def hourly
-        authorize! current_organization, to: :show?
-
         time_range = parse_time_range(default_hours: 24)
 
         result = with_stats_cache(start_date: params[:start_date], end_date: params[:end_date], tz: params[:tz]) do
@@ -158,8 +157,6 @@ module Api
       # GET /api/v1/organizations/:organization_id/stats/daily
       # Frontend expects: { data: DailyStats[], tool_breakdown: ToolUsageStats[] }
       def daily
-        authorize! current_organization, to: :show?
-
         all_time = ActiveModel::Type::Boolean.new.cast(params[:all_time])
         time_range = nil
         unless all_time
@@ -226,8 +223,6 @@ module Api
       # GET /api/v1/organizations/:organization_id/stats/daily_by_tool
       # Optional params: period (day|week|month), month (YYYY-MM), project_id, all_time (bool)
       def daily_by_tool
-        authorize! current_organization, to: :show?
-
         time_range = month_or_days_time_range
         return if performed?
 
@@ -280,10 +275,37 @@ module Api
         render json: result
       end
 
+      # GET /api/v1/organizations/:organization_id/stats/tokens_by_provider
+      # Monthly SUM(tokens_in + tokens_out) per provider for the Usage Breakdown chart
+      # (AIX-877). Default range: last 6 calendar months in the client zone.
+      def tokens_by_provider
+        provider = params[:provider].presence
+        if provider && !Stats::TokensByProviderQuery::PROVIDER_KEYS.include?(provider)
+          return render_bad_request("Invalid provider")
+        end
+
+        zone = client_zone
+        time_range = if params[:start_date].present? && params[:end_date].present?
+          parse_time_range
+        else
+          { start: (zone.now - 5.months).beginning_of_month, end: zone.now }
+        end
+        events = scoped_events(time_range)
+
+        result = with_stats_cache(
+          start_date: params[:start_date], end_date: params[:end_date],
+          project_id: params[:project_id], provider: provider, tz: params[:tz]
+        ) do
+          Stats::TokensByProviderQuery.new(
+            events: events, start: time_range[:start], finish: time_range[:end],
+            timezone: client_timezone, provider: provider
+          ).call
+        end
+        render json: result
+      end
+
       # GET /api/v1/organizations/:organization_id/stats/active_tools
       def active_tools
-        authorize! current_organization, to: :show?
-
         result = with_stats_cache(tz: params[:tz]) do
           rows = current_organization.tool_events
             .where(occurred_at: (client_zone.now - 30.days).beginning_of_day..Time.current)
@@ -308,8 +330,6 @@ module Api
       # GET /api/v1/organizations/:organization_id/stats/heatmap
       # Returns activity data for the past year for heatmap visualization
       def heatmap
-        authorize! current_organization, to: :show?
-
         result = with_stats_cache(tz: params[:tz]) do
           start_date = (client_zone.now - 1.year).beginning_of_day
           end_date   = Time.current
@@ -329,49 +349,43 @@ module Api
       # Checks both audit_logs (canonical) and tool_events.metadata (fallback for
       # events that bypassed the Temporal workflow or whose audit_log creation failed).
       def risk_alerts
-        authorize! current_organization, to: :show?
-
         time_range = month_or_days_time_range
         return if performed?
 
+        project_id = validated_project_id
+
+        capture_enabled = ActiveModel::Type::Boolean.new.cast(
+          ENV.fetch("AIXLE_INSIGHTS_PROMPT_CAPTURE", "false")
+        )
+
         result = with_stats_cache(
           all_time: params[:all_time], month: params[:month],
-          days: params[:days], project_id: params[:project_id], tz: params[:tz]
+          days: params[:days], project_id: params[:project_id], user_id: params[:user_id], tz: params[:tz]
         ) do
-          risky_ids = scoped_events(time_range)
-            .where(risky_event_condition)
-            .select("tool_events.id")
-            .distinct
-
-          rows = ToolEvent.where(id: risky_ids)
-            .group(:tool_name)
-            .select(
-              "tool_name",
-              "COUNT(*) AS event_count",
-              "SUM(tokens_in)  AS tokens_in",
-              "SUM(tokens_out) AS tokens_out",
-              "SUM(cost_usd)   AS cost_usd"
-            )
-            .order(Arel.sql("COUNT(*) DESC"))
-
-          rows.map { |r|
-            {
-              toolName:   r.tool_name,
-              eventCount: r.event_count,
-              tokensIn:   r.tokens_in.to_i,
-              tokensOut:  r.tokens_out.to_i,
-              costUsd:    r.cost_usd.to_f
-            }
-          }
+          RiskAlertsQuery.new(
+            organization: current_organization,
+            time_range:   time_range,
+            project_id:   project_id,
+            user_id:      params[:user_id]
+          ).call.map do |row|
+            row.merge(promptContent: prompt_content_status(capture_enabled, row[:scanned], row[:source]))
+          end
         end
         render json: result
+      end
+
+      # Prompt-content status for the risk table. Org-wide capture flag first (a single env
+      # var, no per-tool toggle), then whether any content was actually captured for the tool.
+      # Aixle Flow rows follow the same rule since FLOW-fix: their prompts are classified and,
+      # with the flag on, captured (AixleFlow::ContentScan).
+      def prompt_content_status(capture_enabled, scanned, _source = "native")
+        return "off" unless capture_enabled
+        scanned.positive? ? "captured" : "none"
       end
 
       # GET /api/v1/organizations/:organization_id/stats/daily_by_model
       # Optional params: period (day|week|month), month (YYYY-MM), project_id, all_time (bool)
       def daily_by_model
-        authorize! current_organization, to: :show?
-
         time_range = month_or_days_time_range
         return if performed?
 
@@ -418,8 +432,6 @@ module Api
 
       # GET /api/v1/organizations/:organization_id/stats/tools/:tool_name/overview
       def tool_overview
-        authorize! current_organization, to: :show?
-
         result = with_stats_cache(tool_name: @tool_name, project_id: params[:project_id], tz: params[:tz]) do
           zone          = client_zone
           current_start = zone.now.beginning_of_month
@@ -450,8 +462,6 @@ module Api
 
       # GET /api/v1/organizations/:organization_id/stats/tools/:tool_name/models
       def tool_models
-        authorize! current_organization, to: :show?
-
         time_range = parse_time_range(default_days: (params[:days] || 30).to_i)
 
         result = with_stats_cache(
@@ -485,8 +495,6 @@ module Api
 
       # GET /api/v1/organizations/:organization_id/stats/tools/:tool_name/users
       def tool_users
-        authorize! current_organization, to: :show?
-
         time_range = parse_time_range(default_days: (params[:days] || 30).to_i)
         limit      = (params[:limit] || 20).to_i.clamp(1, 100)
 
@@ -507,8 +515,6 @@ module Api
       # GET /api/v1/organizations/:organization_id/stats/tools/:tool_name/daily
       # Optional params: days (int), period (day|week|month)
       def tool_daily
-        authorize! current_organization, to: :show?
-
         days       = (params[:days] || 30).to_i.clamp(1, 730)
         trunc      = ALLOWED_PERIODS.include?(params[:period]) ? params[:period] : "day"
         time_range = parse_time_range(default_days: days)
@@ -575,8 +581,6 @@ module Api
 
       # GET /api/v1/organizations/:organization_id/stats/tools/:tool_name/event_types
       def tool_event_types
-        authorize! current_organization, to: :show?
-
         time_range = parse_time_range(default_days: (params[:days] || 30).to_i)
 
         result = with_stats_cache(
@@ -601,11 +605,31 @@ module Api
 
       private
 
-      # Role omitted: StatsController does not filter by role today — all authorized org
-      # members see identical data. Add current_user role to the key if per-role
-      # data filtering is introduced in future.
+      # overview allows org owners OR project owners scoping to their own project (AIX-843).
+      # authorized_scope ensures a project the user cannot see yields nil (not a policy check
+      # against a visible-but-unauthorized record), consistent with the rest of the API (AIX-853).
+      def authorize_overview!
+        return if allowed_to?(:org_stats?, current_organization)
+
+        if params[:project_id].present?
+          project = authorized_scope(Project.all)
+                      .where(organization: current_organization)
+                      .find_by(id: params[:project_id])
+          return authorize! project, to: :project_events_stats? if project
+        end
+
+        authorize! current_organization, to: :org_stats?
+      end
+
+      # Role and user are part of the key: events and top_users are scoped per caller
+      # (PRD US 1 / US 10), so an owner's org-wide figures must never reach another caller.
+      # Super Admin has no membership, hence the "sa" segment.
       def with_stats_cache(**cache_params, &block)
-        key = "stats:#{action_name}:#{current_organization.id}:#{cache_digest(cache_params)}"
+        # repository_id is folded in centrally so every project-scoped endpoint
+        # differentiates its cache by repository without threading it per call site.
+        cache_params[:repository_id] ||= Array.wrap(params[:repository_id]).first.to_s.strip.presence
+        role = current_user.global_admin? ? "sa" : (current_user.role_in(current_organization) || "none")
+        key = "stats:#{action_name}:#{current_organization.id}:#{role}:#{current_user.id}:#{cache_digest(cache_params)}"
         Rails.cache.fetch(key, expires_in: STATS_CACHE_TTL, &block)
       end
 
@@ -625,12 +649,14 @@ module Api
         project_id = Array.wrap(params[:project_id]).first.to_s.strip.presence
         unassigned = project_id == "none"
         resolved_project_id = unassigned ? nil : project_id
+        repository_id = Array.wrap(params[:repository_id]).first.to_s.strip.presence
 
         StatsTimeSeriesQuery.new(
           organization: current_organization,
           project_id: resolved_project_id,
           unassigned_project_only: unassigned,
-          tool_name: tool_name
+          tool_name: tool_name,
+          repository_id: repository_id
         )
       end
 
@@ -703,6 +729,21 @@ module Api
           end
       end
 
+      # Distinct active user ids, with AIX-861 masking for project-scoped
+      # views: non-contributor authors collapse into a single Unattributed
+      # identity, so they count as at most one here instead of inflating the
+      # headcount with people who are not project members.
+      def active_user_count(events)
+        distinct_ids = events.where.not(user_id: nil).distinct.pluck(:user_id)
+        project = current_stats_project
+        return distinct_ids.size if project.nil?
+
+        contributor_ids = Projects::ContributorUserIds.call(project)
+        contributors = distinct_ids.count { |id| contributor_ids.include?(id) }
+        has_unattributed = distinct_ids.any? { |id| contributor_ids.exclude?(id) }
+        contributors + (has_unattributed ? 1 : 0)
+      end
+
       def top_users(events, limit)
         rows = events
           .where.not(user_id: nil)
@@ -718,7 +759,7 @@ module Api
 
         users_by_id = User.where(id: rows.map(&:user_id)).index_by(&:id)
 
-        rows.map do |row|
+        mapped = rows.map do |row|
           user = users_by_id[row.user_id]
           {
             userId:      row.user_id,
@@ -729,6 +770,30 @@ module Api
             costUsd:     (row.cost_usd || 0).to_f
           }
         end
+
+        fold_unattributed(mapped)
+      end
+
+      # AIX-861: in project-scoped per-user views, authors who are not current
+      # project contributors collapse into a single Unattributed row (their
+      # cost/tokens stay in the totals). Org-wide and "none" views are untouched.
+      def fold_unattributed(rows)
+        project = current_stats_project
+        return rows if project.nil?
+
+        Projects::UnattributedFolder.call(
+          rows, Projects::ContributorUserIds.call(project),
+          user_id_key: :userId, sum_keys: %i[eventCount totalTokens costUsd],
+          unattributed_overrides: { name: "Unattributed", email: nil }
+        )
+      end
+
+      # The project a per-user stats view is scoped to, or nil for org-wide / "none".
+      def current_stats_project
+        raw = Array.wrap(params[:project_id]).first.to_s.strip.presence
+        return nil if raw.nil? || raw == "none"
+
+        current_organization.projects.find(raw)
       end
 
       def split_model_key(name)
@@ -790,12 +855,26 @@ module Api
         Date.parse("#{params[:month]}-01")
       end
 
-      # Returns a ToolEvent relation scoped to the org (and optionally a project).
-      # project_id is validated through the org to prevent cross-org data access.
+      # Validates params[:project_id] belongs to the current org and returns
+      # the canonicalized value (UUID string, "none", or nil). Raises
+      # ActiveRecord::RecordNotFound (rescued as 404) when a UUID project_id
+      # does not belong to the org.
+      def validated_project_id
+        raw = Array.wrap(params[:project_id]).first.to_s.strip.presence
+        return nil if raw.nil?
+        return "none" if raw == "none"
+
+        current_organization.projects.find(raw).id.to_s
+      end
+
+      # Returns a ToolEvent relation scoped to the org (and optionally a project
+      # and/or repository). project_id and repository_id are validated through
+      # the org to prevent cross-org data access.
       def scoped_events_base
         project_id = Array.wrap(params[:project_id]).first.to_s.strip.presence
+        user_id = Array.wrap(params[:user_id]).first.to_s.strip.presence
 
-        case project_id
+        base = case project_id
         when "none"
           current_organization.tool_events.where(project_id: nil)
         when nil
@@ -803,6 +882,15 @@ module Api
         else
           current_organization.projects.find(project_id).tool_events
         end
+
+        repository_id = Array.wrap(params[:repository_id]).first.to_s.strip.presence
+        # The scope is already org-bounded, so filtering by repository_id can only
+        # ever narrow within the org — a foreign id simply yields no rows.
+        base = base.where(repository_id: repository_id) if repository_id
+
+        # Optional per-user scope (Dashboard Personal tab): narrow to one member's events
+        # so risk/activity reads as "yours", not the whole org. Ignored when absent.
+        user_id ? base.where(user_id: user_id) : base
       end
 
       # Returns a time-scoped ToolEvent relation. When time_range is nil (all_time),
@@ -811,27 +899,6 @@ module Api
         base = scoped_events_base
         return base if time_range.nil?
         base.where(occurred_at: time_range[:start]..time_range[:end])
-      end
-
-      # SQL condition matching events with a non-trivial risk level.
-      # Prefers audit_logs when present; falls back to metadata->>'risk_level'.
-      def risky_event_condition
-        <<~SQL.squish
-          (
-            EXISTS (
-              SELECT 1 FROM audit_logs
-              WHERE audit_logs.tool_event_id = tool_events.id
-                AND audit_logs.risk_level NOT IN ('none')
-            )
-            OR (
-              NOT EXISTS (
-                SELECT 1 FROM audit_logs WHERE audit_logs.tool_event_id = tool_events.id
-              )
-              AND tool_events.metadata->>'risk_level' IS NOT NULL
-              AND tool_events.metadata->>'risk_level' NOT IN ('none', '')
-            )
-          )
-        SQL
       end
     end
   end

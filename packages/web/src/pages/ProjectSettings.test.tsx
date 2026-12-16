@@ -49,7 +49,9 @@ vi.mock("@/components/project", () => ({
   ProjectSettingsSection: () => <div>Email Domain Section</div>,
   ProjectRetentionPolicySection: () => <div>Retention Policy Section</div>,
   ProjectAlertsSection: () => <div>Alerts Section</div>,
-  ProjectMembersTab: () => <div>Members Tab</div>,
+  ProjectMembersTab: ({ canManageMembers }: { canManageMembers: boolean }) => (
+    <div>Members Tab{canManageMembers ? " (manage)" : ""}</div>
+  ),
   ProjectConnectorsTab: () => <div>Connectors Tab</div>,
   ProjectNotFound: () => (
     <div>
@@ -400,8 +402,15 @@ describe("ProjectSettings", () => {
       mockHasRole.mockReturnValue(true);
       renderAtPath("/projects/proj-1/settings/members");
 
-      expect(screen.getByText("Members Tab")).toBeInTheDocument();
+      expect(screen.getByText(/^Members Tab/)).toBeInTheDocument();
       expect(screen.getByRole("heading", { name: /members/i })).toBeInTheDocument();
+    });
+
+    it("lets a project owner who is not an org owner manage members (US 41)", () => {
+      // Default mocks: hasRole(["owner"]) is false, user-1 holds the project `owner` row.
+      renderAtPath("/projects/proj-1/settings/members");
+
+      expect(screen.getByText("Members Tab (manage)")).toBeInTheDocument();
     });
 
     it("redirects /settings/members to General for a non-member", () => {

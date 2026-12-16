@@ -6,6 +6,8 @@ class Project < ApplicationRecord
   has_many :project_settings, dependent: :destroy
   has_many :project_connectors, dependent: :destroy
   has_many :repositories, dependent: :destroy
+  has_many :project_repositories, dependent: :destroy
+  has_many :linked_repositories, through: :project_repositories, source: :repository
   has_many :project_audit_logs, dependent: :destroy
   has_many :tool_events, class_name: "ToolEvent", dependent: :restrict_with_error
   has_many :issues, dependent: :destroy

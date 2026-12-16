@@ -193,10 +193,28 @@ RSpec.describe Oauth::GitlabProvider, type: :service do
         iid: 1,
         title: 'MR',
         state: 'opened',
+        created_at: '2025-03-30T08:00:00Z',
         updated_at: '2025-04-02T10:00:00Z',
+        merged_at: nil,
+        closed_at: nil,
         web_url: 'https://gitlab.com/g/p/-/merge_requests/1',
-        author: { username: 'alice' }
+        author: { username: 'alice', id: 42 }
       }
+    end
+
+    it 'maps created_at / merged_at / closed_at and the author id' do
+      stub_request(:get, 'https://gitlab.com/api/v4/projects/99/merge_requests')
+        .with(query: hash_including('page' => '1'))
+        .to_return(
+          status: 200,
+          body: [ base_mr.merge(state: 'merged', merged_at: '2025-04-02T09:00:00Z', closed_at: nil) ].to_json,
+          headers: { 'Content-Type' => 'application/json' }
+        )
+
+      mr = provider.fetch_merge_requests('99', updated_after: updated_after).first
+
+      expect(mr).to include(created_at: '2025-03-30T08:00:00Z', merged_at: '2025-04-02T09:00:00Z',
+                            closed_at: nil, author_username: 'alice', author_id: '42')
     end
 
     it 'follows X-Next-Page until exhausted and concatenates results' do
@@ -297,6 +315,50 @@ RSpec.describe Oauth::GitlabProvider, type: :service do
       ids = provider.fetch_commits('5', ref_name: 'main', since: since).map { |c| c['id'] }
 
       expect(ids).to eq(%w[aaa bbb])
+    end
+
+    it 'normalizes the parent count from parent_ids' do
+      stub_request(:get, 'https://gitlab.com/api/v4/projects/5/repository/commits')
+        .with(query: hash_including('page' => '1'))
+        .to_return(
+          status: 200,
+          body: [ base_commit.merge(id: 'merge1', parent_ids: %w[a b]), base_commit.merge(id: 'plain1') ].to_json,
+          headers: { 'Content-Type' => 'application/json' }
+        )
+
+      counts = provider.fetch_commits('5', ref_name: 'main', since: since).map { |c| c['parent_count'] }
+
+      expect(counts).to eq([ 2, nil ])
+    end
+
+    it 'maps inline with_stats additions/deletions onto the commit' do
+      stub_request(:get, 'https://gitlab.com/api/v4/projects/5/repository/commits')
+        .with(query: hash_including('with_stats' => 'true'))
+        .to_return(
+          status: 200,
+          body: [ base_commit.merge(stats: { additions: 12, deletions: 4, total: 16 }) ].to_json,
+          headers: { 'Content-Type' => 'application/json' }
+        )
+
+      commit = provider.fetch_commits('5', ref_name: 'main', since: since).first
+
+      expect(commit['additions']).to eq(12)
+      expect(commit['deletions']).to eq(4)
+    end
+
+    it 'leaves additions/deletions nil when GitLab omits stats' do
+      stub_request(:get, 'https://gitlab.com/api/v4/projects/5/repository/commits')
+        .with(query: hash_including('with_stats' => 'true'))
+        .to_return(
+          status: 200,
+          body: [ base_commit ].to_json,
+          headers: { 'Content-Type' => 'application/json' }
+        )
+
+      commit = provider.fetch_commits('5', ref_name: 'main', since: since).first
+
+      expect(commit['additions']).to be_nil
+      expect(commit['deletions']).to be_nil
     end
   end
 

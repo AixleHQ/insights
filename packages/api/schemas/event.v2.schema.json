@@ -1,0 +1,283 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://db90/schemas/event.v2.schema.json",
+  "title": "Canonical Event (v2)",
+  "description": "Machine-readable canonical event contract. The single normalized shape every collector produces and every aggregation or UI read consumes. Normative companion to docs/data-pipeline/EVENT-CONTRACT.md. Flat relational shape (no nested data envelope). Tickets AIX-754, AIX-776.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "ingest_channel",
+    "schema_version",
+    "occurred_at",
+    "organization_id",
+    "principal_resolution",
+    "tool_name",
+    "event_type",
+    "aggregation_level",
+    "tokens_in",
+    "tokens_out",
+    "tokens_total",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "cost_source",
+    "created_at"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Row identity. Server-assigned, not client-supplied."
+    },
+    "ingest_channel": {
+      "type": "string",
+      "enum": ["package", "mcp", "otlp", "provider_sync", "webhook", "cloudwatch", "other", "partner"],
+      "description": "Which channel produced the event. Server-stamped by every writer. Never trusted from the wire. `other` = channel could not be determined (also the value for legacy rows whose channel cannot be inferred)."
+    },
+    "schema_version": {
+      "type": "string",
+      "enum": ["v1", "v2"],
+      "description": "Contract version. `v2` = canonical contract (current; all new events). `v1` = legacy: rows written before the contract, migrated in place and never rewritten."
+    },
+    "prompt_id": {
+      "type": ["string", "null"],
+      "description": "Canonical tool-agnostic dedup key. Single value on every channel."
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Event time (RFC 3339). Part of the primary key."
+    },
+    "organization_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Owning organization. Always present."
+    },
+    "user_id": {
+      "type": ["string", "null"],
+      "format": "uuid",
+      "description": "Resolved actor. Absent for shared or service keys."
+    },
+    "principal_resolution": {
+      "type": "string",
+      "enum": ["native", "inferred", "unresolved"],
+      "description": "How user_id was resolved. native = direct id; inferred = correlated from a signal; unresolved = a signal was present but did not resolve, or none was present."
+    },
+    "project_id": {
+      "type": ["string", "null"],
+      "format": "uuid",
+      "description": "Project association."
+    },
+    "repository_id": {
+      "type": ["string", "null"],
+      "format": "uuid",
+      "description": "Primary repository (singular). Multi-repo is a read-side filter, not a per-event array."
+    },
+    "tool_name": {
+      "type": "string",
+      "enum": [
+        "claude_code",
+        "cursor",
+        "windsurf",
+        "github_copilot",
+        "aider",
+        "continue",
+        "cody",
+        "tabnine",
+        "amazon_q",
+        "openrouter_api",
+        "anthropic_api",
+        "openai_api",
+        "gemini_api",
+        "custom",
+        "jira",
+        "linear",
+        "github",
+        "gitlab",
+        "bitbucket",
+        "bedrock_api",
+        "codex",
+        "gemini_cli",
+        "kiro",
+        "grok",
+        "antigravity",
+        "copilot_cli"
+      ],
+      "description": "Producing tool. Single source of truth enum. Note: the database tool_name type also carries 'otel' as a connector routing value, which is never written as a row's tool_name (OTLP rows use 'claude_code'), so it is intentionally excluded from the event enum."
+    },
+    "event_type": {
+      "type": "string",
+      "enum": [
+        "chat",
+        "completion",
+        "edit",
+        "commit",
+        "review",
+        "test",
+        "debug",
+        "refactor",
+        "documentation",
+        "other",
+        "issue",
+        "comment",
+        "sprint",
+        "tool_use",
+        "tool_decision",
+        "api_request",
+        "user_prompt",
+        "assistant_response",
+        "mcp_server_connection",
+        "plugin_loaded",
+        "hook_registered",
+        "subagent_completed",
+        "api_error",
+        "api_retries_exhausted",
+        "compaction",
+        "hook_execution_start",
+        "hook_execution_complete",
+        "retention_sweep",
+        "skill_activated",
+        "transport",
+        "startup_phase",
+        "turn_ttft",
+        "semantic_duplicate",
+        "model_routing"
+      ],
+      "description": "What happened. Single source of truth enum."
+    },
+    "model": {
+      "type": ["string", "null"],
+      "description": "Normalized model name."
+    },
+    "aggregation_level": {
+      "type": "string",
+      "enum": ["raw", "conversation"],
+      "description": "raw = one measured event; conversation = collapsed by session or dialog id. Grains are never mixed in a read."
+    },
+    "tokens_in": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Base (uncached) input tokens. Cache reads are counted separately, not folded in. From OTLP: tokens_in = gen_ai.usage.input_tokens - cache_read_tokens."
+    },
+    "tokens_out": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Output tokens."
+    },
+    "tokens_total": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Convenience total."
+    },
+    "cache_read_tokens": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "description": "Tokens served from the provider cache."
+    },
+    "cache_write_tokens": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "description": "Tokens written to the provider cache. Single authoritative counter. TTL slots cache_write_5m/cache_write_1h are reserved but not active in v2 (no source emits a TTL breakdown)."
+    },
+    "duration_ms": {
+      "type": ["integer", "null"],
+      "minimum": 0,
+      "description": "Wall-clock duration."
+    },
+    "cost_usd": {
+      "type": ["number", "null"],
+      "minimum": 0,
+      "description": "Usage signal and allocation weight. Never a billed value."
+    },
+    "cost_source": {
+      "type": "string",
+      "enum": ["client", "server_estimated"],
+      "description": "Whether cost_usd was client-supplied or server-computed. Distinct from the billing plane's own cost class {billed, derived}. A client cannot forge this."
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Server ingest time (RFC 3339)."
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Pinned semi-structured keys. Closed set. A new key is an additive change that bumps schema_version. First-class columns (ingest_channel, cost_source, prompt_id, cache_read_tokens, cache_write_tokens) and content (prompt_text, assistant_text, prompt, response, system_prompt, messages) must not appear here.",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "description": "Session or dialog id; the basis for aggregation_level: conversation."
+        },
+        "parent_session_id": {
+          "type": "string",
+          "description": "Parent session for derivative events."
+        },
+        "tool_use_id": {
+          "type": "string",
+          "description": "Id of a specific tool use."
+        },
+        "tool_name_inner": {
+          "type": "string",
+          "description": "Nested tool (sub-agent or MCP call)."
+        },
+        "request_ids": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Provider request ids on the package channel; a secondary OTLP correlator. prompt_id is the primary key."
+        },
+        "message_ids": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Message ids for the Bedrock-to-package join."
+        },
+        "external_id": {
+          "type": "string",
+          "description": "Provider-sync natural key for connector self-dedup."
+        },
+        "identity_arn": {
+          "type": "string",
+          "description": "AWS ARN principal signal (Bedrock sources only)."
+        },
+        "risk_level": {
+          "type": "string",
+          "description": "Classification result."
+        },
+        "risk_score": {
+          "type": "number",
+          "description": "Numeric risk score."
+        },
+        "risk_categories": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Matched risk categories."
+        },
+        "scannable": {
+          "type": "boolean",
+          "description": "Whether the event falls under server-side scanning (the trust boundary)."
+        },
+        "commit_hash": {
+          "type": "string",
+          "description": "Allowed on the wire."
+        },
+        "branch_name": {
+          "type": "string",
+          "description": "Allowed on the wire."
+        },
+        "commit_message": {
+          "type": "string",
+          "description": "Org-configurable sanitization: raw, truncated or hashed. Default truncated."
+        },
+        "cost_model": {
+          "type": "string",
+          "description": "Which pricing model was applied."
+        },
+        "otel_event_name": {
+          "type": "string",
+          "description": "Original OTLP event.name, retained for debugging."
+        }
+      }
+    }
+  }
+}

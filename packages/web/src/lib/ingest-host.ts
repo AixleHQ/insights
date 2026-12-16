@@ -19,3 +19,19 @@ export function resolveAixleIngestHost(): string {
 export function resolveAixleKeycloakIssuer(): string {
   return `${config.keycloakUrl}/realms/${config.keycloakRealm}`;
 }
+
+const OTEL_COLLECTOR_HOST_BY_ENV: Record<string, string> = {
+  staging: "otel-staging.insights.example.com",
+  production: "otel.insights.example.com",
+};
+
+export function resolveOtelCollectorUrl(protocol: "http" | "grpc" = "http"): string {
+  const port = protocol === "grpc" ? 4317 : 4318;
+  const host = OTEL_COLLECTOR_HOST_BY_ENV[config.appEnv];
+  return host ? `https://${host}:${port}` : `http://localhost:${port}`;
+}
+
+/** Where `install.sh` is served: the web app's own origin (it ships in `public/`). */
+export function resolveInstallScriptUrl(): string {
+  return `${window.location.origin}/install.sh`;
+}

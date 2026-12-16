@@ -6,6 +6,7 @@ class ProjectConnector < ApplicationRecord
   STATUSES = %w[connected testing error disconnected].freeze
 
   belongs_to :project
+  delegate :organization, :organization_id, to: :project
 
   validates :connector_type, presence: true, inclusion: { in: CONNECTOR_TYPES }
   validates :connector_type, uniqueness: { scope: :project_id, message: "already exists for this project" },
@@ -40,19 +41,33 @@ class ProjectConnector < ApplicationRecord
     connector_type.in?(SLACK_TYPES)
   end
 
+  # Usage is polled by AiUsageSyncJob, which needs an organization to own the events.
+  def usage_syncable?
+    ai_provider? && organization_id.present?
+  end
+
+  # Only org connectors receive the OpenRouter broadcast webhook; project ones are always polled.
+  def webhook_active?
+    false
+  end
+
   def mark_testing!
     update!(status: "testing", last_error: nil)
   end
 
+  # Leaves last_sync_at alone: it is the usage-sync watermark that picks the initial vs
+  # recurring backfill window in AiUsageSyncJob, so only a real sync may advance it.
   def mark_connected!
-    update!(status: "connected", last_error: nil, last_sync_at: Time.current, is_active: true)
+    update!(status: "connected", last_error: nil, is_active: true)
   end
 
-  def mark_synced!
+  # sync_started_at is accepted so AiUsageSyncJob can treat project and org connectors alike;
+  # project connectors have no health-snapshot history, so it is ignored here.
+  def mark_synced!(sync_started_at: nil)
     update!(status: "connected", last_sync_at: Time.current, last_error: nil, is_active: true)
   end
 
-  def mark_error!(error_message)
+  def mark_error!(error_message, sync_started_at: nil)
     update!(status: "error", last_error: error_message)
   end
 

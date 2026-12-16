@@ -14,6 +14,12 @@ import {
   Building2,
   FolderKanban,
   User,
+  Copy,
+  Check,
+  Power,
+  PowerOff,
+  Inbox,
+  BookOpen,
   type LucideIcon,
 } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -33,15 +39,39 @@ import {
   DialogTitle,
   DialogFooter,
 } from "@/components/ui/dialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn, formatDistanceToNow } from "@/lib/utils";
 import { ProviderLogo } from "@/components/icons";
-import type { ConnectorStatus, ConnectorHealthStats } from "@/lib/types";
-import { formatPercentage } from "@/lib/formatters";
-import type { IntegrationScope, IntegrationProvider, ProviderInfo } from "@/lib/providers";
+import type { ConnectorStatus, ConnectorHealthStats, ConnectorRejection } from "@/lib/types";
+import { formatPercentage, formatSyncDuration } from "@/lib/formatters";
+import { supportsSync, type IntegrationScope, type IntegrationProvider, type ProviderInfo } from "@/lib/providers";
+import { ConnectorRejectionPanel } from "./ConnectorRejectionPanel";
+import { OtelSetupInstructionsDialog } from "./OtelSetupInstructionsDialog";
 
 export type { IntegrationScope, IntegrationProvider, ProviderInfo };
+
+// A connector showing "Syncing…" whose last sync is older than this is treated as wedged.
+// Comfortably above any real AI sync cadence (hourly) so a normal in-flight sync never trips it,
+// and aligned with the backend's intent that a sync should not sit mid-flight for hours.
+const SYNC_WEDGED_AFTER_MS = 3 * 60 * 60 * 1000;
+
+function isOlderThan(timestamp: string | undefined, ms: number): boolean {
+  if (!timestamp) return false;
+  const parsed = Date.parse(timestamp);
+  if (Number.isNaN(parsed)) return false;
+  return Date.now() - parsed > ms;
+}
 
 export interface IntegrationData {
   id: string;
@@ -51,6 +81,7 @@ export interface IntegrationData {
   last_sync_at?: string;
   last_event_at?: string;
   sync_error?: string;
+  rejection?: ConnectorRejection;
   label?: string | null;
   metadata?: {
     account_name?: string;
@@ -61,10 +92,17 @@ export interface IntegrationData {
   copilotConnector?: boolean;
   seatCount?: number | null;
   activeUsersCount?: number | null;
+  // Anthropic claude.ai seat rate (operator-entered)
+  pricePerSeatUsd?: number | null;
   // OpenRouter-specific
   webhookActive?: boolean;
   webhookToken?: string;
   webhookSecretSet?: boolean;
+  // Email-invoice-specific
+  inboxAddress?: string;
+  invoiceCount?: number;
+  invoiceCountThisMonth?: number;
+  lastInvoiceReceivedAt?: string;
   scope?: IntegrationScope;
 }
 
@@ -75,10 +113,19 @@ interface IntegrationCardProps {
   onSync?: (id: string) => void;
   onTest?: (id: string) => void;
   onDisconnect?: (id: string) => void;
+  onDisable?: (id: string) => void;
+  onEnable?: (id: string) => void;
   onRename?: (id: string, newLabel: string) => Promise<void> | void;
   onRegenerateToken?: (id: string) => void;
+  /** Copies the connector's ingest token; only handed to owners of the organization. */
+  onCopyToken?: (id: string) => void | Promise<void>;
   onConnect?: (providerId: string) => void;
   onSetupWebhook?: (id: string) => void;
+  onViewInvoices?: (id: string) => void;
+  onSetSeatPrice?: (id: string) => void;
+  otelOrgId?: string;
+  /** Org viewers cannot send telemetry; the setup dialog shows no token action for them. */
+  otelIsViewer?: boolean;
   isTesting?: boolean;
   className?: string;
 }
@@ -126,6 +173,33 @@ const statusConfig = {
   },
 };
 
+function InboxAddress({ address }: { address: string }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    await navigator.clipboard.writeText(address);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  return (
+    <div className="space-y-1">
+      <span className="text-xs text-muted-foreground">Forwarding address</span>
+      <div className="flex items-stretch overflow-hidden rounded-md border bg-muted font-mono text-xs">
+        <code className="flex-1 break-all px-2 py-1.5 leading-relaxed">{address}</code>
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="shrink-0 border-l px-2 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          aria-label="Copy forwarding address"
+        >
+          {copied ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function ErrorPanel({ error }: { error: string }) {
   const [expanded, setExpanded] = useState(false);
 
@@ -159,10 +233,17 @@ export function IntegrationCard({
   onSync,
   onTest,
   onDisconnect,
+  onDisable,
+  onEnable,
   onRename,
   onRegenerateToken,
+  onCopyToken,
   onConnect,
   onSetupWebhook,
+  onViewInvoices,
+  onSetSeatPrice,
+  otelOrgId,
+  otelIsViewer,
   isTesting = false,
   className,
 }: IntegrationCardProps) {
@@ -170,13 +251,16 @@ export function IntegrationCard({
   const [renameValue, setRenameValue] = useState("");
   const [renameError, setRenameError] = useState<string | null>(null);
   const [isRenaming, setIsRenaming] = useState(false);
+  const [regenerateOpen, setRegenerateOpen] = useState(false);
+  const [disableOpen, setDisableOpen] = useState(false);
+  const [otelInstructionsOpen, setOtelInstructionsOpen] = useState(false);
   // Display as available provider to connect
   if (provider && !integration) {
     return (
       <Card
         data-testid={`provider-card-${provider.id}`}
         className={cn(
-          "group relative overflow-hidden transition-all hover:shadow-md",
+          "group relative flex h-full flex-col overflow-hidden transition-all hover:shadow-md",
           !provider.available && "opacity-60",
           className
         )}
@@ -195,7 +279,7 @@ export function IntegrationCard({
             <ScopeBadge scope={provider.scope} />
           </div>
         </CardHeader>
-        <CardContent className="space-y-4">
+        <CardContent className="flex flex-1 flex-col space-y-4">
           <ul className="space-y-1 text-xs text-muted-foreground">
             {provider.features.slice(0, 3).map((feature) => (
               <li key={feature} className="flex items-center gap-2">
@@ -205,7 +289,7 @@ export function IntegrationCard({
             ))}
           </ul>
           <Button
-            className="w-full"
+            className="mt-auto w-full"
             disabled={!provider.available}
             onClick={() => onConnect?.(provider.id)}
           >
@@ -222,11 +306,32 @@ export function IntegrationCard({
   const effectiveStatus = (healthStats?.status ?? integration.status) as ConnectorStatus;
   const status = statusConfig[effectiveStatus];
   const StatusIcon = status.icon;
-  const isSyncing = effectiveStatus === "testing" && !isTesting;
+  // Push-based providers (e.g. OTEL): nothing is polled, so sync/stale/stuck concepts don't apply.
+  const isPushOnly = !supportsSync(integration.provider);
+  const isSyncing = effectiveStatus === "testing" && !isTesting && !isPushOnly;
   const statusLabel = isSyncing ? "Syncing…" : status.label;
   const effectiveSyncError = healthStats?.last_error ?? integration.sync_error;
   const normalizedLabel = integration.label?.trim();
+  const otelLastEventAt = integration.last_event_at ?? integration.last_sync_at;
+  // Hidden once an event was accepted after the last rejection, so a fixed client clears the warning.
+  const activeRejection =
+    isPushOnly &&
+    integration.rejection &&
+    (!otelLastEventAt || new Date(integration.rejection.lastRejectedAt) > new Date(otelLastEventAt))
+      ? integration.rejection
+      : undefined;
   const displayAccountLabel = normalizedLabel || integration.metadata?.account_name;
+
+  // A connector that reads "Syncing…" but whose last successful sync is hours old is wedged,
+  // not working: the backend only flags `stuck` once it recorded a health snapshot, so a sync
+  // that bailed before writing one (nil provider payload) leaves the card stuck on "Syncing…"
+  // with no signal. Surface that here from the data the card already has, unless the backend
+  // already flagged stuck/stale.
+  const syncWedged =
+    isSyncing &&
+    !healthStats?.stuck &&
+    !healthStats?.stale &&
+    isOlderThan(integration.last_sync_at, SYNC_WEDGED_AFTER_MS);
 
   const submitRename = async () => {
     if (!onRename) return;
@@ -274,6 +379,12 @@ export function IntegrationCard({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
+              {onViewInvoices && (
+                <DropdownMenuItem onClick={() => onViewInvoices(integration.id)}>
+                  <Inbox className="mr-2 size-4" />
+                  View invoices
+                </DropdownMenuItem>
+              )}
               {onSync && (
                 <DropdownMenuItem onClick={() => onSync(integration.id)}>
                   <RefreshCw className="mr-2 size-4" />
@@ -289,8 +400,20 @@ export function IntegrationCard({
                   Test connection
                 </DropdownMenuItem>
               )}
+              {onCopyToken && (
+                <DropdownMenuItem onClick={() => void onCopyToken(integration.id)}>
+                  <Copy className="mr-2 size-4" />
+                  Copy token
+                </DropdownMenuItem>
+              )}
               {onRegenerateToken && (
-                <DropdownMenuItem onClick={() => onRegenerateToken(integration.id)}>
+                <DropdownMenuItem
+                  onClick={() =>
+                    integration.provider === "email_invoice"
+                      ? setRegenerateOpen(true)
+                      : onRegenerateToken(integration.id)
+                  }
+                >
                   <KeyRound className="mr-2 size-4" />
                   Regenerate token
                 </DropdownMenuItem>
@@ -299,6 +422,18 @@ export function IntegrationCard({
                 <DropdownMenuItem onClick={() => onSetupWebhook(integration.id)}>
                   <Zap className="mr-2 size-4" />
                   Setup webhook
+                </DropdownMenuItem>
+              )}
+              {integration.provider === "otel" && (
+                <DropdownMenuItem onClick={() => setOtelInstructionsOpen(true)}>
+                  <BookOpen className="mr-2 size-4" />
+                  Setup instructions
+                </DropdownMenuItem>
+              )}
+              {onSetSeatPrice && (
+                <DropdownMenuItem onClick={() => onSetSeatPrice(integration.id)}>
+                  <User className="mr-2 size-4" />
+                  Set seat price
                 </DropdownMenuItem>
               )}
               {onRename && (
@@ -313,13 +448,26 @@ export function IntegrationCard({
                   Rename
                 </DropdownMenuItem>
               )}
-              {(onSync || onTest || onRegenerateToken || onSetupWebhook || onRename) && <DropdownMenuSeparator />}
+              {(onViewInvoices || onSync || onTest || onRegenerateToken || onCopyToken || onSetupWebhook || onSetSeatPrice || onRename || integration.provider === "otel") &&
+                (onDisable || onEnable || onDisconnect) && <DropdownMenuSeparator />}
+              {onEnable && effectiveStatus === "disconnected" && (
+                <DropdownMenuItem onClick={() => onEnable(integration.id)}>
+                  <Power className="mr-2 size-4" />
+                  Enable
+                </DropdownMenuItem>
+              )}
+              {onDisable && effectiveStatus !== "disconnected" && (
+                <DropdownMenuItem onClick={() => setDisableOpen(true)}>
+                  <PowerOff className="mr-2 size-4" />
+                  Disable
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem
                 className="text-destructive"
                 onClick={() => onDisconnect?.(integration.id)}
               >
                 <Unplug className="mr-2 size-4" />
-                Disconnect
+                {onDisable || onEnable ? "Delete permanently" : "Disconnect"}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -364,6 +512,65 @@ export function IntegrationCard({
               </DialogFooter>
             </DialogContent>
           </Dialog>
+
+          <AlertDialog open={regenerateOpen} onOpenChange={setRegenerateOpen}>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Regenerate forwarding address?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  A new inbox address will be issued and the current one will stop
+                  accepting mail immediately. Any invoice forwarded to the old address
+                  after this will bounce. Update your forwarding rule right after.
+                  Only do this if the address has been exposed or misused.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogAction
+                  onClick={() => {
+                    onRegenerateToken?.(integration.id);
+                    setRegenerateOpen(false);
+                  }}
+                >
+                  Regenerate
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+
+          <AlertDialog open={disableOpen} onOpenChange={setDisableOpen}>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Disable this connector?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  It will stop accepting new invoices right away. The forwarding
+                  address and all invoices received so far are kept, so you can
+                  re-enable it later and the same address keeps working. No history
+                  is deleted.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogAction
+                  onClick={() => {
+                    onDisable?.(integration.id);
+                    setDisableOpen(false);
+                  }}
+                >
+                  Disable
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+
+          {integration.provider === "otel" && (
+            <OtelSetupInstructionsDialog
+              open={otelInstructionsOpen}
+              onOpenChange={setOtelInstructionsOpen}
+              orgId={otelOrgId}
+              isViewer={otelIsViewer}
+            />
+          )}
         </div>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -401,41 +608,85 @@ export function IntegrationCard({
               )
             )}
           </div>
-          {integration.metadata?.resources_count !== undefined && (
-            <span className="text-xs text-muted-foreground">
-              {integration.metadata.resources_count} resources
-            </span>
-          )}
+          {integration.provider !== "email_invoice" &&
+            integration.metadata?.resources_count !== undefined && (
+              <span className="text-xs text-muted-foreground">
+                {integration.metadata.resources_count} resources
+              </span>
+            )}
         </div>
 
-        {integration.copilotConnector && integration.seatCount != null && (
+        {integration.inboxAddress && (
+          <InboxAddress address={integration.inboxAddress} />
+        )}
+
+        {integration.provider === "email_invoice" &&
+          integration.invoiceCount !== undefined && (
+            <div className="truncate text-xs text-muted-foreground">
+              {integration.invoiceCount === 1
+                ? "1 invoice received"
+                : `${integration.invoiceCount} invoices received`}
+              {integration.invoiceCountThisMonth
+                ? ` · +${integration.invoiceCountThisMonth} this month`
+                : ""}
+            </div>
+          )}
+
+        {integration.seatCount != null && (
           <div className="text-xs text-muted-foreground">
-            {integration.seatCount} seats · {integration.activeUsersCount ?? 0} active
+            {integration.seatCount} seats
+            {integration.activeUsersCount != null && ` · ${integration.activeUsersCount} active`}
           </div>
         )}
 
-        {integration.last_sync_at && (
+        {integration.provider === "email_invoice" ? (
+          integration.lastInvoiceReceivedAt && (
+            <div className="flex items-center gap-1 text-xs text-muted-foreground">
+              <Clock className="size-3" />
+              Last received {formatDistanceToNow(integration.lastInvoiceReceivedAt)}
+            </div>
+          )
+        ) : isPushOnly ? (
           <div className="flex items-center gap-1 text-xs text-muted-foreground">
             <Clock className="size-3" />
-            Last synced {formatDistanceToNow(integration.last_sync_at)}
+            {otelLastEventAt
+              ? `Last event received ${formatDistanceToNow(otelLastEventAt)}`
+              : "Waiting for first event"}
           </div>
+        ) : (
+          integration.last_sync_at && (
+            <div className="flex items-center gap-1 text-xs text-muted-foreground">
+              <Clock className="size-3" />
+              Last synced {formatDistanceToNow(integration.last_sync_at)}
+            </div>
+          )
         )}
 
-        {integration.metadata?.event_count !== undefined && (
-          <div className="truncate text-xs text-muted-foreground">
-            {integration.metadata.event_count} synced events
-            {integration.last_event_at ? ` · latest activity ${formatDistanceToNow(integration.last_event_at)}` : ""}
-          </div>
-        )}
+        {integration.provider !== "email_invoice" &&
+          integration.metadata?.event_count !== undefined && (
+            <div className="truncate text-xs text-muted-foreground">
+              {integration.metadata.event_count} {isPushOnly ? "events" : "synced events"}
+              {!isPushOnly && integration.last_event_at ? ` · latest activity ${formatDistanceToNow(integration.last_event_at)}` : ""}
+            </div>
+          )}
 
-        {healthStats?.stuck && (
+        {!isPushOnly && healthStats?.stuck && (
           <div className="flex items-center gap-1 text-xs font-medium text-warning">
             <AlertCircle className="size-3 shrink-0" />
             Sync stuck — started over an hour ago
           </div>
         )}
 
-        {healthStats?.stale && !healthStats.stuck && (
+        {syncWedged && (
+          <div className="flex items-center gap-1 text-xs font-medium text-warning">
+            <AlertCircle className="size-3 shrink-0" />
+            {integration.last_sync_at
+              ? `Sync looks stuck — still syncing since ${formatDistanceToNow(integration.last_sync_at)}`
+              : "Sync looks stuck"}
+          </div>
+        )}
+
+        {!isPushOnly && healthStats?.stale && !healthStats.stuck && (
           <div className="flex items-center gap-1 text-xs font-medium text-warning">
             <AlertCircle className="size-3 shrink-0" />
             {integration.last_sync_at
@@ -444,11 +695,13 @@ export function IntegrationCard({
           </div>
         )}
 
+        {activeRejection && <ConnectorRejectionPanel rejection={activeRejection} />}
+
         {effectiveSyncError && (
           <ErrorPanel error={effectiveSyncError} />
         )}
 
-        {healthStats && (healthStats.success_rate_7d != null || healthStats.avg_sync_duration_ms_7d != null) && (
+        {!isPushOnly && healthStats && (healthStats.success_rate_7d != null || healthStats.avg_sync_duration_ms_7d != null) && (
           <div className="flex items-center gap-3 rounded-md bg-muted/50 px-2.5 py-1.5 text-xs text-muted-foreground">
             {healthStats.success_rate_7d != null && (
               <span
@@ -466,7 +719,7 @@ export function IntegrationCard({
               <span className="text-muted-foreground/40">·</span>
             )}
             {healthStats.avg_sync_duration_ms_7d != null && (
-              <span>avg {(healthStats.avg_sync_duration_ms_7d / 1000).toFixed(1)}s</span>
+              <span>avg {formatSyncDuration(healthStats.avg_sync_duration_ms_7d)}</span>
             )}
             <span className="ml-auto opacity-60">7d</span>
           </div>

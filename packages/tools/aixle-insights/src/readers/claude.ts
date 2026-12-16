@@ -19,6 +19,7 @@ interface ClaudeUsage {
 
 /** Subset of a Claude Code JSONL message. */
 interface ClaudeMessage {
+  id?: string;
   model?: string;
   usage?: ClaudeUsage;
   content?: unknown;
@@ -33,6 +34,7 @@ interface ClaudeTranscriptLine {
   cwd?: string;
   isMeta?: boolean;
   message?: ClaudeMessage;
+  requestId?: string;
 }
 
 export type ClaudeDerivativeEventType = "edit" | "commit" | "test" | "tool_use";
@@ -226,6 +228,8 @@ export interface ClaudeTranscriptTurn {
    * instead of skipping the turn forever on its unchanged id (AIX-259).
    */
   contentHash: string;
+  messageIds: string[];
+  requestIds: string[];
 }
 
 /** Payload shape for the parent chat turn (carries full token cost). */
@@ -257,6 +261,9 @@ export interface ClaudePayload extends IngestPayload {
     cost_model: "token_count";
     nav_tool_calls: number;
     total_tool_calls: number;
+    message_ids?: string[];
+    request_ids?: string[];
+    prompt_id?: string;
   };
 }
 
@@ -343,6 +350,14 @@ function hasTextContent(content: unknown): boolean {
 
 interface MutableTranscriptTurn extends ClaudeTranscriptTurn {
   persisted?: boolean;
+  /**
+   * message.ids whose usage snapshot has already been counted into this turn.
+   * Claude Code can split one model response into consecutive assistant lines
+   * sharing the same message.id, each carrying the full (not incremental) usage
+   * snapshot. Counting usage once per id prevents a 2x token/cost inflation
+   * while still summing genuinely distinct API calls in a tool-use round-trip.
+   */
+  usageCountedMessageIds?: Set<string>;
 }
 
 function newTurn(
@@ -375,7 +390,10 @@ function newTurn(
     navToolCalls: 0,
     totalToolCalls: 0,
     contentHash: "",
+    messageIds: [],
+    requestIds: [],
     persisted: false,
+    usageCountedMessageIds: new Set<string>(),
   };
 }
 
@@ -552,12 +570,15 @@ export async function parseTranscriptFile(
 
         if (!currentTurn || currentTurn.sessionId !== sessionId) {
           currentTurnIndex += 1;
-          currentTurn = newTurn(sessionId, currentTurnIndex, filePath, fileSize, timestamp);
+          currentTurn = newTurn(sessionId, currentTurnIndex, filePath, fileSize, timestamp, promptId);
         }
         currentTurn.cwd = cwd ?? currentTurn.cwd;
 
         const usage = entry.message.usage;
-        if (usage) {
+        const messageId = entry.message.id;
+        const usageAlreadyCounted =
+          typeof messageId === "string" && (currentTurn.usageCountedMessageIds?.has(messageId) ?? false);
+        if (usage && !usageAlreadyCounted) {
           currentTurn.tokensIn +=
             (usage.input_tokens ?? 0) +
             (usage.cache_creation_input_tokens ?? 0) +
@@ -565,11 +586,18 @@ export async function parseTranscriptFile(
           currentTurn.tokensOut += usage.output_tokens ?? 0;
           currentTurn.cacheWriteTokens += usage.cache_creation_input_tokens ?? 0;
           currentTurn.cacheReadTokens += usage.cache_read_input_tokens ?? 0;
-        } else if (verbose) {
+          if (typeof messageId === "string") currentTurn.usageCountedMessageIds?.add(messageId);
+        } else if (!usage && verbose) {
           console.warn(`[warn] ${filePath}:${lineNumber} — assistant message has no usage`);
         }
 
         if (entry.message.model) currentTurn.model = entry.message.model;
+        if (messageId && !currentTurn.messageIds.includes(messageId)) {
+          currentTurn.messageIds.push(messageId);
+        }
+        if (entry.requestId && !currentTurn.requestIds.includes(entry.requestId)) {
+          currentTurn.requestIds.push(entry.requestId);
+        }
         currentTurn.occurredAt = timestamp > currentTurn.occurredAt ? timestamp : currentTurn.occurredAt;
 
         const text = extractContentText(entry.message.content).join("\n\n").trim();
@@ -589,7 +617,7 @@ export async function parseTranscriptFile(
   }
 
   flushCurrentTurn();
-  return finalizedTurns.map(({ persisted: _persisted, ...turn }) => ({
+  return finalizedTurns.map(({ persisted: _persisted, usageCountedMessageIds: _usageCounted, ...turn }) => ({
     ...turn,
     contentHash: computeTurnContentHash(turn),
   }));
@@ -631,6 +659,9 @@ export function mapTranscriptTurn(
       // Zero is intentional: confirms no tool activity on this turn (not an omission).
       nav_tool_calls: turn.navToolCalls,
       total_tool_calls: turn.totalToolCalls,
+      message_ids: turn.messageIds.length > 0 ? turn.messageIds : undefined,
+      request_ids: turn.requestIds.length > 0 ? turn.requestIds : undefined,
+      prompt_id: turn.promptId,
     },
   };
 

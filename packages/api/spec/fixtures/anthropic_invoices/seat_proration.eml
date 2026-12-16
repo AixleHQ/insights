@@ -1,0 +1,17 @@
+From: invoice+statements@mail.anthropic.com
+To: billing@example.test
+Subject: Your receipt from Anthropic, PBC #0000-0000-0001
+Date: Tue, 01 Sep 2026 12:00:00 +0000
+Message-ID: <synthetic-seat-proration@example.test>
+Authentication-Results: mx.example.test; dkim=pass header.i=@mail.anthropic.com; spf=pass; dmarc=pass
+Content-Type: text/plain; charset=UTF-8
+
+Anthropic, PBC  (https://www.anthropic.com/)
+
+Anthropic, PBC
+
+Receipt from Anthropic, PBC $10.00 Paid September 1, 2026 (invoice illustration) Download invoice (https://example.test/invoice.pdf) Download receipt (https://example.test/receipt.pdf) Receipt number 0000-0000-0001 Invoice number TESTACCT-0001 Payment method Link
+
+Receipt #0000-0000-0001 Sep 1-Sep 21, 2026 Remaining time on 10 x Team plan - Standard after 01 Sep 2026 Qty 10 $200.00 Unused time on 9 x Team plan - Standard after 01 Sep 2026 Qty 9 -$190.00 Total $10.00 Amount paid $10.00 Questions? Visit our support site (https://support.anthropic.com/).
+
+Powered by stripe

@@ -103,28 +103,38 @@ RSpec.describe 'Api::V1::Organizations', type: :request do
   end
 
   describe 'POST /api/v1/organizations' do
-    it 'creates a new organization and makes the user an owner' do
-      authenticated_post '/api/v1/organizations', user: user, params: { name: 'New Org', description: 'Test' }
+    it 'returns 403 for a normal user and creates nothing' do
+      expect do
+        authenticated_post '/api/v1/organizations', user: user, params: { name: 'New Org', description: 'Test' }
+      end.not_to change(Organization, :count)
 
-      expect_created
-      expect(json_data[:name]).to eq('New Org')
-
-      new_org = Organization.find(json_data[:id])
-      expect(new_org.organization_memberships.find_by(user: user).role).to eq('owner')
+      expect_forbidden
     end
 
-    it 'allows create when the user only has inactive memberships' do
+    it 'returns 403 when the user only has inactive memberships' do
       only_inactive_user = create(:user)
       inactive_org = create(:organization, :inactive)
       create(:organization_membership, user: only_inactive_user, organization: inactive_org, role: 'member')
 
-      authenticated_post '/api/v1/organizations',
-                         user: only_inactive_user,
-                         params: { name: 'Fresh Org', description: 'After inactive' }
+      expect do
+        authenticated_post '/api/v1/organizations',
+                           user: only_inactive_user,
+                           params: { name: 'Fresh Org', description: 'After inactive' }
+      end.not_to change(Organization, :count)
+
+      expect_forbidden
+    end
+
+    it 'lets a global admin create an organization and become its owner' do
+      admin = create(:user, :global_admin)
+
+      authenticated_post '/api/v1/organizations', user: admin, params: { name: 'New Org', description: 'Test' }
 
       expect_created
-      expect(json_data[:name]).to eq('Fresh Org')
+      expect(json_data[:name]).to eq('New Org')
       expect(json_data[:isActive]).to eq(true)
+      new_org = Organization.find(json_data[:id])
+      expect(new_org.organization_memberships.find_by(user: admin).role).to eq('owner')
     end
   end
 
@@ -368,6 +378,76 @@ RSpec.describe 'Api::V1::Organizations', type: :request do
 
       expect_success
       expect(json_data[:estimatedRecords]).to be_nil
+    end
+  end
+
+  describe 'organization timezone' do
+    let(:owner) { user }
+    let(:member) { create(:user) }
+    let!(:member_membership) do
+      create(:organization_membership, user: member, organization: organization, role: 'member')
+    end
+
+    it 'serializes timezone UTC when unset' do
+      authenticated_get "/api/v1/organizations/#{organization.id}", user: owner, organization: organization
+      expect_success
+      expect(json_data[:timezone]).to eq('UTC')
+    end
+
+    it 'serializes a stored IANA timezone' do
+      OrganizationSetting.set(organization, 'timezone', 'America/New_York')
+      authenticated_get "/api/v1/organizations/#{organization.id}", user: member, organization: organization
+      expect_success
+      expect(json_data[:timezone]).to eq('America/New_York')
+    end
+
+    it 'rejects a non-IANA timezone setting' do
+      authenticated_put "/api/v1/organizations/#{organization.id}/settings/timezone",
+                        user: owner, organization: organization, params: { value: 'Not/AZone' }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(json_response[:error]).to eq('Invalid timezone')
+    end
+
+    describe 'PUT /api/v1/organizations/:id/settings/timezone' do
+      it 'lets an owner store a valid IANA timezone and GET returns it' do
+        authenticated_put "/api/v1/organizations/#{organization.id}/settings/timezone",
+                          user: owner, organization: organization, params: { value: 'America/New_York' }
+        expect_success
+        expect(OrganizationSetting.find_by(organization: organization, key: 'timezone').value).to eq('America/New_York')
+
+        authenticated_get "/api/v1/organizations/#{organization.id}", user: member, organization: organization
+        expect_success
+        expect(json_data[:timezone]).to eq('America/New_York')
+      end
+
+      it 'lets a global admin store a timezone' do
+        create(:organization_membership, user: admin_user, organization: organization, role: 'member')
+
+        authenticated_put "/api/v1/organizations/#{organization.id}/settings/timezone",
+                          user: admin_user, organization: organization, params: { value: 'Europe/Berlin' }
+        expect_success
+        expect(OrganizationSetting.find_by(organization: organization, key: 'timezone').value).to eq('Europe/Berlin')
+      end
+
+      it 'forbids a plain member and leaves the value unchanged' do
+        OrganizationSetting.set(organization, 'timezone', 'Europe/London')
+
+        authenticated_put "/api/v1/organizations/#{organization.id}/settings/timezone",
+                          user: member, organization: organization, params: { value: 'America/New_York' }
+
+        expect_forbidden
+        expect(OrganizationSetting.find_by(organization: organization, key: 'timezone').value).to eq('Europe/London')
+      end
+
+      it 'does not change the stored value when the timezone is invalid' do
+        OrganizationSetting.set(organization, 'timezone', 'Europe/London')
+
+        authenticated_put "/api/v1/organizations/#{organization.id}/settings/timezone",
+                          user: owner, organization: organization, params: { value: 'Not/AZone' }
+
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(OrganizationSetting.find_by(organization: organization, key: 'timezone').value).to eq('Europe/London')
+      end
     end
   end
 end

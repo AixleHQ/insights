@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { cn, formatDistanceToNow, formatCurrency, formatNumber, formatLocalDate, organizationMemberUserId } from "./utils";
+import { cn, formatDistanceToNow, formatCurrency, formatNumber, formatLocalDate, getInitials, avatarFallbackClass, organizationMemberUserId, parseGitRemoteUrl, humanizeToolName, hasCuratedToolLabel } from "./utils";
 
 describe("cn", () => {
   it("should merge class names", () => {
@@ -70,10 +70,36 @@ describe("formatDistanceToNow", () => {
     expect(formatDistanceToNow(twoHoursAgo)).toBe("2h ago");
   });
 
-  it("should return days for times within a week", () => {
+  it("returns days for times up to 13 days old", () => {
     const now = new Date();
     const threeDaysAgo = new Date(now.getTime() - 3 * 24 * 60 * 60 * 1000);
     expect(formatDistanceToNow(threeDaysAgo)).toBe("3d ago");
+  });
+
+  it("returns days for events 7–13 days old (AIX-749)", () => {
+    const now = new Date();
+    // 7 days — was "1w ago", should be "7d ago"
+    expect(
+      formatDistanceToNow(new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000))
+    ).toBe("7d ago");
+    // 13 days — was "1w ago", should be "13d ago"
+    expect(
+      formatDistanceToNow(new Date(now.getTime() - 13 * 24 * 60 * 60 * 1000))
+    ).toBe("13d ago");
+  });
+
+  it("returns 2w ago at exactly 14 days (AIX-749 boundary)", () => {
+    const now = new Date();
+    expect(
+      formatDistanceToNow(new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000))
+    ).toBe("2w ago");
+  });
+
+  it("returns 13d ago at 13 days 23h 59m (just below 14d boundary)", () => {
+    const now = new Date();
+    const almostFourteen =
+      now.getTime() - (14 * 24 * 60 * 60 * 1000 - 60 * 1000); // 14d − 1min
+    expect(formatDistanceToNow(new Date(almostFourteen))).toBe("13d ago");
   });
 
   it("should return weeks for times within a month", () => {
@@ -82,8 +108,24 @@ describe("formatDistanceToNow", () => {
     expect(formatDistanceToNow(twoWeeksAgo)).toBe("2w ago");
   });
 
+  it("should return days for 7–13 day old dates (not weeks)", () => {
+    const now = new Date();
+    const tenDaysAgo = new Date(now.getTime() - 10 * 24 * 60 * 60 * 1000);
+    expect(formatDistanceToNow(tenDaysAgo)).toBe("10d ago");
+  });
+
   it("should accept string dates", () => {
     expect(formatDistanceToNow("2026-01-26T11:55:00Z")).toBe("5m ago");
+  });
+
+  it("includes year when the date is in a previous calendar year", () => {
+    vi.setSystemTime(new Date("2026-09-07T12:00:00Z"));
+    expect(formatDistanceToNow("2025-12-01T12:00:00Z")).toBe("Dec 1, 2025");
+  });
+
+  it("omits year for calendar dates in the current year", () => {
+    vi.setSystemTime(new Date("2026-09-07T12:00:00Z"));
+    expect(formatDistanceToNow("2026-03-01T12:00:00Z")).toBe("Mar 1");
   });
 });
 
@@ -116,6 +158,54 @@ describe("formatNumber", () => {
   });
 });
 
+describe("getInitials", () => {
+  it("returns first letters of each word in a full name", () => {
+    expect(getInitials("Alice Johnson")).toBe("AJ");
+  });
+
+  it("caps at 2 characters for names with 3+ words", () => {
+    expect(getInitials("Alice Marie Johnson")).toBe("AM");
+  });
+
+  it("returns a single uppercase letter for a one-word name", () => {
+    expect(getInitials("Alice")).toBe("A");
+  });
+
+  it("uppercases lowercase input", () => {
+    expect(getInitials("alice johnson")).toBe("AJ");
+  });
+
+  it("handles extra spaces between words", () => {
+    expect(getInitials("Alice  Johnson")).toBe("AJ");
+  });
+
+  it("falls back to 2 chars of email prefix when name is absent", () => {
+    expect(getInitials(undefined, "bob@example.com")).toBe("BO");
+  });
+
+  it("falls back to email when name is null", () => {
+    expect(getInitials(null, "carol@example.com")).toBe("CA");
+  });
+
+  it("returns U when both name and email are absent", () => {
+    expect(getInitials()).toBe("U");
+  });
+
+  it("uppercases email-derived initials", () => {
+    expect(getInitials(undefined, "zara@example.com")).toBe("ZA");
+  });
+});
+
+describe("avatarFallbackClass", () => {
+  it("returns a solid chart-token class", () => {
+    expect(avatarFallbackClass("Alice Johnson")).toMatch(/^bg-chart-\d text-white$/);
+  });
+
+  it("is stable for the same seed", () => {
+    expect(avatarFallbackClass("Alice")).toBe(avatarFallbackClass("Alice"));
+  });
+});
+
 describe("organizationMemberUserId", () => {
   it("falls back to nested user.id when top-level ids are absent", () => {
     expect(
@@ -131,5 +221,83 @@ describe("organizationMemberUserId", () => {
     expect(organizationMemberUserId({ userId: "explicit-id", user: { id: "nested" } })).toBe(
       "explicit-id"
     );
+  });
+});
+
+describe("getInitials", () => {
+  it("returns first letters of each word in a full name", () => {
+    expect(getInitials("Alice Johnson")).toBe("AJ");
+  });
+
+  it("caps at 2 characters for names with 3+ words", () => {
+    expect(getInitials("Alice Marie Johnson")).toBe("AM");
+  });
+
+  it("returns a single uppercase letter for a one-word name", () => {
+    expect(getInitials("Alice")).toBe("A");
+  });
+
+  it("falls back to 2 chars of email prefix when name is absent", () => {
+    expect(getInitials(undefined, "bob@example.com")).toBe("BO");
+  });
+
+  it("returns U when both name and email are absent", () => {
+    expect(getInitials()).toBe("U");
+  });
+});
+
+describe("avatarFallbackClass", () => {
+  it("defaults to a solid chart fill", () => {
+    expect(avatarFallbackClass("Alice")).toMatch(/bg-chart-\d text-white/);
+  });
+
+  it("returns muted grey when tone is muted", () => {
+    expect(avatarFallbackClass("Alice", "muted")).toBe("bg-muted text-muted-foreground");
+  });
+
+  it("is stable for the same seed in chart tone", () => {
+    expect(avatarFallbackClass("Alice")).toBe(avatarFallbackClass("Alice"));
+  });
+});
+
+describe("parseGitRemoteUrl", () => {
+  it("parses https remotes", () => {
+    expect(parseGitRemoteUrl("https://github.com/org/repo.git")).toEqual({
+      name: "repo",
+      fullName: "org/repo",
+    });
+  });
+
+  it("parses scp-like ssh remotes", () => {
+    expect(parseGitRemoteUrl("git@github.com:org/repo.git")).toEqual({
+      name: "repo",
+      fullName: "org/repo",
+    });
+  });
+
+  it("handles nested group paths and trailing slashes", () => {
+    expect(parseGitRemoteUrl("https://gitlab.com/group/sub/repo/")).toEqual({
+      name: "repo",
+      fullName: "sub/repo",
+    });
+  });
+
+  it("returns null for values without a repo path", () => {
+    expect(parseGitRemoteUrl("not-a-url")).toBeNull();
+    expect(parseGitRemoteUrl("   ")).toBeNull();
+  });
+});
+
+describe("humanizeToolName — AIX-631 label fixes", () => {
+  it('maps bedrock_api to "Amazon Bedrock"', () => {
+    expect(humanizeToolName("bedrock_api")).toBe("Amazon Bedrock");
+  });
+
+  it('maps custom to "Custom"', () => {
+    expect(humanizeToolName("custom")).toBe("Custom");
+  });
+
+  it("hasCuratedToolLabel returns true for bedrock_api", () => {
+    expect(hasCuratedToolLabel("bedrock_api")).toBe(true);
   });
 });

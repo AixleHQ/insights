@@ -3,7 +3,6 @@ import { cn } from "@/lib/utils";
 import { Link } from "react-router-dom";
 import {
   ArrowLeft,
-  Plus,
   AlertCircle,
   AlertTriangle,
   MoreHorizontal,
@@ -169,7 +168,7 @@ function AccountSkeleton() {
         </div>
       </CardHeader>
       <CardContent className="space-y-3">
-        <Skeleton className="h-5 w-24" />
+        <Skeleton className="h-7 w-28 rounded-full" />
         <Skeleton className="h-4 w-40" />
       </CardContent>
     </Card>
@@ -359,21 +358,9 @@ function AvailableCardFooter({
   provider: ToolProvider;
   onConnect: (provider: ToolProvider) => void;
 }) {
-  const features = INGEST_PROVIDER_INFO[provider.id]?.features.slice(0, 3) ?? [];
   return (
-    <div className="space-y-4">
-      {features.length > 0 && (
-        <ul className="space-y-1 text-xs text-muted-foreground">
-          {features.map((feature, i) => (
-            <li key={i} className="flex items-center gap-2">
-              <div className="size-1 rounded-full bg-muted-foreground" />
-              {feature}
-            </li>
-          ))}
-        </ul>
-      )}
+    <div className="px-6 py-4">
       <Button className="w-full" onClick={() => onConnect(provider)}>
-        <Plus className="mr-2 size-4" />
         Connect
       </Button>
     </div>
@@ -388,6 +375,7 @@ function ToolCard({
   onToggleActive,
   onReconnect,
   isToggling,
+  canUnlink = true,
 }: {
   provider: ToolProvider;
   linkedAccount?: ToolAccount;
@@ -396,6 +384,8 @@ function ToolCard({
   onToggleActive?: (accountId: string, newValue: "inactive" | "active") => void;
   onReconnect?: (accountId: string) => void;
   isToggling?: boolean;
+  /** Viewers are untracked (US 7 / B7): they cannot unlink a tool account. */
+  canUnlink?: boolean;
 }) {
   const [disconnectTarget, setDisconnectTarget] = useState<string | null>(null);
 
@@ -412,87 +402,110 @@ function ToolCard({
     <>
       <Card className={cn("group relative transition-all hover:shadow-md", isLinked && isInactive && "opacity-60")}>
         <CardHeader className="pb-3">
-          <div className="flex items-start justify-between">
-            <div className="flex items-center gap-3">
-              <ProviderLogo provider={provider.id} showBackground size="md" className="shrink-0" />
-              <div>
-                <CardTitle className="type-body-lg">{provider.name}</CardTitle>
-                <CardDescription className="text-xs">{provider.description}</CardDescription>
-                {isLinked && (
-                  <div className="mt-1">
-                    <ScopeBadge />
+          <div className="flex items-start gap-3">
+            <ProviderLogo provider={provider.id} showBackground size="md" className="shrink-0 mt-0.5" />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <CardTitle className="type-body-lg">{provider.name}</CardTitle>
+                    {!isLinked && <ScopeBadge />}
                   </div>
+                  <CardDescription className="text-xs">{provider.description}</CardDescription>
+                </div>
+                {isLinked && (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="size-8 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+                      >
+                        <MoreHorizontal className="size-4" />
+                        <span className="sr-only">Actions</span>
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      {!requiresSetup && (
+                        <DropdownMenuItem
+                          onClick={() => onToggleActive?.(linkedAccount.id, isActive ? "inactive" : "active")}
+                          disabled={isToggling}
+                        >
+                          {isActive ? "Disable" : "Enable"}
+                        </DropdownMenuItem>
+                      )}
+                      {linkedAccount.tokenExpired && (
+                        <DropdownMenuItem onClick={() => onReconnect?.(linkedAccount.id)}>
+                          Reconnect
+                        </DropdownMenuItem>
+                      )}
+                      {canUnlink && (
+                        <>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            className="text-destructive"
+                            onClick={() => setDisconnectTarget(linkedAccount.id)}
+                          >
+                            Disconnect
+                          </DropdownMenuItem>
+                        </>
+                      )}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
                 )}
               </div>
             </div>
-            {isLinked ? (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-8 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
-                  >
-                    <MoreHorizontal className="size-4" />
-                    <span className="sr-only">Actions</span>
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  {!requiresSetup && (
-                    <DropdownMenuItem
-                      onClick={() => onToggleActive?.(linkedAccount.id, isActive ? "inactive" : "active")}
-                      disabled={isToggling}
-                    >
-                      {isActive ? "Disable" : "Enable"}
-                    </DropdownMenuItem>
-                  )}
-                  {linkedAccount.tokenExpired && (
-                    <DropdownMenuItem onClick={() => onReconnect?.(linkedAccount.id)}>
-                      Reconnect
-                    </DropdownMenuItem>
-                  )}
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    className="text-destructive"
-                    onClick={() => setDisconnectTarget(linkedAccount.id)}
-                  >
-                    Disconnect
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            ) : (
-              <ScopeBadge />
-            )}
           </div>
         </CardHeader>
-        <CardContent className="space-y-3">
+        <CardContent className="space-y-3 p-0">
           {isLinked && (
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge variant="outline" className={cn("gap-1", status.bg)}>
-                <StatusIcon className={cn("size-3", status.color)} />
-                <span className={status.color}>{status.label}</span>
-              </Badge>
-              {linkedAccount.tokenExpired && (
-                <Badge variant="outline" className="border-warning/50 text-warning">
-                  <AlertTriangle className="mr-1 size-3" />
-                  Token expired
-                </Badge>
-              )}
+            <div className="flex items-center justify-between gap-2 px-6 py-4">
+              <p className="text-sm text-muted-foreground">
+                Linked as {linkedAccount.externalUsername || linkedAccount.externalUserId || "Aixle Insights"}
+              </p>
+              <div className="flex shrink-0 items-center gap-2">
+                <div
+                  data-testid={`tool-status-pill-${provider.id}`}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm font-medium",
+                    status.bg
+                  )}
+                >
+                  <StatusIcon className={cn("size-4", status.color)} />
+                  <span className={status.color}>{status.label}</span>
+                </div>
+                {linkedAccount.tokenExpired && (
+                  <Badge variant="outline" className="border-warning/50 text-warning">
+                    <AlertTriangle className="mr-1 size-3" />
+                    Token expired
+                  </Badge>
+                )}
+              </div>
             </div>
           )}
-          {isLinked && (
-            <p className="text-sm text-muted-foreground">
-              Linked as {linkedAccount.externalUsername || linkedAccount.externalUserId || "Aixle Insights"}
-            </p>
-          )}
           {isLinked && requiresSetup && (
-            <p className="type-caption text-muted-foreground">
+            <p className="type-caption px-6 pb-4 text-muted-foreground">
               This tool will become active after it sends its first event to Aixle Insights.
             </p>
           )}
-          {!isLinked && (
-            <AvailableCardFooter provider={provider} onConnect={onConnect} />
-          )}
+          {!isLinked && (() => {
+            const features = INGEST_PROVIDER_INFO[provider.id]?.features ?? [];
+            return (
+              <>
+                {features.length > 0 && (
+                  <ul className="space-y-1 px-6 pb-3">
+                    {features.map((f) => (
+                      <li key={f} className="flex items-center gap-2 text-sm text-muted-foreground">
+                        <span className="size-1.5 shrink-0 rounded-full bg-muted-foreground/50" />
+                        {f}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <AvailableCardFooter provider={provider} onConnect={onConnect} />
+              </>
+            );
+          })()}
         </CardContent>
       </Card>
 
@@ -693,8 +706,8 @@ export function ToolAccounts({ embedded = false }: { embedded?: boolean }) {
           </CardContent>
         </Card>
       ) : isLoading ? (
-        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {Array.from({ length: 6 }).map((_, i) => (
+        <div className="grid gap-4 md:grid-cols-2">
+          {Array.from({ length: 4 }).map((_, i) => (
             <AccountSkeleton key={i} />
           ))}
         </div>
@@ -718,7 +731,7 @@ export function ToolAccounts({ embedded = false }: { embedded?: boolean }) {
                 </p>
               </div>
             ) : (
-              <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+              <div className="grid gap-4 md:grid-cols-2">
                 {connectedProviders.map((provider) => (
                   <ToolCard
                     key={provider.id}
@@ -728,6 +741,7 @@ export function ToolAccounts({ embedded = false }: { embedded?: boolean }) {
                     onDisconnect={handleDisconnect}
                     onToggleActive={handleToggleActive}
                     onReconnect={handleReconnectClick}
+                    canUnlink={canContribute}
                     isToggling={updateAccount.isPending && updateAccount.variables?.accountId === linkedProviders.get(provider.id)?.id && !updateAccount.variables?.accessToken}
                   />
                 ))}
@@ -747,7 +761,7 @@ export function ToolAccounts({ embedded = false }: { embedded?: boolean }) {
                 return (
                   <div key={category} className="space-y-4">
                     <h2 className="type-body-lg font-medium">{categoryLabels[category]}</h2>
-                    <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+                    <div className="grid gap-4 md:grid-cols-2">
                       {providers.map((provider) => (
                         <ToolCard
                           key={provider.id}

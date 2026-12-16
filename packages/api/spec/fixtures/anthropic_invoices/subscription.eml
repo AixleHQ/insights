@@ -1,0 +1,17 @@
+From: invoice+statements@mail.anthropic.com
+To: billing@example.test
+Subject: Your receipt from Anthropic, PBC #0000-0000-0002
+Date: Fri, 21 Aug 2026 12:00:00 +0000
+Message-ID: <synthetic-subscription@example.test>
+Authentication-Results: mx.example.test; dkim=pass header.i=@mail.anthropic.com; spf=pass; dmarc=pass
+Content-Type: text/plain; charset=UTF-8
+
+Anthropic, PBC  (https://www.anthropic.com/)
+
+Anthropic, PBC
+
+Receipt from Anthropic, PBC $375.00 Paid August 21, 2026 (invoice illustration) Download invoice (https://example.test/invoice.pdf) Download receipt (https://example.test/receipt.pdf) Receipt number 0000-0000-0002 Invoice number TESTACCT-0002 Payment method Link
+
+Receipt #0000-0000-0002 Aug 21-Sep 21, 2026 Team plan - Premium Qty 2 $250.00 $125.00 each Team plan - Standard Qty 5 $125.00 $25.00 each Total $375.00 Amount paid $375.00 Questions? Visit our support site (https://support.anthropic.com/).
+
+Powered by stripe

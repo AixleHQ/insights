@@ -1,6 +1,20 @@
-import { describe, it, expect } from "vitest";
-import { render, screen } from "@/test/utils";
+import { describe, it, expect, vi } from "vitest";
+import { render, screen, fireEvent } from "@/test/utils";
 import { MetricCard, MetricGrid } from "./MetricCard";
+
+describe("MetricCard wrapValue", () => {
+  it("truncates long values by default", () => {
+    render(<MetricCard label="Cost" value="$0.000004" />);
+    expect(screen.getByText("$0.000004")).toHaveClass("truncate");
+  });
+
+  it("renders the whole value without truncation when wrapValue is set", () => {
+    render(<MetricCard label="Cost" value="$0.000004" wrapValue />);
+    const el = screen.getByText("$0.000004");
+    expect(el).not.toHaveClass("truncate");
+    expect(el).not.toHaveClass("whitespace-nowrap");
+  });
+});
 
 describe("MetricCard", () => {
   describe("label rendering", () => {
@@ -99,19 +113,49 @@ describe("MetricCard", () => {
   });
 
   describe("trend colors", () => {
-    it("applies success color class for up trend", () => {
+    it("applies the status success color for up trend", () => {
       render(<MetricCard label="x" value={1} delta="+5%" trend="up" />);
-      expect(screen.getByText("+5%").closest("span")).toHaveClass("text-success");
+      expect(screen.getByText("+5%").closest("span")).toHaveClass("text-chart-status-success");
     });
 
-    it("applies destructive color class for down trend", () => {
+    it("applies the status error color for down trend", () => {
       render(<MetricCard label="x" value={1} delta="-5%" trend="down" />);
-      expect(screen.getByText("-5%").closest("span")).toHaveClass("text-destructive");
+      expect(screen.getByText("-5%").closest("span")).toHaveClass("text-chart-status-error");
     });
 
     it("applies muted color class for neutral trend", () => {
       render(<MetricCard label="x" value={1} delta="0%" trend="neutral" />);
       expect(screen.getByText("0%").closest("span")).toHaveClass("text-muted-foreground");
+    });
+  });
+
+  describe("onClick / interactivity", () => {
+    it("is not interactive by default (no button role)", () => {
+      render(<MetricCard label="Billed" value={10} />);
+      expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    });
+
+    it("exposes a button role and fires onClick when clicked", () => {
+      const onClick = vi.fn();
+      render(<MetricCard label="Billed" value={10} onClick={onClick} />);
+      const card = screen.getByRole("button");
+      fireEvent.click(card);
+      expect(onClick).toHaveBeenCalledTimes(1);
+    });
+
+    it("fires onClick on Enter and Space keydown", () => {
+      const onClick = vi.fn();
+      render(<MetricCard label="Billed" value={10} onClick={onClick} />);
+      const card = screen.getByRole("button");
+      fireEvent.keyDown(card, { key: "Enter" });
+      fireEvent.keyDown(card, { key: " " });
+      expect(onClick).toHaveBeenCalledTimes(2);
+    });
+
+    it("is focusable when interactive", () => {
+      const onClick = vi.fn();
+      render(<MetricCard label="Billed" value={10} onClick={onClick} />);
+      expect(screen.getByRole("button")).toHaveAttribute("tabindex", "0");
     });
   });
 });

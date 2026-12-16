@@ -45,6 +45,67 @@ RSpec.describe 'Api::V1::OrganizationConnectors', type: :request do
       expect_success
       expect(json_data.map { |c| c[:id] }).not_to include(inactive.id)
     end
+
+    context 'when the caller is not an org owner' do
+      let(:project_owner) { create(:user) }
+      let(:outsider) { create(:user) }
+
+      before do
+        create(:organization_membership, user: project_owner, organization: organization, role: 'member')
+        project = create(:project, organization: organization, owner: nil)
+        create(:project_membership, user: project_owner, project: project, role: 'owner')
+      end
+
+      it 'returns 200 for an org member' do
+        authenticated_get "/api/v1/organizations/#{organization.id}/connectors", user: member, organization: organization
+
+        expect_success
+        expect(json_data).not_to be_empty
+        # Non-owner payload carries no owner-only details (can_manage / show_rejection are false).
+        expect(json_data.first[:rejection]).to be_nil
+      end
+
+      it 'returns the connector list for a project owner who is only an org member' do
+        authenticated_get "/api/v1/organizations/#{organization.id}/connectors", user: project_owner, organization: organization
+
+        expect_success
+        expect(json_data).not_to be_empty
+      end
+
+      it 'returns 200 for an org viewer' do
+        viewer = create(:user)
+        create(:organization_membership, user: viewer, organization: organization, role: 'viewer')
+        authenticated_get "/api/v1/organizations/#{organization.id}/connectors", user: viewer, organization: organization
+
+        expect_success
+        expect(json_data).not_to be_empty
+      end
+
+      it 'returns 403 for a non-member' do
+        authenticated_get "/api/v1/organizations/#{organization.id}/connectors", user: outsider, organization: organization
+        expect_forbidden
+      end
+
+      it "does not let another org's owner read this org's list" do
+        other_org = create(:organization)
+        other_owner = create(:user)
+        create(:organization_membership, user: other_owner, organization: other_org, role: 'owner')
+
+        authenticated_get "/api/v1/organizations/#{organization.id}/connectors", user: other_owner, organization: organization
+        expect(response).to have_http_status(:forbidden).or have_http_status(:not_found)
+      end
+    end
+
+    # A non-member super admin is stopped by org-context scoping (set_current_organization) before
+    # the policy runs, for every org endpoint; the policy-level SA allowance is in the policy spec.
+    it 'returns 200 for a super admin who is also an org member' do
+      super_admin = create(:user, :global_admin)
+      create(:organization_membership, user: super_admin, organization: organization, role: 'member')
+      authenticated_get "/api/v1/organizations/#{organization.id}/connectors", user: super_admin, organization: organization
+
+      expect_success
+      expect(json_data.length).to eq(1)
+    end
   end
 
   describe 'GET /api/v1/organizations/:organization_id/connectors/:id' do
@@ -179,6 +240,43 @@ RSpec.describe 'Api::V1::OrganizationConnectors', type: :request do
           end
         end
       end
+
+      describe 'openai connector with a pasted Org Admin key' do
+        let(:usage_url) { %r{api\.openai\.com/v1/organization/usage/completions} }
+
+        it 'strips whitespace before probing OpenAI' do
+          probe = stub_request(:get, usage_url)
+            .with(headers: { 'Authorization' => 'Bearer sk-admin-abc123' })
+            .to_return(status: 200, body: '{"data":[]}', headers: { 'Content-Type' => 'application/json' })
+
+          authenticated_post "/api/v1/organizations/#{organization.id}/connectors",
+                             user: admin,
+                             organization: organization,
+                             params: { connector_type: 'openai', access_token: "  sk-admin-abc123 \n" }
+
+          expect_created
+          expect(probe).to have_been_requested
+          expect(OrganizationConnector.find_by(connector_type: 'openai').access_token).to eq('sk-admin-abc123')
+        end
+
+        it "returns OpenAI's rejection reason instead of the sk-admin hint" do
+          stub_request(:get, usage_url).to_return(
+            status: 401,
+            body: '{"error":{"message":"Incorrect API key provided: sk-admin-****c123.","code":"invalid_api_key"}}',
+            headers: { 'Content-Type' => 'application/json' }
+          )
+
+          authenticated_post "/api/v1/organizations/#{organization.id}/connectors",
+                             user: admin,
+                             organization: organization,
+                             params: { connector_type: 'openai', access_token: 'sk-admin-abc123' }
+
+          expect_unprocessable
+          error = json_response[:errors][:access_token].first
+          expect(error).to include('Incorrect API key provided')
+          expect(error).not_to include('ensure you are using an Org Admin API key')
+        end
+      end
     end
 
     context 'with a Cursor connector' do
@@ -217,6 +315,50 @@ RSpec.describe 'Api::V1::OrganizationConnectors', type: :request do
                              user: admin,
                              organization: organization,
                              params: { connector_type: 'cursor', access_token: 'bad-key' }
+        }.not_to change(OrganizationConnector, :count)
+      end
+    end
+
+    context 'with a Bedrock connector (credential-less)' do
+      let(:bedrock_config) { { log_group_name: 'bedrock-invocation-logs', region: 'us-east-1' } }
+
+      it 'creates a bedrock connector when the health-check succeeds, without an access_token' do
+        allow_any_instance_of(Oauth::BedrockProvider)
+          .to receive(:test_connection).and_return({ success: true })
+
+        authenticated_post "/api/v1/organizations/#{organization.id}/connectors",
+                           user: admin,
+                           organization: organization,
+                           params: { connector_type: 'bedrock', config: bedrock_config }
+
+        expect_created
+        expect(json_data[:connectorType]).to eq('bedrock')
+        expect(OrganizationConnector.find(json_data[:id]).access_token).to be_nil
+      end
+
+      it 'returns 422 with the error under config when the health-check fails' do
+        allow_any_instance_of(Oauth::BedrockProvider)
+          .to receive(:test_connection)
+          .and_return({ success: false, error: 'Access denied — the ECS task role is missing Bedrock observability permissions' })
+
+        authenticated_post "/api/v1/organizations/#{organization.id}/connectors",
+                           user: admin,
+                           organization: organization,
+                           params: { connector_type: 'bedrock', config: bedrock_config }
+
+        expect_unprocessable
+        expect(json_response[:errors][:config]).to include('Access denied — the ECS task role is missing Bedrock observability permissions')
+      end
+
+      it 'does not create a bedrock connector when the health-check fails' do
+        allow_any_instance_of(Oauth::BedrockProvider)
+          .to receive(:test_connection).and_return({ success: false, error: 'boom' })
+
+        expect {
+          authenticated_post "/api/v1/organizations/#{organization.id}/connectors",
+                             user: admin,
+                             organization: organization,
+                             params: { connector_type: 'bedrock', config: bedrock_config }
         }.not_to change(OrganizationConnector, :count)
       end
     end
@@ -285,10 +427,10 @@ RSpec.describe 'Api::V1::OrganizationConnectors', type: :request do
         expect(connector.reload.config['sync_repositories']).to be true
       end
 
-      it 'does not touch config for non-source-control connectors' do
+      it 'does not touch config for connectors that are neither source-control nor anthropic' do
         ai_connector = create(:organization_connector,
                               organization: organization,
-                              connector_type: 'anthropic',
+                              connector_type: 'openai',
                               config: { 'seat_count' => 10 })
 
         authenticated_patch "/api/v1/organizations/#{organization.id}/connectors/#{ai_connector.id}",
@@ -302,6 +444,22 @@ RSpec.describe 'Api::V1::OrganizationConnectors', type: :request do
         expect(reloaded.config).not_to have_key('sync_repositories')
       end
 
+      it 'persists price_per_seat_usd on an anthropic connector (claude.ai seat rate)' do
+        ai_connector = create(:organization_connector, :anthropic,
+                              organization: organization,
+                              config: { 'seat_count' => 12 })
+
+        authenticated_patch "/api/v1/organizations/#{organization.id}/connectors/#{ai_connector.id}",
+                            user: admin,
+                            organization: organization,
+                            params: { config: { price_per_seat_usd: 30.0 } }
+
+        expect_success
+        reloaded = ai_connector.reload
+        expect(reloaded.config['price_per_seat_usd']).to eq(30.0)
+        expect(reloaded.config['seat_count']).to eq(12)
+      end
+
       it 'enforces authorize! (non-owner gets 403)' do
         authenticated_patch "/api/v1/organizations/#{organization.id}/connectors/#{connector.id}",
                             user: member,
@@ -309,6 +467,61 @@ RSpec.describe 'Api::V1::OrganizationConnectors', type: :request do
                             params: { config: { sync_repositories: false } }
 
         expect_forbidden
+      end
+    end
+
+    context 'config persistence and re-test (bedrock)' do
+      let!(:bedrock_connector) do
+        create(:organization_connector, :bedrock, organization: organization)
+      end
+
+      it 'persists config and re-runs the health-check when config changes' do
+        allow_any_instance_of(Oauth::BedrockProvider)
+          .to receive(:test_connection).and_return({ success: true })
+
+        authenticated_patch "/api/v1/organizations/#{organization.id}/connectors/#{bedrock_connector.id}",
+                            user: admin,
+                            organization: organization,
+                            params: { config: { region: 'eu-west-1' } }
+
+        expect_success
+        expect(bedrock_connector.reload.config['region']).to eq('eu-west-1')
+      end
+
+      it 'rejects the config change when the health-check fails and does not persist it' do
+        allow_any_instance_of(Oauth::BedrockProvider)
+          .to receive(:test_connection)
+          .and_return({ success: false, error: 'Access denied — the ECS task role is missing Bedrock observability permissions' })
+
+        authenticated_patch "/api/v1/organizations/#{organization.id}/connectors/#{bedrock_connector.id}",
+                            user: admin,
+                            organization: organization,
+                            params: { config: { region: 'eu-west-1' } }
+
+        expect_unprocessable
+        expect(json_response[:errors][:config]).to include('Access denied — the ECS task role is missing Bedrock observability permissions')
+        expect(bedrock_connector.reload.config['region']).to eq('us-east-1')
+      end
+
+      it 'does not re-run the health-check when the update has no config changes' do
+        expect(Oauth::BaseProvider).not_to receive(:for)
+
+        authenticated_patch "/api/v1/organizations/#{organization.id}/connectors/#{bedrock_connector.id}",
+                            user: admin,
+                            organization: organization,
+                            params: { is_active: false }
+
+        expect_success
+      end
+
+      it 'does not permit arbitrary config keys' do
+        authenticated_patch "/api/v1/organizations/#{organization.id}/connectors/#{bedrock_connector.id}",
+                            user: admin,
+                            organization: organization,
+                            params: { config: { arbitrary_key: 'bad' } }
+
+        expect_success
+        expect(bedrock_connector.reload.config).not_to have_key('arbitrary_key')
       end
     end
 
@@ -450,6 +663,47 @@ RSpec.describe 'Api::V1::OrganizationConnectors', type: :request do
       expect(OrganizationConnector.find_by(id: connector.id)).to be_nil
       expect(Repository.find_by(id: repository.id)).to be_nil
       expect(tool_event.reload.repository_id).to be_nil
+    end
+
+    it 'deletes the connector and keeps its billing line items when usage has been synced (AIX-884)' do
+      line_item = create(:billing_line_item, :usage, organization: organization, organization_connector: connector)
+
+      authenticated_delete "/api/v1/organizations/#{organization.id}/connectors/#{connector.id}",
+                           user: admin,
+                           organization: organization
+
+      expect_no_content
+      expect(OrganizationConnector.find_by(id: connector.id)).to be_nil
+      expect(line_item.reload.organization_connector_id).to be_nil
+    end
+
+    it 'returns 204 on a second disconnect when nullified rows for the same period already exist (AIX-884)' do
+      orphan = create(:billing_line_item, :usage, organization: organization, organization_connector: nil)
+      create(:billing_line_item, :usage, organization: organization, organization_connector: connector,
+             period_start: orphan.period_start, period_end: orphan.period_end)
+
+      authenticated_delete "/api/v1/organizations/#{organization.id}/connectors/#{connector.id}",
+                           user: admin,
+                           organization: organization
+
+      expect_no_content
+      expect(OrganizationConnector.find_by(id: connector.id)).to be_nil
+      expect(BillingLineItem.where(organization_id: organization.id, organization_connector_id: nil).count).to eq(1)
+    end
+  end
+
+  describe 'push-only otel connector' do
+    let!(:otel) { create(:organization_connector, :otel, organization: organization) }
+
+    %w[sync test].each do |action|
+      it "rejects #{action} with 422 and leaves status untouched" do
+        authenticated_post "/api/v1/organizations/#{organization.id}/connectors/#{otel.id}/#{action}",
+                           user: admin,
+                           organization: organization
+
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(otel.reload.status).not_to eq('testing')
+      end
     end
   end
 
@@ -600,6 +854,20 @@ RSpec.describe 'Api::V1::OrganizationConnectors', type: :request do
       expect_success
       expect(CursorSyncJob).to have_received(:perform_later).with(cursor_connector.id)
     end
+
+    it 'rejects syncing an inactive connector without marking it testing (AIX-793)' do
+      inactive = create(:organization_connector, organization: organization,
+                         connector_type: 'anthropic', status: 'disconnected', is_active: false)
+      allow(ConnectorSyncService).to receive(:enqueue)
+
+      authenticated_post "/api/v1/organizations/#{organization.id}/connectors/#{inactive.id}/sync",
+                         user: admin,
+                         organization: organization
+
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(inactive.reload.status).to eq('disconnected')
+      expect(ConnectorSyncService).not_to have_received(:enqueue)
+    end
   end
 
   describe 'GET /api/v1/organizations/:organization_id/connectors/:id/sync_status' do
@@ -624,6 +892,31 @@ RSpec.describe 'Api::V1::OrganizationConnectors', type: :request do
     it 'returns sync status for org member' do
       authenticated_get "/api/v1/organizations/#{organization.id}/connectors/#{openrouter_connector.id}/sync_status",
                         user: member,
+                        organization: organization
+
+      expect_success
+      expect(json_response[:connector_type]).to eq('openrouter')
+    end
+
+    it 'returns 200 for a project owner who is only an org member' do
+      po = create(:user)
+      create(:organization_membership, user: po, organization: organization, role: 'member')
+      project = create(:project, organization: organization, owner: nil)
+      create(:project_membership, user: po, project: project, role: 'owner')
+
+      authenticated_get "/api/v1/organizations/#{organization.id}/connectors/#{openrouter_connector.id}/sync_status",
+                        user: po,
+                        organization: organization
+
+      expect_success
+      expect(json_response[:connector_type]).to eq('openrouter')
+    end
+
+    it 'returns 200 for a super admin who is also an org member' do
+      super_admin = create(:user, :global_admin)
+      create(:organization_membership, user: super_admin, organization: organization, role: 'member')
+      authenticated_get "/api/v1/organizations/#{organization.id}/connectors/#{openrouter_connector.id}/sync_status",
+                        user: super_admin,
                         organization: organization
 
       expect_success
@@ -699,6 +992,27 @@ RSpec.describe 'Api::V1::OrganizationConnectors', type: :request do
       expect_not_found
     end
 
+    it 'denies a non-member' do
+      outsider = create(:user)
+      authenticated_get "/api/v1/organizations/#{organization.id}/connectors/#{openrouter_connector.id}/sync_status",
+                        user: outsider,
+                        organization: organization
+
+      expect(response).to have_http_status(:forbidden).or have_http_status(:not_found)
+    end
+
+    it "denies another org's owner" do
+      other_org = create(:organization)
+      other_owner = create(:user)
+      create(:organization_membership, user: other_owner, organization: other_org, role: 'owner')
+
+      authenticated_get "/api/v1/organizations/#{organization.id}/connectors/#{openrouter_connector.id}/sync_status",
+                        user: other_owner,
+                        organization: organization
+
+      expect(response).to have_http_status(:forbidden).or have_http_status(:not_found)
+    end
+
     it 'returns 401 without authentication' do
       get "/api/v1/organizations/#{organization.id}/connectors/#{openrouter_connector.id}/sync_status",
           headers: { 'X-Organization-ID' => organization.id }
@@ -759,6 +1073,66 @@ RSpec.describe 'Api::V1::OrganizationConnectors', type: :request do
       expect_success
       repo = json_data.find { |r| r[:externalId] == "1" }
       expect(repo[:alreadyLinked]).to be false
+    end
+
+    context 'as a project owner (PO) who is not an org owner' do
+      let(:po) { create(:user) }
+      let(:url) { "/api/v1/organizations/#{organization.id}/connectors/#{connector.id}/available_repos" }
+
+      before do
+        create(:organization_membership, user: po, organization: organization, role: 'member')
+        create(:project_membership, :owner, user: po, project: create(:project, organization: organization))
+      end
+
+      it 'returns the list' do
+        authenticated_get url, user: po, organization: organization
+
+        expect_success
+        expect(json_data.length).to eq(2)
+      end
+
+      it 'returns 403 for a project member without an owner role' do
+        other = create(:user)
+        create(:organization_membership, user: other, organization: organization, role: 'member')
+        create(:project_membership, user: other, project: create(:project, organization: organization))
+
+        authenticated_get url, user: other, organization: organization
+
+        expect_forbidden
+      end
+
+      it 'returns 403 when the PO owns a project only in another org' do
+        other_org = create(:organization)
+        other = create(:user)
+        create(:organization_membership, user: other, organization: organization, role: 'member')
+        create(:organization_membership, user: other, organization: other_org, role: 'member')
+        create(:project_membership, :owner, user: other, project: create(:project, organization: other_org))
+
+        authenticated_get url, user: other, organization: organization
+
+        expect_forbidden
+      end
+
+      it 'never returns data for a connector of an org the PO does not belong to' do
+        other_org = create(:organization)
+        other_connector = create(:organization_connector, organization: other_org, connector_type: 'github')
+        allow(Oauth::BaseProvider).to receive(:for).with(other_connector).and_return(provider_double)
+
+        authenticated_get "/api/v1/organizations/#{other_org.id}/connectors/#{other_connector.id}/available_repos",
+                          user: po, organization: organization
+
+        expect(response.status).to be_in([ 403, 404 ])
+        expect(response.body).not_to include('repo-a', 'SCRUM')
+      end
+
+      it 'keeps the 422 error when the provider fails' do
+        allow(provider_double).to receive(:fetch_repositories).and_raise(StandardError, 'rate limited')
+
+        authenticated_get url, user: po, organization: organization
+
+        expect_unprocessable
+        expect(json_error).to be_present
+      end
     end
 
     it 'returns 403 for org members' do
@@ -865,7 +1239,7 @@ RSpec.describe 'Api::V1::OrganizationConnectors', type: :request do
                          params: { connector_type: 'github', code: 'oauth_code_abc' }
 
       expect_success
-      new_connector = OrganizationConnector.last
+      new_connector = organization.organization_connectors.find_by!(connector_type: 'github')
       expect(new_connector.status).to eq('testing')
       expect(GithubSyncJob).to have_received(:perform_later).with(new_connector.id)
     end
@@ -1058,6 +1432,66 @@ RSpec.describe 'Api::V1::OrganizationConnectors', type: :request do
       expect(json_data.first).to have_key(:projectTypeKey)
     end
 
+    context 'as a project owner (PO) who is not an org owner' do
+      let(:po) { create(:user) }
+      let(:url) { "/api/v1/organizations/#{organization.id}/connectors/#{jira_connector.id}/available_projects" }
+
+      before do
+        create(:organization_membership, user: po, organization: organization, role: 'member')
+        create(:project_membership, :owner, user: po, project: create(:project, organization: organization))
+      end
+
+      it 'returns the list' do
+        authenticated_get url, user: po, organization: organization
+
+        expect_success
+        expect(json_data.length).to eq(2)
+      end
+
+      it 'returns 403 for a project member without an owner role' do
+        other = create(:user)
+        create(:organization_membership, user: other, organization: organization, role: 'member')
+        create(:project_membership, user: other, project: create(:project, organization: organization))
+
+        authenticated_get url, user: other, organization: organization
+
+        expect_forbidden
+      end
+
+      it 'returns 403 when the PO owns a project only in another org' do
+        other_org = create(:organization)
+        other = create(:user)
+        create(:organization_membership, user: other, organization: organization, role: 'member')
+        create(:organization_membership, user: other, organization: other_org, role: 'member')
+        create(:project_membership, :owner, user: other, project: create(:project, organization: other_org))
+
+        authenticated_get url, user: other, organization: organization
+
+        expect_forbidden
+      end
+
+      it 'never returns data for a connector of an org the PO does not belong to' do
+        other_org = create(:organization)
+        other_connector = create(:organization_connector, organization: other_org, connector_type: 'jira')
+        allow(Oauth::BaseProvider).to receive(:for).with(other_connector).and_return(provider_double)
+
+        authenticated_get "/api/v1/organizations/#{other_org.id}/connectors/#{other_connector.id}/available_projects",
+                          user: po, organization: organization
+
+        expect(response.status).to be_in([ 403, 404 ])
+        expect(response.body).not_to include('repo-a', 'SCRUM')
+      end
+
+      it 'keeps the 422 error when the provider fails' do
+        allow(provider_double).to receive(:fetch_projects).and_raise(StandardError, 'rate limited')
+
+        authenticated_get url, user: po, organization: organization
+
+        expect_unprocessable
+        expect(json_error).to be_present
+      end
+    end
+
     it 'returns 403 for org members' do
       authenticated_get "/api/v1/organizations/#{organization.id}/connectors/#{jira_connector.id}/available_projects",
                         user: member,
@@ -1130,7 +1564,7 @@ RSpec.describe 'Api::V1::OrganizationConnectors', type: :request do
 
     it 'includes scope in the list response' do
       authenticated_get "/api/v1/organizations/#{organization.id}/connectors",
-                        user: member,
+                        user: admin,
                         organization: organization
 
       expect_success
@@ -1146,6 +1580,7 @@ RSpec.describe 'Api::V1::OrganizationConnectors', type: :request do
              config: {
                "seat_count"            => 12,
                "overage_spend_cents"   => 875.5,
+               "included_spend_cents"  => 2324.5,
                "overall_spend_cents"   => 3200.0,
                "fast_premium_requests" => 410,
                "billing_cycle_start"   => "2026-06-01T00:00:00Z"
@@ -1160,6 +1595,7 @@ RSpec.describe 'Api::V1::OrganizationConnectors', type: :request do
       expect_success
       expect(json_data[:seatCount]).to eq(12)
       expect(json_data[:overageSpendCents]).to eq(875.5)
+      expect(json_data[:includedSpendCents]).to eq(2324.5)
       expect(json_data[:overallSpendCents]).to eq(3200.0)
       expect(json_data[:fastPremiumRequests]).to eq(410)
       expect(json_data[:billingCycleStart]).to eq("2026-06-01T00:00:00Z")
@@ -1393,6 +1829,244 @@ RSpec.describe 'Api::V1::OrganizationConnectors', type: :request do
           headers: { 'X-Organization-ID' => organization.id }
 
       expect_unauthorized
+    end
+  end
+
+  describe 'org OTLP ingest token (AIX-788)' do
+    def create_otel_connector(as: admin)
+      authenticated_post "/api/v1/organizations/#{organization.id}/connectors",
+                         user: as,
+                         organization: organization,
+                         params: { connector_type: 'otel' }
+    end
+
+    describe 'POST .../connectors' do
+      it 'returns the minted token exactly once, on create' do
+        create_otel_connector
+
+        expect_created
+        expect(json_data[:ingestToken]).to start_with('aixle_otel_')
+        expect(json_data[:tokenSet]).to be(true)
+      end
+
+      it 'stores only a hash of it — the plaintext is not recoverable' do
+        create_otel_connector
+        token = json_data[:ingestToken]
+
+        persisted = OrganizationConnector.find(json_data[:id])
+        expect(persisted.token_hash).to eq(Digest::SHA256.hexdigest(token))
+        expect(OrganizationConnector.find_by_ingest_token(token)).to eq(persisted)
+      end
+
+      it 'does not mint a token for a connector type that has no use for one' do
+        authenticated_post "/api/v1/organizations/#{organization.id}/connectors",
+                           user: admin,
+                           organization: organization,
+                           params: { connector_type: 'gitlab', access_token: 'secret' }
+
+        expect_created
+        expect(json_data).not_to have_key(:ingestToken)
+        expect(json_data[:tokenSet]).to be_nil
+      end
+    end
+
+    describe 'GET .../connectors/:id' do
+      it 'reports that a token exists without ever exposing it' do
+        otel = create(:organization_connector, :otel, organization: organization)
+
+        authenticated_get "/api/v1/organizations/#{organization.id}/connectors/#{otel.id}",
+                          user: member,
+                          organization: organization
+
+        expect_success
+        expect(json_data[:tokenSet]).to be(true)
+        expect(json_data).not_to have_key(:ingestToken)
+        expect(response.body).not_to include(otel.plaintext_token)
+      end
+    end
+
+    describe 'rejection visibility (AIX-840)' do
+      let!(:otel) do
+        create(:organization_connector, :otel, organization: organization,
+               config: { 'last_rejected_at' => 1.minute.ago.iso8601, 'rejected_count' => 3,
+                         'last_reject_reason' => 'rotated_token',
+                         'rotated_token_hashes' => [ { 'token_hash' => 'abc' } ] })
+      end
+
+      it 'shows the rejection summary to an owner, without leaking config' do
+        authenticated_get "/api/v1/organizations/#{organization.id}/connectors/#{otel.id}",
+                          user: admin, organization: organization
+
+        expect(json_data[:rejection]).to include(count: 3, reason: 'rotated_token')
+        expect(response.body).not_to include('rotated_token_hashes')
+      end
+
+      it 'hides it from a plain member on show and index' do
+        authenticated_get "/api/v1/organizations/#{organization.id}/connectors/#{otel.id}",
+                          user: member, organization: organization
+        expect(json_data[:rejection]).to be_nil
+
+        authenticated_get "/api/v1/organizations/#{organization.id}/connectors",
+                          user: member, organization: organization
+        expect(response.body).not_to include('rotated_token')
+        expect(response.body).not_to include('rotated_token_hashes')
+      end
+    end
+
+    describe 'POST .../connectors/:id/regenerate_token' do
+      let!(:otel) { create(:organization_connector, :otel, organization: organization) }
+      let(:previous_token) { otel.plaintext_token }
+
+      def regenerate(as: admin)
+        authenticated_post "/api/v1/organizations/#{organization.id}/connectors/#{otel.id}/regenerate_token",
+                           user: as,
+                           organization: organization
+      end
+
+      it 'returns a new token and invalidates the previous one' do
+        previous = previous_token
+
+        regenerate
+
+        expect_success
+        expect(json_data[:ingestToken]).to start_with('aixle_otel_')
+        expect(json_data[:ingestToken]).not_to eq(previous)
+        expect(OrganizationConnector.find_by_ingest_token(previous)).to be_nil
+        expect(OrganizationConnector.find_by_ingest_token(json_data[:ingestToken])).to eq(otel)
+      end
+
+      it 'writes an audit log naming the actor' do
+        expect { regenerate }.to change(OrganizationAuditLog, :count).by(1)
+
+        log = OrganizationAuditLog.order(:created_at).last
+        expect(log.action).to eq('connector.regenerate_token')
+        expect(log.actor_id).to eq(admin.id)
+      end
+
+      it 'refuses a connector type that does not use an ingest token' do
+        authenticated_post "/api/v1/organizations/#{organization.id}/connectors/#{connector.id}/regenerate_token",
+                           user: admin,
+                           organization: organization
+
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(connector.reload.token_hash).to be_nil
+      end
+
+      it 'is owner-only — the token authenticates ingest for the whole organization' do
+        regenerate(as: member)
+
+        expect_forbidden
+        expect(OrganizationConnector.find_by_ingest_token(previous_token)).to eq(otel)
+      end
+
+      it 'is refused without authentication' do
+        post "/api/v1/organizations/#{organization.id}/connectors/#{otel.id}/regenerate_token"
+
+        expect_unauthorized
+      end
+    end
+
+    describe 'GET .../connectors/:id/ingest_token' do
+      let!(:otel) { create(:organization_connector, :otel, organization: organization) }
+
+      def reveal(as: admin, connector_id: otel.id)
+        authenticated_get "/api/v1/organizations/#{organization.id}/connectors/#{connector_id}/ingest_token",
+                          user: as,
+                          organization: organization
+      end
+
+      it 'returns the current plaintext token to an organization owner' do
+        reveal
+
+        expect_success
+        expect(json_data[:ingestToken]).to eq(otel.plaintext_token)
+        expect(OrganizationConnector.find_by_ingest_token(json_data[:ingestToken])).to eq(otel)
+      end
+
+      it 'returns the new token after a regeneration, never the previous one' do
+        previous = otel.plaintext_token
+        otel.rotate_ingest_token!
+
+        reveal
+
+        expect_success
+        expect(json_data[:ingestToken]).to eq(otel.plaintext_token)
+        expect(json_data[:ingestToken]).not_to eq(previous)
+      end
+
+      it 'must not be cached' do
+        reveal
+
+        expect(response.headers['Cache-Control']).to include('no-store')
+      end
+
+      it 'writes an audit log naming the actor, without the token itself' do
+        expect { reveal }.to change(OrganizationAuditLog, :count).by(1)
+
+        log = OrganizationAuditLog.order(:created_at).last
+        expect(log.action).to eq('connector.reveal_token')
+        expect(log.actor_id).to eq(admin.id)
+        expect(log.resource_id).to eq(otel.id)
+        expect(log.to_json).not_to include(otel.plaintext_token)
+      end
+
+      it 'does not hand the token out when the audit entry could not be written' do
+        allow(OrganizationAuditLog).to receive(:log).and_return(nil)
+
+        reveal
+
+        expect(response).to have_http_status(:service_unavailable)
+        expect(response.body).not_to include(otel.plaintext_token)
+      end
+
+      it 'is refused to a regular member, who must not get the token or an audit trail' do
+        expect { reveal(as: member) }.not_to change(OrganizationAuditLog, :count)
+
+        expect_forbidden
+        expect(response.body).not_to include(otel.plaintext_token)
+      end
+
+      it 'lets a platform admin who is a plain member of the organization read it, with the audit entry naming them' do
+        platform_admin = create(:user, :global_admin)
+        create(:organization_membership, user: platform_admin, organization: organization, role: 'member')
+
+        expect { reveal(as: platform_admin) }.to change(OrganizationAuditLog, :count).by(1)
+
+        expect_success
+        expect(json_data[:ingestToken]).to eq(otel.plaintext_token)
+        expect(OrganizationAuditLog.order(:created_at).last.actor_id).to eq(platform_admin.id)
+      end
+
+      it 'refuses a connector type that does not use an ingest token' do
+        reveal(connector_id: connector.id)
+
+        expect(response).to have_http_status(:unprocessable_content)
+      end
+
+      it 'reports that the token cannot be read back when no copy is stored' do
+        otel.update_columns(access_token: nil)
+
+        expect { reveal }.not_to change(OrganizationAuditLog, :count)
+
+        expect(response).to have_http_status(:not_found)
+        expect(json_response[:code]).to eq('token_not_retrievable')
+      end
+
+      it 'does not return a stored copy that no longer matches the ingest token hash' do
+        stale = create(:organization_connector, :otel, organization: create(:organization))
+        otel.update!(access_token: stale.plaintext_token)
+
+        reveal
+
+        expect(response).to have_http_status(:not_found)
+        expect(response.body).not_to include(stale.plaintext_token)
+      end
+
+      it 'is refused without authentication' do
+        get "/api/v1/organizations/#{organization.id}/connectors/#{otel.id}/ingest_token"
+
+        expect_unauthorized
+      end
     end
   end
 end

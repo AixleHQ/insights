@@ -1,0 +1,35 @@
+{
+  "_fixture": {
+    "provider": "anthropic",
+    "call": "GET /v1/organizations/api_keys",
+    "request": {
+      "query": { "limit": 100, "after_id": null },
+      "headers": {
+        "x-api-key": "sk-ant-admin-REDACTED",
+        "anthropic-version": "2023-06-01"
+      }
+    },
+    "credential_type": "Admin API key (sk-ant-admin…)",
+    "derived_from": "code (Oauth::AnthropicProvider#fetch_api_key_owners), not a captured live payload",
+    "redaction": "Synthetic. Key ids use a stable fake prefix of the same shape; created_by.id joins to /organizations/users for the owner email (AIX-828).",
+    "shape_notes": [
+      "Cursor pagination is after_id/last_id + has_more (NOT page/next_page like usage_report).",
+      "created_by.id is the org member id, same id space as /organizations/users → resolves to an email.",
+      "Keys with no created_by (service keys) are skipped by the adapter."
+    ]
+  },
+  "data": [
+    {
+      "id": "apikey_01FAKE0000000000000001",
+      "name": "claude_code_key_alice_01",
+      "created_by": { "id": "user_01FAKE0000000000000001", "type": "user" }
+    },
+    {
+      "id": "apikey_01FAKE0000000000000002",
+      "name": "ci_service_key",
+      "created_by": null
+    }
+  ],
+  "has_more": false,
+  "last_id": "apikey_01FAKE0000000000000002"
+}

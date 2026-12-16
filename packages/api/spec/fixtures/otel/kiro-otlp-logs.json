@@ -1,0 +1,66 @@
+{
+  "resourceLogs": [
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "kiro" } }
+        ]
+      },
+      "scopeLogs": [
+        {
+          "logRecords": [
+            {
+              "timeUnixNano": "1793025298000000000",
+              "attributes": [
+                { "key": "event.name", "value": { "stringValue": "kiro_user_prompt" } },
+                { "key": "gen_ai.provider.name", "value": { "stringValue": "kiro" } },
+                { "key": "kiro.session_id", "value": { "stringValue": "37e226d6-436d-406d-9889-cb66b0f9730d" } },
+                { "key": "kiro.hook_event_name", "value": { "stringValue": "userPromptSubmit" } },
+                { "key": "kiro.cwd", "value": { "stringValue": "~/work/demo" } },
+                { "key": "prompt", "value": { "stringValue": "Reply with just the word pong." } }
+              ]
+            },
+            {
+              "timeUnixNano": "1793025302000000000",
+              "attributes": [
+                { "key": "event.name", "value": { "stringValue": "kiro_stop" } },
+                { "key": "gen_ai.provider.name", "value": { "stringValue": "kiro" } },
+                { "key": "kiro.session_id", "value": { "stringValue": "37e226d6-436d-406d-9889-cb66b0f9730d" } },
+                { "key": "kiro.hook_event_name", "value": { "stringValue": "stop" } },
+                { "key": "kiro.cwd", "value": { "stringValue": "~/work/demo" } },
+                { "key": "gen_ai.request.model", "value": { "stringValue": "auto" } },
+                { "key": "kiro.credits", "value": { "doubleValue": 0.08 } },
+                { "key": "kiro.turn_duration_ms", "value": { "intValue": 4398 } },
+                { "key": "kiro.request_count", "value": { "intValue": 2 } },
+                { "key": "kiro.end_reason", "value": { "stringValue": "UserTurnEnd" } }
+              ]
+            },
+            {
+              "timeUnixNano": "1793025400000000000",
+              "attributes": [
+                { "key": "event.name", "value": { "stringValue": "kiro_stop" } },
+                { "key": "gen_ai.provider.name", "value": { "stringValue": "kiro" } },
+                { "key": "kiro.session_id", "value": { "stringValue": "37e226d6-436d-406d-9889-cb66b0f9730d" } },
+                { "key": "kiro.hook_event_name", "value": { "stringValue": "stop" } },
+                { "key": "gen_ai.request.model", "value": { "stringValue": "auto" } },
+                { "key": "kiro.credits", "value": { "stringValue": "1.5" } },
+                { "key": "kiro.turn_duration_ms", "value": { "intValue": 9000 } }
+              ]
+            },
+            {
+              "timeUnixNano": "1793025302100000000",
+              "attributes": [
+                { "key": "event.name", "value": { "stringValue": "kiro_assistant_response" } },
+                { "key": "gen_ai.provider.name", "value": { "stringValue": "kiro" } },
+                { "key": "kiro.session_id", "value": { "stringValue": "37e226d6-436d-406d-9889-cb66b0f9730d" } },
+                { "key": "kiro.hook_event_name", "value": { "stringValue": "stop" } },
+                { "key": "kiro.cwd", "value": { "stringValue": "~/work/demo" } },
+                { "key": "response", "value": { "stringValue": "pong" } }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -2,7 +2,7 @@
 
 module Api
   module V1
-    # Provides status and download endpoints for large (> 100k row) async exports.
+    # Provides status and download endpoints for async exports (all event exports, AIX-847).
     #
     # Redis keys are scoped to (org_id, user_id, jid) so a guessed job ID
     # cannot leak another user's export data.

@@ -76,65 +76,24 @@ RSpec.describe GitlabSyncJob, type: :job do
   describe "#perform — sync action" do
     before { stub_gitlab_provider }
 
-    it "backfills commits, merge requests, and pipelines for linked repositories" do
-      expect {
-        described_class.new.perform(connector.id, "sync")
-      }.to change(ToolEvent, :count).by(3)
-
-      expect(ToolEvent.where(tool_name: "gitlab", event_type: "commit").count).to eq(1)
-      expect(ToolEvent.where(tool_name: "gitlab", event_type: "review").count).to eq(1)
-      expect(ToolEvent.where(tool_name: "gitlab", event_type: "other").count).to eq(1)
+    it "upserts repository metadata for each fetched project" do
+      described_class.new.perform(connector.id, "sync")
+      expect(repository.reload.full_name).to eq("group/repo")
     end
 
-    it "deduplicates sync results across repeated runs" do
-      described_class.new.perform(connector.id, "sync")
-
+    it "does not create tool events directly (delegated to child jobs)" do
       expect {
         described_class.new.perform(connector.id, "sync")
       }.not_to change(ToolEvent, :count)
     end
 
-    it "fetches commits, MRs, and pipelines in parallel (three providers instantiated)" do
-      instance_count = 0
-      allow(Oauth::GitlabProvider).to receive(:new).and_wrap_original do |original, *args|
-        instance_count += 1
-        original.call(*args)
-      end
-      allow_any_instance_of(Oauth::GitlabProvider).to receive(:fetch_commits).and_return(stub_commits)
-      allow_any_instance_of(Oauth::GitlabProvider).to receive(:fetch_merge_requests).and_return(stub_mrs)
-      allow_any_instance_of(Oauth::GitlabProvider).to receive(:fetch_pipelines).and_return(stub_pipelines)
-
+    it "enqueues one GitlabRepositoryActivitySyncJob per repository on the repo_activity queue" do
       described_class.new.perform(connector.id, "sync")
 
-      expect(instance_count).to eq(3)
-    end
-
-    it "sets activity_sync_started_at on the connector at sync start" do
-      described_class.new.perform(connector.id, "sync")
-      expect(connector.reload.activity_sync_started_at).to be_present
-    end
-
-    it "records a success health snapshot after a non-fanout sync" do
-      expect {
-        described_class.new.perform(connector.id, "sync")
-      }.to change(ConnectorHealthSnapshot, :count).by(1)
-
-      expect(ConnectorHealthSnapshot.last.status).to eq("success")
-    end
-  end
-
-  describe "#perform — fan-out mode (GITLAB_FANOUT=true)" do
-    before do
-      stub_gitlab_provider
-      allow(ENV).to receive(:[]).and_call_original
-      allow(ENV).to receive(:[]).with("GITLAB_FANOUT").and_return("true")
-    end
-
-    it "enqueues one GitlabRepositoryActivitySyncJob per repository" do
-      expect {
-        described_class.new.perform(connector.id, "sync")
-      }.to have_enqueued_job(GitlabRepositoryActivitySyncJob)
-        .with(connector.id, repository.id)
+      token = ConnectorActivityCounter.sync_run_token(connector.reload.activity_sync_started_at)
+      expect(GitlabRepositoryActivitySyncJob).to have_been_enqueued
+        .with(connector.id, repository.id, token)
+        .on_queue("repo_activity")
     end
 
     it "sets pending_activity_jobs counter on the connector" do
@@ -148,9 +107,26 @@ RSpec.describe GitlabSyncJob, type: :job do
       expect(connector).not_to have_received(:mark_synced!)
     end
 
-    it "sets activity_sync_started_at on the connector before enqueueing child jobs" do
+    it "sets activity_sync_started_at on the connector at sync start" do
       described_class.new.perform(connector.id, "sync")
       expect(connector.reload.activity_sync_started_at).to be_present
+    end
+
+    context "when there are no repositories to fan out" do
+      before do
+        base_provider = instance_double(Oauth::GitlabProvider)
+        allow(Oauth::BaseProvider).to receive(:for).with(connector).and_return(base_provider)
+        allow(base_provider).to receive(:fetch_repositories).with(all_pages: true).and_return([])
+        Repository.where(organization_connector: connector).delete_all
+      end
+
+      it "marks the connector synced inline without enqueueing child jobs" do
+        expect {
+          described_class.new.perform(connector.id, "sync")
+        }.to have_enqueued_job(GitlabRepositoryActivitySyncJob).exactly(0).times
+
+        expect(connector.reload.last_sync_at).to be_present
+      end
     end
   end
 
@@ -181,6 +157,7 @@ RSpec.describe GitlabSyncJob, type: :job do
       event = ToolEvent.where(tool_name: "gitlab", event_type: "commit")
         .where("metadata ->> 'sha' = ?", "abc123")
         .first
+      expect(event).to have_attributes(ingest_channel: "webhook", schema_version: "v2", principal_resolution: "inferred")
       expect(event.user_id).to eq(user.id)
       expect(event.tool_name).to eq("gitlab")
     end
@@ -219,6 +196,28 @@ RSpec.describe GitlabSyncJob, type: :job do
           "payload" => mr_payload
         })
       }.not_to change(ToolEvent, :count)
+    end
+
+    it "attributes the MR to its author (object_attributes.author_id) through the linked GitLab identity" do
+      create(:user_tool_account, organization_membership: membership, tool_name: "gitlab", external_user_id: "77")
+      created = 4.days.ago.change(usec: 0)
+      payload = mr_payload.deep_merge(
+        "object_attributes" => { "author_id" => 77, "created_at" => created.iso8601 },
+        "user" => { "id" => 99, "username" => "reviewer" } # the actor is a reviewer, not the author
+      )
+
+      described_class.new.perform(connector.id, "webhook", { "event_type" => "Merge Request Hook", "payload" => payload })
+
+      event = ToolEvent.find_by!(tool_name: "gitlab", event_type: "review")
+      expect(event.user_id).to eq(user.id)
+      expect(event.occurred_at).to be_within(1.second).of(created)
+      expect(event.metadata["author"]).to be_nil # never record the actor as the author
+    end
+
+    it "leaves an unmatched MR author unattributed" do
+      described_class.new.perform(connector.id, "webhook", { "event_type" => "Merge Request Hook", "payload" => mr_payload })
+
+      expect(ToolEvent.find_by!(tool_name: "gitlab", event_type: "review").user_id).to be_nil
     end
   end
 

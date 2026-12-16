@@ -1,5 +1,9 @@
-import { resolveAixleIngestHost, resolveAixleKeycloakIssuer } from "@/lib/ingest-host";
-import { config } from "@/lib/config";
+import {
+  resolveAixleIngestHost,
+  resolveAixleKeycloakIssuer,
+  resolveInstallScriptUrl,
+  resolveOtelCollectorUrl,
+} from "@/lib/ingest-host";
 
 /**
  * The two npm release channels for `@aixle/insights` (AIX-614).
@@ -62,24 +66,50 @@ export function defaultAixleChannel(): AixleChannel {
 }
 
 /**
- * Whether to offer the channel choice at all.
+ * Resolved channel for the current page load.
  *
- * On production the answer is always `stable` — the staging channel is a QA/dev concern,
- * and surfacing it there asks users to make a decision they have no basis for (AIX-618
- * QA feedback). Everywhere else — staging, local dev, tests — the choice is real and stays.
- *
- * Deliberately "hide unless production" rather than "show only on staging": `appEnv` is
- * `"unknown"` when APP_ENV is missing from the container (AIX-610), and an unidentified
- * environment is far more likely to be a dev/preview box than production. Production itself
- * is detected twice over — explicit APP_ENV, or the `auth.insights.example.com` Keycloak host —
- * so the fail-open case doesn't leak the toggle into prod.
+ * QA override: append ?channel=staging (or ?channel=stable) to any page URL to pin
+ * the channel regardless of hostname. This replaces the visible radio selector
+ * removed in AIX-634.
  */
-export function isAixleChannelSelectable(): boolean {
-  return config.appEnv !== "production";
+export function resolvedAixleChannel(): AixleChannel {
+  const override = new URLSearchParams(window.location.search).get("channel");
+  if (override === "staging" || override === "stable") return override;
+  return defaultAixleChannel();
 }
 
+/** Tools the npm CLI can device-login (`init --tool-name`). */
+export type AixleInitTool = "claude_code" | "cursor";
+
 /** `npx -y @aixle/insights init` with the flags required for MCP device-flow setup. */
-export function buildAixleInsightsInitCommand(channel: AixleChannel = "stable"): string {
+export function buildAixleInsightsInitCommand(
+  organizationId: string,
+  channel: AixleChannel = resolvedAixleChannel(),
+  toolName?: AixleInitTool,
+): string {
   const { packageSpec, host, keycloakUrl } = resolveAixleChannelTarget(channel);
-  return `npx -y ${packageSpec} init --host ${host} --keycloak-url ${keycloakUrl}`;
+  const toolFlag = toolName ? ` --tool-name ${toolName}` : "";
+  return `npx -y ${packageSpec} init${toolFlag} --host ${host} --keycloak-url ${keycloakUrl} --organization-id ${organizationId}`;
+}
+
+/** `--tool` values understood by `install.sh`. */
+export type AixleInstallTool = "codex" | "gemini-cli" | "kiro";
+
+/**
+ * One-line `install.sh` installer. Carries only ids and the collector host: the installer asks for
+ * your personal token on the terminal, so the token never lands in shell history or in this
+ * command. `--tool` is omitted when `tool` is not given (the installer then shows a menu).
+ */
+export function buildAixleInstallCommand({
+  tool,
+  projectId,
+}: {
+  tool?: AixleInstallTool;
+  projectId?: string;
+}): string {
+  const args: string[] = [];
+  if (tool) args.push(`--tool ${tool}`);
+  args.push(`--host ${resolveOtelCollectorUrl("http")}`);
+  if (projectId) args.push(`--project-id ${projectId}`);
+  return `curl -fsSL ${resolveInstallScriptUrl()} | sh -s -- ${args.join(" ")}`;
 }

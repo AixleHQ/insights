@@ -25,6 +25,7 @@ const mockUseMemberEvents = vi.fn();
 const mockUseProject = vi.fn();
 const mockUseEvents = vi.fn();
 const mockUseEvent = vi.fn();
+const mockUsePromptInsights = vi.fn();
 
 vi.mock("@/hooks/useApi", () => ({
   useMember: (...args: unknown[]) => mockUseMember(...args),
@@ -34,6 +35,7 @@ vi.mock("@/hooks/useApi", () => ({
   useProject: (...args: unknown[]) => mockUseProject(...args),
   useEvents: (...args: unknown[]) => mockUseEvents(...args),
   useEvent: (...args: unknown[]) => mockUseEvent(...args),
+  usePromptInsights: (...args: unknown[]) => mockUsePromptInsights(...args),
 }));
 
 const mockMember = {
@@ -84,6 +86,10 @@ function setupDefaultMocks() {
   mockUseProject.mockReturnValue({ data: mockProject, isLoading: false });
   mockUseEvents.mockReturnValue({ data: emptyEventsResponse, isLoading: false });
   mockUseEvent.mockReturnValue({ data: null, isLoading: false });
+  mockUsePromptInsights.mockReturnValue({
+    data: { score: 7.4, dimensions: { structure: 7, context: 7, specificity: 8 }, callouts: [] },
+    isLoading: false,
+  });
 }
 
 describe("MemberProfileView", () => {
@@ -131,10 +137,38 @@ describe("MemberProfileView", () => {
     });
   });
 
+  describe("403 guard (FLOW-45)", () => {
+    it("shows the access-denied state without identity when stats return 403", async () => {
+      mockUseMemberStats.mockReturnValue({
+        data: undefined,
+        isLoading: false,
+        error: new ApiError("Forbidden", 403, null),
+      });
+      render(<MemberProfileView memberId="mem-1" />);
+      expect(await screen.findByText("Access denied")).toBeInTheDocument();
+      expect(screen.queryByText("Alice Johnson")).not.toBeInTheDocument();
+      expect(screen.queryByText("alice@example.com")).not.toBeInTheDocument();
+      expect(screen.getByRole("link", { name: /back to team/i })).toHaveAttribute("href", "/members");
+    });
+
+    it("renders no identity while stats are still loading", () => {
+      mockUseMemberStats.mockReturnValue({ data: undefined, isLoading: true, error: null });
+      render(<MemberProfileView memberId="mem-1" />);
+      expect(screen.queryByText("Alice Johnson")).not.toBeInTheDocument();
+      expect(screen.queryByText("Access denied")).not.toBeInTheDocument();
+    });
+
+    it("renders the profile when stats load", async () => {
+      render(<MemberProfileView memberId="mem-1" />);
+      expect(await screen.findByText("Alice Johnson")).toBeInTheDocument();
+      expect(screen.queryByText("Access denied")).not.toBeInTheDocument();
+    });
+  });
+
   describe("without projectId", () => {
     it("renders member name", () => {
       render(<MemberProfileView memberId="mem-1" />);
-      expect(screen.getByText("Alice Johnson")).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Alice Johnson" })).toBeInTheDocument();
     });
 
     it("displays join date from camelCase createdAt field (API response format)", () => {
@@ -160,26 +194,102 @@ describe("MemberProfileView", () => {
       expect(screen.queryByText(/Commits in/)).not.toBeInTheDocument();
     });
 
-    it("links back to /members", () => {
+    it("renders no export / download-my-data control (FLOW-60)", () => {
+      render(<MemberProfileView memberId="mem-1" />);
+      expect(screen.queryByText(/export|download my data/i)).not.toBeInTheDocument();
+    });
+
+    it("does not render a header back button (navigation is the Members breadcrumb)", () => {
+      render(<MemberProfileView memberId="mem-1" />);
+      const backLinks = screen.queryAllByRole("link").filter((link) => link.getAttribute("href") === "/members");
+      expect(backLinks).toHaveLength(0);
+    });
+
+    it("does not render a time-range selector", () => {
+      render(<MemberProfileView memberId="mem-1" />);
+      expect(screen.queryByRole("button", { name: "30d" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "All time" })).not.toBeInTheDocument();
+    });
+
+    it("toggles Usage between Tool and Model", async () => {
+      const user = userEvent.setup();
+      mockUseMemberStats.mockReturnValue({
+        data: {
+          ...mockStats,
+          tool_breakdown: [
+            { tool: "cursor", count: 10, tokens_in: 100, tokens_out: 50, tokens_total: 150, cost: 1.2 },
+          ],
+          model_breakdown: [
+            {
+              model: "gpt-4",
+              tokens_total: 200,
+              cost: 0.5,
+              price_per_million_input: 10,
+              price_per_million_output: 30,
+            },
+          ],
+        },
+      });
+
       render(<MemberProfileView memberId="mem-1" />);
 
-      const backLinks = screen.getAllByRole("link").filter((link) => link.getAttribute("href") === "/members");
-      expect(backLinks.length).toBeGreaterThan(0);
+      const toolButtons = screen.getAllByRole("button", { name: "Tool" });
+      expect(toolButtons.length).toBeGreaterThan(0);
+      expect(screen.getByText("Cursor")).toBeInTheDocument();
+
+      const modelButtons = screen.getAllByRole("button", { name: "Model" });
+      await user.click(modelButtons[0]);
+      expect(screen.getByText("gpt-4")).toBeInTheDocument();
+    });
+
+    it("indents the Usage header and table from the card edges", () => {
+      render(<MemberProfileView memberId="mem-1" />);
+      const title = screen.getByText("Usage");
+      const header = title.closest("[data-slot=card-header]");
+      expect(header).toBeTruthy();
+      expect(header).not.toHaveClass("px-0");
+      const content = header?.parentElement?.querySelector("[data-slot=card-content]");
+      expect(content).toBeTruthy();
+      expect(content).not.toHaveClass("px-0");
+    });
+
+    it("renders compact project cards with a ticket-corner mark", () => {
+      mockUseMemberStats.mockReturnValue({
+        data: {
+          ...mockStats,
+          projects: [
+            { id: "p1", name: "Data Pipeline" },
+            { id: "p2", name: "Documentation" },
+          ],
+        },
+      });
+      render(<MemberProfileView memberId="mem-1" />);
+      const card = screen.getByRole("link", { name: /Data Pipeline/i });
+      expect(card).not.toHaveClass("min-h-24");
+      expect(card).toHaveClass("h-12");
+      expect(card).toHaveClass("w-full");
+      const corner = card.querySelector("[data-slot=member-project-corner]");
+      expect(corner).toBeTruthy();
+      expect(corner?.className).toMatch(/clip-path:polygon/);
+      expect(corner?.className).toMatch(/100%_100%/);
+      expect(card.querySelector("[data-slot=member-project-crease]")).toBeTruthy();
+      const crease = card.querySelector("[data-slot=member-project-crease] path");
+      expect(crease?.getAttribute("d")).toMatch(
+        /Q75\.5 0\.5 75\.5 8\.5 V39\.5 Q75\.5 47\.5 67\.5 47\.5/,
+      );
+      const left = card.querySelector("[data-slot=member-project-left] path");
+      expect(left?.getAttribute("d")).toMatch(
+        /Q0\.5 0\.5 0\.5 8\.5 V39\.5 Q0\.5 47\.5 8\.5 47\.5 H15\.5/,
+      );
     });
   });
 
-  describe("time-range selector", () => {
-    it("requests the 30-day range by default", () => {
+  describe("stats", () => {
+    it("requests all-time stats", () => {
       render(<MemberProfileView memberId="mem-1" />);
-      expect(mockUseMemberStats).toHaveBeenLastCalledWith("org-1", "mem-1", "30d");
-    });
-
-    it("re-requests stats for the selected range when All time is clicked", async () => {
-      const user = userEvent.setup();
-      render(<MemberProfileView memberId="mem-1" />);
-      await user.click(screen.getByRole("button", { name: "All time" }));
       expect(mockUseMemberStats).toHaveBeenLastCalledWith("org-1", "mem-1", "all");
     });
+
   });
 
   describe("with projectId", () => {

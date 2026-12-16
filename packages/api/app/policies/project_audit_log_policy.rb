@@ -17,14 +17,10 @@ class ProjectAuditLogPolicy < ApplicationPolicy
     index?
   end
 
-  # Full access = ip_address, tracked_changes, and user_agent visible (org-admin level and above)
+  # Full access = ip_address, tracked_changes, and user_agent visible to the project owner
+  # (personal owner, implicit org owner, or an owner membership of a current org member) — US 41.
   def full_access?
-    @full_access ||= begin
-      return own_personal_project? if record.personal?
-      return org_owner?(record.organization) if record.organization_project?
-
-      false
-    end
+    project_owner?(record)
   end
 
   relation_scope do |scope|

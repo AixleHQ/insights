@@ -23,10 +23,16 @@ import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { Separator } from "@/components/ui/separator";
 import { useOrg } from "@/contexts/OrgContext";
-import { useCreateConnector, useUpdateConnector } from "@/hooks/useApi";
+import {
+  useCreateConnector,
+  useUpdateConnector,
+  useConnectCredentialless,
+} from "@/hooks/useApi";
 import { api, ApiError } from "@/lib/api";
 import { ProviderLogo } from "@/components/icons";
 import type { IntegrationProvider } from "@/components/integrations";
+import { CopyableSnippet } from "@/components/integrations/CopyableSnippet";
+import { OtelSetupInstructionsDialog } from "@/components/integrations/OtelSetupInstructionsDialog";
 import { AppRoutes } from "@/lib/routes";
 
 interface ProviderConfig {
@@ -39,6 +45,7 @@ interface ProviderConfig {
   requiresWebhook: boolean;
   requiresOAuth: boolean;
   multiInstance?: boolean;
+  credentialless?: boolean;
 }
 
 const providers: Record<string, ProviderConfig> = {
@@ -173,6 +180,23 @@ const providers: Record<string, ProviderConfig> = {
     requiresWebhook: false,
     requiresOAuth: false,
   },
+  otel: {
+    id: "otel",
+    name: "otel",
+    displayName: "OpenTelemetry (OTLP)",
+    description: "Accept OpenTelemetry (OTLP) usage telemetry as an ingest channel. Claude Code, Codex and Gemini CLI export it natively; Cursor sends it through a hook script. Records from other tools are still accepted and recorded as custom events.",
+    features: [
+      "Richer per-action event data than the CLI package scan",
+      "No local filesystem access required",
+      "Deduplicated automatically against the CLI package channel (Claude Code today)",
+    ],
+    scopes: [
+      { name: "otel_ingest", description: "Accept OTLP logs/metrics/traces for this organization" },
+    ],
+    requiresWebhook: false,
+    requiresOAuth: false,
+    credentialless: true,
+  },
 };
 
 type SetupStep = "overview" | "authorize" | "configure" | "complete";
@@ -180,9 +204,10 @@ type SetupStep = "overview" | "authorize" | "configure" | "complete";
 export function IntegrationSetup() {
   const { provider: providerKey } = useParams<{ provider: string }>();
   const navigate = useNavigate();
-  const { currentOrg } = useOrg();
+  const { currentOrg, hasRole } = useOrg();
   const { mutateAsync: createConnector } = useCreateConnector();
   const { mutateAsync: updateConnector } = useUpdateConnector();
+  const { mutateAsync: connectCredentialless } = useConnectCredentialless();
   const isProcessingCallback = useRef(false);
   const oauthPopupPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -191,6 +216,8 @@ export function IntegrationSetup() {
   const [isConnecting, setIsConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [connectorId, setConnectorId] = useState<string | null>(null);
+  const [ingestToken, setIngestToken] = useState<string | null>(null);
+  const [setupInstructionsOpen, setSetupInstructionsOpen] = useState(false);
   const [config, setConfig] = useState({
     label: "",
     syncRepos: true,
@@ -366,6 +393,14 @@ export function IntegrationSetup() {
             },
           },
         });
+      } else if (provider.credentialless && !connectorId) {
+        const result = await connectCredentialless({
+          orgId: currentOrg.id,
+          connectorType: provider.name,
+          ...(config.label.trim() ? { label: config.label.trim() } : {}),
+        });
+        setConnectorId(result.data.id);
+        setIngestToken(result.data.ingestToken ?? null);
       }
       setStep("complete");
     } catch {
@@ -480,6 +515,18 @@ export function IntegrationSetup() {
               </>
             )}
 
+            {provider.id === "otel" && (
+              <>
+                <Separator />
+                <div className="rounded-lg border p-3 text-sm text-muted-foreground">
+                  Connecting here issues one OTLP ingest token for the whole organization, shown
+                  once on the next screen. Everyone uses the same token; each teammate adds their
+                  own user id alongside it so their usage is attributed to them. The connector
+                  does not send anything on its own.
+                </div>
+              </>
+            )}
+
             <div className="flex justify-end">
               <Button onClick={() => setStep("authorize")}>
                 Continue
@@ -550,6 +597,14 @@ export function IntegrationSetup() {
                 <p className="text-sm text-muted-foreground">
                   This integration doesn't require OAuth. You can proceed to configure it.
                 </p>
+                {provider.id === "otel" && (
+                  <p className="text-sm text-muted-foreground">
+                    Completing this step mints the organization&apos;s ingest token and shows it
+                    here. Copy it now — an owner or member can copy it again later with Copy token in the
+                    connector menu, or replace it. Each teammate adds it to their tool&apos;s telemetry config together
+                    with their own user id — the setup instructions show where for each tool.
+                  </p>
+                )}
               </div>
             )}
 
@@ -679,12 +734,28 @@ export function IntegrationSetup() {
             <p className="mt-2 text-muted-foreground">
               Your {provider.displayName} account is now connected to Aixle Insights.
             </p>
-            <div className="mt-6 rounded-lg bg-muted/50 p-4">
-              <p className="text-sm"> 
-                Initial sync will begin shortly. You'll see data appear in your dashboard
-                within a few minutes.
-              </p>
-            </div>
+            {ingestToken ? (
+              <div className="mt-6 space-y-3 rounded-lg border p-4 text-left">
+                <div>
+                  <p className="text-sm font-medium">Organization ingest token</p>
+                  <p className="text-xs text-muted-foreground">
+                    Copy it now. An owner or member can copy it again later with Copy token in the
+                    connector menu, or replace it there.
+                  </p>
+                </div>
+                <CopyableSnippet label="Organization ingest token" value={ingestToken} />
+                <Button variant="outline" size="sm" onClick={() => setSetupInstructionsOpen(true)}>
+                  Show setup instructions
+                </Button>
+              </div>
+            ) : (
+              <div className="mt-6 rounded-lg bg-muted/50 p-4">
+                <p className="text-sm">
+                  Initial sync will begin shortly. You'll see data appear in your dashboard
+                  within a few minutes.
+                </p>
+              </div>
+            )}
             <div className="mt-8 flex justify-center gap-4">
               <Button variant="outline" asChild>
                 <Link to={AppRoutes.integrations.root}>View All Integrations</Link>
@@ -696,6 +767,13 @@ export function IntegrationSetup() {
           </CardContent>
         </Card>
       )}
+
+      <OtelSetupInstructionsDialog
+        open={setupInstructionsOpen}
+        onOpenChange={setSetupInstructionsOpen}
+        orgId={currentOrg?.id}
+        isViewer={hasRole("viewer")}
+      />
     </div>
   );
 }

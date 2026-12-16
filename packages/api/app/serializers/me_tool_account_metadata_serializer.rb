@@ -15,6 +15,7 @@ class MeToolAccountMetadataSerializer < BaseSerializer
     case account.tool_name
     when "claude_code" then "Claude Code"
     when "cursor" then "Cursor"
+    when "otel" then "OpenTelemetry"
     else account.tool_name.to_s.tr("_", " ").split.map(&:capitalize).join(" ")
     end
   end

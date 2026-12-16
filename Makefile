@@ -1,4 +1,4 @@
-.PHONY: help setup up down logs api web worker sidekiq db-create db-migrate db-structure-clean db-seed db-reset test test-api test-web test-tools lint lint-api lint-web generate-types clean build build-tools console remote-build remote-shell toolbox-shell staging-exec-api staging-exec-web staging-exec-keycloak staging-exec-temporal staging-exec-sidekiq staging-logs-api staging-logs-web staging-logs-keycloak staging-logs-temporal staging-logs-sidekiq watch-staging-logs-api watch-staging-logs-web watch-staging-logs-keycloak watch-staging-logs-temporal watch-staging-logs-sidekiq staging-build staging-build-api staging-build-keycloak staging-deploy staging-deploy-api staging-deploy-web staging-deploy-sidekiq staging-deploy-keycloak staging-deploy-temporal-worker prod-exec-api prod-exec-web prod-exec-keycloak prod-logs-api prod-logs-web prod-logs-keycloak prod-logs-temporal prod-logs-sidekiq watch-prod-logs-api watch-prod-logs-web watch-prod-logs-keycloak watch-prod-logs-temporal watch-prod-logs-sidekiq prod-build prod-deploy prod-deploy-api prod-deploy-web prod-deploy-sidekiq prod-deploy-keycloak prod-deploy-temporal-worker
+.PHONY: help setup up down logs api web worker sidekiq db-create db-migrate db-structure-clean db-seed db-reset test test-api test-web test-tools test-installer lint lint-api lint-web generate-types clean build build-tools console remote-build remote-shell toolbox-shell docs-dev docs-build staging-exec-api staging-exec-web staging-exec-keycloak staging-exec-temporal staging-exec-sidekiq staging-logs-api staging-logs-web staging-logs-keycloak staging-logs-temporal staging-logs-sidekiq watch-staging-logs-api watch-staging-logs-web watch-staging-logs-keycloak watch-staging-logs-temporal watch-staging-logs-sidekiq staging-build staging-build-api staging-build-keycloak staging-deploy staging-deploy-api staging-deploy-web staging-deploy-sidekiq staging-deploy-keycloak staging-deploy-temporal-worker prod-exec-api prod-exec-web prod-exec-keycloak prod-exec-temporal prod-exec-sidekiq prod-exec-temporal-worker prod-logs-api prod-logs-web prod-logs-keycloak prod-logs-temporal prod-logs-sidekiq watch-prod-logs-api watch-prod-logs-web watch-prod-logs-keycloak watch-prod-logs-temporal watch-prod-logs-sidekiq prod-build prod-deploy prod-deploy-api prod-deploy-web prod-deploy-sidekiq prod-deploy-keycloak prod-deploy-temporal-worker
 
 help:
 	@echo "Aixle Insights Development Commands"
@@ -29,6 +29,7 @@ help:
 	@echo "  make test-api       - Run Rails API tests (RSpec)"
 	@echo "  make test-web       - Run frontend tests (Vitest)"
 	@echo "  make test-tools     - Run @aixle/insights tests (Vitest)"
+	@echo "  make test-installer - Run install.sh tests (shell, host)"
 	@echo "  make build-tools    - Build @aixle/insights (TypeScript)"
 	@echo ""
 	@echo "Code Quality:"
@@ -38,6 +39,10 @@ help:
 	@echo ""
 	@echo "Code Generation:"
 	@echo "  make generate-types - Generate TypeScript types from OpenAPI"
+	@echo ""
+	@echo "Docs:"
+	@echo "  make docs-dev       - VitePress docs at http://localhost:5174/docs/"
+	@echo "  make docs-build     - Build static docs into website/.vitepress/dist"
 	@echo ""
 	@echo "Cleanup:"
 	@echo "  make clean          - Remove build artifacts"
@@ -180,6 +185,12 @@ test-web:
 test-tools:
 	cd packages/tools && npm test --workspace=@aixle/insights
 
+# Runs on the host, not in a container: it exercises the POSIX shell installer
+# (packages/web/public/install.sh) against a throwaway $HOME and git repo, and
+# needs git plus python3 or jq.
+test-installer:
+	sh packages/web/src/test/install-sh/install.test.sh
+
 build-tools:
 	cd packages/tools && npm run build --workspace=@aixle/insights
 
@@ -214,6 +225,12 @@ generate-types:
 
 setup: build up db-create db-migrate db-seed
 	@echo "Setup complete! Open http://localhost:5173"
+
+docs-dev:
+	cd website && npm ci && DOCS_BASE=/docs/ npm run docs:dev -- --port 5174
+
+docs-build:
+	cd website && npm ci && DOCS_BASE=/docs/ npm run docs:build
 
 clean:
 	@echo "Cleaning build artifacts..."
@@ -313,6 +330,12 @@ prod-exec-keycloak:
 
 prod-exec-temporal:
 	$(REMOTE_EXEC) exec_prod_temporal
+
+prod-exec-sidekiq:
+	$(REMOTE_EXEC) exec_prod_sidekiq
+
+prod-exec-temporal-worker:
+	$(REMOTE_EXEC) exec_prod_temporal_worker
 
 prod-logs-api:
 	$(REMOTE_EXEC) prod_api_logs

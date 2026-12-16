@@ -1,0 +1,17 @@
+From: invoice+statements@mail.anthropic.com
+To: billing@example.test
+Subject: Your receipt from Anthropic, PBC #0000-0000-0004
+Date: Mon, 21 Sep 2026 12:00:00 +0000
+Message-ID: <synthetic-extra-usage@example.test>
+Authentication-Results: mx.example.test; dkim=pass header.i=@mail.anthropic.com; spf=pass; dmarc=pass
+Content-Type: text/plain; charset=UTF-8
+
+Anthropic, PBC  (https://www.anthropic.com/)
+
+Anthropic, PBC
+
+Receipt from Anthropic, PBC $950.00 Paid September 21, 2026 (invoice illustration) Download invoice (https://example.test/invoice.pdf) Download receipt (https://example.test/receipt.pdf) Receipt number 0000-0000-0004 Invoice number TESTACCT-0005 Payment method Link
+
+Receipt #0000-0000-0004 Sep 1-Sep 21, 2026 API usage overage Qty 1 $950.00 Total $950.00 Amount paid $950.00 Questions? Visit our support site (https://support.anthropic.com/).
+
+Powered by stripe

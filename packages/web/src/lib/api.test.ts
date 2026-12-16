@@ -19,6 +19,15 @@ describe("getApiErrorMessage", () => {
     expect(getApiErrorMessage(error, "fallback")).toBe("avatar must be under 5MB");
   });
 
+  it("does not prefix a Rails full message that already includes the field name", () => {
+    const error = new ApiError("Validation error", 422, {
+      errors: { email: ["Email has already been invited to this organization"] },
+    });
+    expect(getApiErrorMessage(error, "fallback")).toBe(
+      "Email has already been invited to this organization",
+    );
+  });
+
   it("extracts a top-level message field", () => {
     const error = new ApiError("Request failed", 400, { message: "file must be jpeg, png, gif, or webp and up to 5MB" });
     expect(getApiErrorMessage(error, "fallback")).toBe(

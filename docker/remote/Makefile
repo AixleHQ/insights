@@ -10,97 +10,103 @@ endef
 # --- Exec (staging — aixle-db90 account) ---
 
 exec_staging_api:
-	@aws ecs execute-command --cluster aixle-db90-staging-cluster --task $(call get_task,aixle-db90-staging-cluster,aixle-db90-staging-api) --container api --command /bin/bash --interactive --region $(REGION)
+	@aws ecs execute-command --cluster example-staging-cluster --task $(call get_task,example-staging-cluster,example-staging-api) --container api --command /bin/bash --interactive --region $(REGION)
 
 exec_staging_web:
-	@aws ecs execute-command --cluster aixle-db90-staging-cluster --task $(call get_task,aixle-db90-staging-cluster,aixle-db90-staging-web) --container web --command /bin/bash --interactive --region $(REGION)
+	@aws ecs execute-command --cluster example-staging-cluster --task $(call get_task,example-staging-cluster,example-staging-web) --container web --command /bin/bash --interactive --region $(REGION)
 
 exec_staging_sidekiq:
-	@aws ecs execute-command --cluster aixle-db90-staging-cluster --task $(call get_task,aixle-db90-staging-cluster,aixle-db90-staging-sidekiq) --container sidekiq --command /bin/bash --interactive --region $(REGION)
+	@aws ecs execute-command --cluster example-staging-cluster --task $(call get_task,example-staging-cluster,example-staging-sidekiq) --container sidekiq --command /bin/bash --interactive --region $(REGION)
 
 exec_staging_temporal:
-	@aws ecs execute-command --cluster aixle-db90-staging-cluster --task $(call get_task,aixle-db90-staging-cluster,aixle-db90-staging-temporal) --container temporal --command /bin/bash --interactive --region $(REGION)
+	@aws ecs execute-command --cluster example-staging-cluster --task $(call get_task,example-staging-cluster,example-staging-temporal) --container temporal --command /bin/bash --interactive --region $(REGION)
 
 exec_staging_keycloak:
-	@aws ecs execute-command --cluster aixle-db90-staging-cluster --task $(call get_task,aixle-db90-staging-cluster,aixle-db90-staging-keycloak) --container keycloak --command /bin/bash --interactive --region $(REGION)
+	@aws ecs execute-command --cluster example-staging-cluster --task $(call get_task,example-staging-cluster,example-staging-keycloak) --container keycloak --command /bin/bash --interactive --region $(REGION)
 
 # --- Logs (staging) ---
 
 staging_api_logs:
-	aws logs tail aixle-db90-staging-api --since $(LOG_PERIOD) --region $(REGION)
+	aws logs tail example-staging-api --since $(LOG_PERIOD) --region $(REGION)
 
 staging_web_logs:
-	aws logs tail aixle-db90-staging-web --since $(LOG_PERIOD) --region $(REGION)
+	aws logs tail example-staging-web --since $(LOG_PERIOD) --region $(REGION)
 
 staging_keycloak_logs:
-	aws logs tail aixle-db90-staging-keycloak --since $(LOG_PERIOD) --region $(REGION)
+	aws logs tail example-staging-keycloak --since $(LOG_PERIOD) --region $(REGION)
 
 staging_temporal_logs:
-	aws logs tail aixle-db90-staging-temporal --since $(LOG_PERIOD) --region $(REGION)
+	aws logs tail example-staging-temporal --since $(LOG_PERIOD) --region $(REGION)
 
 staging_sidekiq_logs:
-	aws logs tail aixle-db90-staging-sidekiq --since $(LOG_PERIOD) --region $(REGION)
+	aws logs tail example-staging-sidekiq --since $(LOG_PERIOD) --region $(REGION)
 
 watch_staging_api_logs:
-	aws logs tail aixle-db90-staging-api --follow --region $(REGION)
+	aws logs tail example-staging-api --follow --region $(REGION)
 
 watch_staging_web_logs:
-	aws logs tail aixle-db90-staging-web --follow --region $(REGION)
+	aws logs tail example-staging-web --follow --region $(REGION)
 
 watch_staging_keycloak_logs:
-	aws logs tail aixle-db90-staging-keycloak --follow --region $(REGION)
+	aws logs tail example-staging-keycloak --follow --region $(REGION)
 
 watch_staging_temporal_logs:
-	aws logs tail aixle-db90-staging-temporal --follow --region $(REGION)
+	aws logs tail example-staging-temporal --follow --region $(REGION)
 
 watch_staging_sidekiq_logs:
-	aws logs tail aixle-db90-staging-sidekiq --follow --region $(REGION)
+	aws logs tail example-staging-sidekiq --follow --region $(REGION)
 
 # --- Exec (production — matches Terraform var.environment = "production") ---
 
 exec_prod_api:
-	@aws ecs execute-command --cluster aixle-db90-production-cluster --task $(call get_task,aixle-db90-production-cluster,aixle-db90-production-api) --container api --command /bin/bash --interactive --region $(REGION)
+	@aws ecs execute-command --cluster example-production-cluster --task $(call get_task,example-production-cluster,example-production-api) --container api --command /bin/bash --interactive --region $(REGION)
 
 exec_prod_web:
-	@aws ecs execute-command --cluster aixle-db90-production-cluster --task $(call get_task,aixle-db90-production-cluster,aixle-db90-production-web) --container web --command /bin/bash --interactive --region $(REGION)
+	@aws ecs execute-command --cluster example-production-cluster --task $(call get_task,example-production-cluster,example-production-web) --container web --command /bin/bash --interactive --region $(REGION)
 
 exec_prod_keycloak:
-	@aws ecs execute-command --cluster aixle-db90-production-cluster --task $(call get_task,aixle-db90-production-cluster,aixle-db90-production-keycloak) --container keycloak --command /bin/bash --interactive --region $(REGION)
+	@aws ecs execute-command --cluster example-production-cluster --task $(call get_task,example-production-cluster,example-production-keycloak) --container keycloak --command /bin/bash --interactive --region $(REGION)
 
 exec_prod_temporal:
-	@aws ecs execute-command --cluster aixle-db90-production-cluster --task $(call get_task,aixle-db90-production-cluster,aixle-db90-production-temporal) --container temporal --command /bin/bash --interactive --region $(REGION)
+	@aws ecs execute-command --cluster example-production-cluster --task $(call get_task,example-production-cluster,example-production-temporal) --container temporal --command /bin/bash --interactive --region $(REGION)
+
+exec_prod_sidekiq:
+	@aws ecs execute-command --cluster example-production-cluster --task $(call get_task,example-production-cluster,example-production-sidekiq) --container sidekiq --command /bin/bash --interactive --region $(REGION)
+
+exec_prod_temporal_worker:
+	@aws ecs execute-command --cluster example-production-cluster --task $(call get_task,example-production-cluster,example-production-temporal-worker) --container temporal-worker --command /bin/bash --interactive --region $(REGION)
 
 # --- Logs (production) ---
 
 prod_api_logs:
-	aws logs tail aixle-db90-production-api --since $(LOG_PERIOD) --region $(REGION)
+	aws logs tail example-production-api --since $(LOG_PERIOD) --region $(REGION)
 
 prod_web_logs:
-	aws logs tail aixle-db90-production-web --since $(LOG_PERIOD) --region $(REGION)
+	aws logs tail example-production-web --since $(LOG_PERIOD) --region $(REGION)
 
 prod_keycloak_logs:
-	aws logs tail aixle-db90-production-keycloak --since $(LOG_PERIOD) --region $(REGION)
+	aws logs tail example-production-keycloak --since $(LOG_PERIOD) --region $(REGION)
 
 prod_temporal_logs:
-	aws logs tail aixle-db90-production-temporal --since $(LOG_PERIOD) --region $(REGION)
+	aws logs tail example-production-temporal --since $(LOG_PERIOD) --region $(REGION)
 
 prod_sidekiq_logs:
-	aws logs tail aixle-db90-production-sidekiq --since $(LOG_PERIOD) --region $(REGION)
+	aws logs tail example-production-sidekiq --since $(LOG_PERIOD) --region $(REGION)
 
 watch_prod_api_logs:
-	aws logs tail aixle-db90-production-api --follow --region $(REGION)
+	aws logs tail example-production-api --follow --region $(REGION)
 
 watch_prod_web_logs:
-	aws logs tail aixle-db90-production-web --follow --region $(REGION)
+	aws logs tail example-production-web --follow --region $(REGION)
 
 watch_prod_keycloak_logs:
-	aws logs tail aixle-db90-production-keycloak --follow --region $(REGION)
+	aws logs tail example-production-keycloak --follow --region $(REGION)
 
 watch_prod_temporal_logs:
-	aws logs tail aixle-db90-production-temporal --follow --region $(REGION)
+	aws logs tail example-production-temporal --follow --region $(REGION)
 
 watch_prod_sidekiq_logs:
-	aws logs tail aixle-db90-production-sidekiq --follow --region $(REGION)
+	aws logs tail example-production-sidekiq --follow --region $(REGION)
 
 # --- Deploy (staging) ---
 

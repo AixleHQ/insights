@@ -4,7 +4,7 @@ class GenerateExportJob
   include Sidekiq::Job
   sidekiq_options queue: "exports", retry: 3
 
-  def perform(export_record_id)
+  def perform(export_record_id, from = nil)
     record = ExportRecord.find(export_record_id)
     record.update!(status: "generating")
 
@@ -12,7 +12,8 @@ class GenerateExportJob
       organization: record.organization,
       params: {
         report_type: record.report_type,
-        format:      record.format
+        format:      record.format,
+        from:        from
       }
     ).call
 

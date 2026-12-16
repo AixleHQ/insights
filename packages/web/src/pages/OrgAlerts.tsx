@@ -1,13 +1,32 @@
 import React, { useMemo, useState } from "react";
-import { Link } from "react-router-dom";
-import { ChevronDown, ChevronUp, ChevronsUpDown, ExternalLink, Search } from "lucide-react";
-import emptyAlertsBack from "@/assets/empty-alerts-back.svg";
-import emptyAlertsFront from "@/assets/empty-alerts-front.svg";
+import { Link, useLocation } from "react-router-dom";
+import {
+  Bell,
+  ChevronDown,
+  ChevronUp,
+  Command,
+  ExternalLink,
+  FolderOpen,
+  MoreHorizontal,
+  Search,
+  X,
+  TriangleAlert,
+  UserRound,
+} from "lucide-react";
 import { useOrg } from "@/contexts/OrgContext";
 import { useAlerts } from "@/hooks/useApi";
+import { buildDemoAlerts, readAlertDemoMode } from "@/lib/alertsDemo";
+import { config } from "@/lib/config";
 import { type Alert, type AlertSeverity } from "@/lib/types";
 import { formatDateTime } from "@/lib/formatters";
-import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Sheet,
+  SheetClose,
+  SheetContent,
+  SheetDescription,
+  SheetTitle,
+} from "@/components/ui/sheet";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -27,49 +46,162 @@ import {
 } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import { AppRoutes } from "@/lib/routes";
+import { EmptyState } from "@/components/ui/empty-state";
 
-const severityColors: Record<AlertSeverity, { bg: string; text: string; border: string }> = {
-  critical: { bg: "bg-risk-critical/10", text: "text-risk-critical", border: "border-risk-critical/30" },
-  error:    { bg: "bg-risk-high/10",     text: "text-risk-high",     border: "border-risk-high/30" },
-  warning:  { bg: "bg-risk-medium/10",   text: "text-risk-medium",   border: "border-risk-medium/30" },
-  info:     { bg: "bg-risk-low/10",      text: "text-risk-low",      border: "border-risk-low/30" },
+const severityStyle: Record<AlertSeverity, { text: string; border: string }> = {
+  critical: { text: "text-risk-critical", border: "border-risk-critical/40" },
+  error:    { text: "text-risk-high",     border: "border-risk-high/40" },
+  warning:  { text: "text-risk-medium",   border: "border-risk-medium/40" },
+  info:     { text: "text-risk-low",      border: "border-risk-low/40" },
 };
 
 function SeverityBadge({ severity }: { severity: AlertSeverity }) {
-  const colors = severityColors[severity];
+  const { text, border } = severityStyle[severity];
   return (
-    <Badge
-      variant="outline"
-      className={cn("font-mono-display text-[10px] tracking-wider capitalize", colors.bg, colors.text, colors.border)}
-    >
+    <span className={cn("inline-flex items-center rounded-lg border bg-muted/50 px-2.5 py-1 text-sm font-medium capitalize", text, border)}>
       {severity}
-    </Badge>
+    </span>
   );
 }
 
 function NotificationBadge({ status }: { status: Alert["notification_status"] }) {
   if (status === "sent") {
     return (
-      <Badge variant="outline" className={cn("font-mono-display text-[10px] tracking-wider capitalize", severityColors.info.bg, severityColors.info.text, severityColors.info.border)}>
+      <span className="inline-flex items-center rounded-lg border border-success/40 bg-muted/50 px-2.5 py-1 text-sm font-medium text-success">
         Sent
-      </Badge>
+      </span>
     );
   }
   if (status === "failed") {
     return (
-      <Badge variant="outline" className={cn("font-mono-display text-[10px] tracking-wider capitalize", severityColors.critical.bg, severityColors.critical.text, severityColors.critical.border)}>
+      <span className="inline-flex items-center rounded-lg border border-risk-critical/40 bg-muted/50 px-2.5 py-1 text-sm font-medium text-risk-critical">
         Failed
-      </Badge>
+      </span>
     );
   }
   if (status === "pending") {
     return (
-      <Badge variant="outline" className="font-mono-display text-[10px] tracking-wider capitalize text-muted-foreground">
+      <span className="inline-flex items-center rounded-lg border border-muted-foreground/20 bg-muted/50 px-2.5 py-1 text-sm font-medium text-muted-foreground">
         Pending
-      </Badge>
+      </span>
     );
   }
   return <span className="text-muted-foreground">—</span>;
+}
+
+function IconBox({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted">
+      {children}
+    </div>
+  );
+}
+
+function AlertDetailDialog({ alert, onClose }: { alert: Alert | null; onClose: () => void }) {
+  return (
+    <Sheet modal={false} open={!!alert} onOpenChange={(open) => !open && onClose()}>
+      <SheetContent
+        side="right"
+        showCloseButton={false}
+        showOverlay={false}
+        className="flex w-full flex-col gap-0 overflow-y-auto p-0 sm:max-w-xl bg-card"
+      >
+        {alert && (
+          <>
+            {/* Header */}
+            <div className="border-b px-6 pb-4 pt-6">
+              <div className="mb-1 flex items-start justify-between">
+                <SheetTitle className="text-lg font-semibold leading-snug">
+                  {alert.title}
+                </SheetTitle>
+                <div className="flex shrink-0 items-center gap-1 pl-4">
+                  <Button variant="ghost" size="icon" aria-label="More options" className="size-8 text-muted-foreground">
+                    <MoreHorizontal className="size-4" aria-hidden="true" />
+                  </Button>
+                  <SheetClose asChild>
+                    <Button variant="ghost" size="icon" aria-label="Close" className="size-8 text-muted-foreground">
+                      <X className="size-4" aria-hidden="true" />
+                    </Button>
+                  </SheetClose>
+                </div>
+              </div>
+              <p className="text-sm text-muted-foreground">{formatDateTime(alert.created_at)}</p>
+              <SheetDescription className="sr-only">Alert detail for {alert.title}</SheetDescription>
+            </div>
+
+            {/* Body */}
+            <div className="flex-1 space-y-3 overflow-y-auto px-6 py-5">
+              {/* Info grid */}
+              <div className="grid grid-cols-2 gap-x-4 gap-y-5 rounded-lg border bg-muted/40 p-4">
+                <div className="flex items-start gap-3">
+                  <IconBox><UserRound aria-hidden="true" className="size-5 text-muted-foreground" /></IconBox>
+                  <div>
+                    <p className="text-xs text-muted-foreground">Triggered by</p>
+                    <p className="mt-0.5 font-mono text-sm font-medium">{alert.triggered_by ?? "—"}</p>
+                  </div>
+                </div>
+                <div className="flex items-start gap-3">
+                  <IconBox><FolderOpen aria-hidden="true" className="size-5 text-muted-foreground" /></IconBox>
+                  <div>
+                    <p className="text-xs text-muted-foreground">Project</p>
+                    <p className="mt-0.5 font-mono text-sm font-medium">
+                      {alert.project_id ? (
+                        <Link
+                          to={AppRoutes.projects.detail(alert.project_id)}
+                          className="hover:underline hover:text-foreground"
+                          onClick={onClose}
+                        >
+                          {alert.project_name ?? "—"}
+                        </Link>
+                      ) : (
+                        alert.project_name ?? "—"
+                      )}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-start gap-3">
+                  <IconBox><Bell aria-hidden="true" className="size-5 text-muted-foreground" /></IconBox>
+                  <div>
+                    <p className="text-xs text-muted-foreground">Notification</p>
+                    <div className="mt-1.5">
+                      <NotificationBadge status={alert.notification_status} />
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-start gap-3">
+                  <IconBox><TriangleAlert aria-hidden="true" className="size-5 text-muted-foreground" /></IconBox>
+                  <div>
+                    <p className="text-xs text-muted-foreground">Severity</p>
+                    <div className="mt-1.5">
+                      <SeverityBadge severity={alert.severity} />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Details */}
+              <div className="rounded-lg border bg-muted/40 p-4 space-y-2">
+                <p className="text-sm font-medium">Details</p>
+                <p className="text-sm text-muted-foreground leading-relaxed">{alert.message}</p>
+              </div>
+            </div>
+
+            {/* Footer */}
+            {alert.event_id && (
+              <div className="border-t px-6 py-4">
+                <Button variant="outline" size="sm" asChild>
+                  <Link to={AppRoutes.events.detail(alert.event_id)} onClick={onClose}>
+                    <ExternalLink className="size-3.5" />
+                    View triggering event
+                  </Link>
+                </Button>
+              </div>
+            )}
+          </>
+        )}
+      </SheetContent>
+    </Sheet>
+  );
 }
 
 type SortColumn = "title" | "severity" | "triggered_by" | "project_name";
@@ -95,7 +227,7 @@ function sortAlerts(alerts: Alert[], sort: { col: SortColumn; dir: SortDir } | n
 }
 
 function SortIcon({ col, sort }: { col: SortColumn; sort: { col: SortColumn; dir: SortDir } | null }) {
-  if (sort?.col !== col) return <ChevronsUpDown className="ml-1 inline size-3 text-muted-foreground/50" />;
+  if (sort?.col !== col) return null;
   return sort.dir === "asc"
     ? <ChevronUp className="ml-1 inline size-3" />
     : <ChevronDown className="ml-1 inline size-3" />;
@@ -112,7 +244,7 @@ function SortableHead({
 }) {
   return (
     <TableHead
-      className={cn("cursor-pointer select-none hover:text-foreground", className)}
+      className={cn("cursor-pointer select-none hover:text-foreground text-sm text-muted-foreground font-medium", className)}
       onClick={() => onSort(col)}
     >
       {children}
@@ -121,24 +253,25 @@ function SortableHead({
   );
 }
 
-const PLACEHOLDER_ALERTS: Alert[] = [
-  { id: "1", organization_id: "org", severity: "critical", title: "Cost threshold exceeded",    message: "Monthly cost reached $1,250 — 25% over the $1,000 threshold. Triggered by a spike in GPT-4o usage across 3 projects.", is_read: false, created_at: new Date(Date.now() - 1000 * 60 * 14).toISOString(),           triggered_by: "Alice Johnson",  project_name: "Backend API",   project_id: "p1", notification_status: "sent" },
-  { id: "2", organization_id: "org", severity: "error",    title: "High risk content detected",  message: "A prompt containing potentially sensitive PII was flagged. Content matched rule: SSN pattern.",                          is_read: false, created_at: new Date(Date.now() - 1000 * 60 * 60 * 2).toISOString(),  triggered_by: "Bob Smith",      project_name: "Data Pipeline", project_id: "p2", event_id: "evt-001", notification_status: "sent" },
-  { id: "3", organization_id: "org", severity: "warning",  title: "Token threshold exceeded",    message: "Token usage reached 1.2M this week, exceeding the 1M limit. Usage concentrated in the code completion assistant.",      is_read: true,  created_at: new Date(Date.now() - 1000 * 60 * 60 * 24).toISOString(), triggered_by: "Carol Davis",    project_name: "Frontend App",  project_id: "p3", notification_status: "sent" },
-  { id: "4", organization_id: "org", severity: "warning",  title: "Usage spike detected",         message: "Unusual increase of 340% in API calls detected between 14:00–15:00 UTC. May indicate a runaway script.",               is_read: true,  created_at: new Date(Date.now() - 1000 * 60 * 60 * 48).toISOString(), project_name: "Infra Tools",   project_id: "p1", notification_status: "failed" },
-  { id: "5", organization_id: "org", severity: "error",    title: "High risk content detected",   message: "A prompt requesting database credential exfiltration was blocked. Source user flagged for review.",                     is_read: true,  created_at: new Date(Date.now() - 1000 * 60 * 60 * 72).toISOString(), triggered_by: "Dave Wilson",    project_name: "Backend API",   project_id: "p1", event_id: "evt-002", notification_status: "pending" },
-];
-
 export function OrgAlerts() {
   const { currentOrg } = useOrg();
+  const { search: locationSearch } = useLocation();
   const { data: rawAlerts, isLoading } = useAlerts(currentOrg?.id || "");
-  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [selectedAlert, setSelectedAlert] = useState<Alert | null>(null);
   const [sort, setSort] = useState<{ col: SortColumn; dir: SortDir } | null>(null);
   const [search, setSearch] = useState("");
   const [projectFilter, setProjectFilter] = useState<string>("all");
 
-  // PLACEHOLDER_ALERTS fills the table during design review; remove to reveal the empty state.
-  const tableAlerts = rawAlerts?.length ? rawAlerts : PLACEHOLDER_ALERTS;
+  const demoMode = readAlertDemoMode(locationSearch, {
+    isDev: import.meta.env.DEV,
+    appEnv: config.appEnv,
+  });
+  const demoEnabled = demoMode === "1";
+
+  const tableAlerts = useMemo(
+    () => (demoEnabled ? buildDemoAlerts() : (rawAlerts ?? [])),
+    [demoEnabled, rawAlerts],
+  );
 
   const projectOptions = useMemo(() => {
     const names = [...new Set(tableAlerts.map((a) => a.project_name).filter(Boolean))] as string[];
@@ -161,7 +294,7 @@ export function OrgAlerts() {
     return result;
   }, [tableAlerts, projectFilter, search]);
 
-  const showEmpty = !isLoading && filtered.length === 0;
+  const showEmpty = !demoEnabled && !isLoading && filtered.length === 0;
   const sorted = useMemo(() => sortAlerts(filtered, sort), [filtered, sort]);
 
   function toggleSort(col: SortColumn) {
@@ -189,15 +322,19 @@ export function OrgAlerts() {
             placeholder="Search alerts..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="pl-8"
+            className="pl-8 pr-16"
           />
+          <kbd className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 hidden h-6 select-none items-center gap-1 rounded-md border border-muted-foreground/20 bg-muted/80 px-1.5 font-mono text-[11px] font-medium text-muted-foreground sm:flex">
+            <Command aria-hidden="true" className="size-3" />
+            K
+          </kbd>
         </div>
         <Select value={projectFilter} onValueChange={setProjectFilter}>
           <SelectTrigger className="w-[180px]">
-            <SelectValue placeholder="All projects" />
+            <SelectValue placeholder="All Projects" />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="all">All projects</SelectItem>
+            <SelectItem value="all">All Projects</SelectItem>
             {projectOptions.map((name) => (
               <SelectItem key={name} value={name}>{name}</SelectItem>
             ))}
@@ -205,7 +342,7 @@ export function OrgAlerts() {
         </Select>
       </div>
 
-      {isLoading ? (
+      {isLoading && !demoEnabled ? (
         <div className="rounded-md border">
           <div className="p-4 space-y-3">
             {Array.from({ length: 5 }).map((_, i) => (
@@ -214,116 +351,59 @@ export function OrgAlerts() {
           </div>
         </div>
       ) : showEmpty ? (
-        <div className="flex flex-col items-center justify-center rounded-lg border border-dashed py-16 text-center">
-          <div className="relative mb-3 h-[144px] w-[232px]">
-            <div className="absolute inset-0 flex items-center justify-center" style={{ top: "10px" }}>
-              <div style={{ transform: "rotate(-30deg) scaleY(0.87) skewX(30deg)" }}>
-                <img src={emptyAlertsBack} alt="" className="size-[134px]" />
-              </div>
-            </div>
-            <div className="absolute inset-0 flex items-center justify-center">
-              <div style={{ transform: "rotate(-30deg) scaleY(0.87) skewX(30deg)" }}>
-                <img src={emptyAlertsFront} alt="" className="size-[134px]" />
-              </div>
-            </div>
-          </div>
-          <p className="text-sm font-medium text-foreground">No alerts fired yet</p>
-          <p className="mt-1 text-xs text-muted-foreground max-w-xs">
-            Alerts will appear here when your configured thresholds or risk rules are triggered.
-          </p>
-        </div>
+        <EmptyState
+          icon={<Bell className="size-8 text-muted-foreground" />}
+          title="No alerts fired yet"
+          description="Alerts will appear here when your configured thresholds or risk rules are triggered."
+        />
       ) : (
-        <div className="rounded-md border">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <SortableHead col="title" sort={sort} onSort={toggleSort}>Rule</SortableHead>
-                  <SortableHead col="severity" className="w-[110px]" sort={sort} onSort={toggleSort}>Severity</SortableHead>
-                  <TableHead className="hidden md:table-cell">Details</TableHead>
-                  <SortableHead col="triggered_by" className="hidden lg:table-cell" sort={sort} onSort={toggleSort}>Triggered by</SortableHead>
-                  <SortableHead col="project_name" className="hidden lg:table-cell" sort={sort} onSort={toggleSort}>Project</SortableHead>
-                  <TableHead className="w-[160px]">Timestamp</TableHead>
-                  <TableHead className="w-[100px]">Notification</TableHead>
-                  <TableHead className="w-[40px]" />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {sorted.map((alert) => (
-                  <React.Fragment key={alert.id}>
-                    <TableRow
-                      className="cursor-pointer"
-                      onClick={() => setExpandedId(expandedId === alert.id ? null : alert.id)}
-                    >
-                      <TableCell className={cn("font-medium", !alert.is_read && "text-foreground")}>
-                        {alert.title}
-                      </TableCell>
-                      <TableCell>
-                        <SeverityBadge severity={alert.severity} />
-                      </TableCell>
-                      <TableCell className="hidden md:table-cell max-w-[240px] truncate text-sm text-muted-foreground">
-                        {alert.message}
-                      </TableCell>
-                      <TableCell className="hidden lg:table-cell text-sm text-muted-foreground">
-                        {alert.triggered_by ?? "—"}
-                      </TableCell>
-                      <TableCell className="hidden lg:table-cell text-sm text-muted-foreground">
-                        {alert.project_name ? (
-                          alert.project_id ? (
-                            <Link
-                              to={AppRoutes.projects.detail(alert.project_id)}
-                              className="hover:underline hover:text-foreground"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              {alert.project_name}
-                            </Link>
-                          ) : (
-                            alert.project_name
-                          )
-                        ) : "—"}
-                      </TableCell>
-                      <TableCell className="text-sm text-muted-foreground whitespace-nowrap">
-                        {formatDateTime(alert.created_at)}
-                      </TableCell>
-                      <TableCell>
-                        <NotificationBadge status={alert.notification_status} />
-                      </TableCell>
-                      <TableCell>
-                        <ChevronDown
-                          className={cn(
-                            "size-4 text-muted-foreground transition-transform",
-                            expandedId === alert.id && "rotate-180",
-                          )}
-                        />
-                      </TableCell>
-                    </TableRow>
-                    {expandedId === alert.id && (
-                      <TableRow>
-                        <TableCell colSpan={8} className="bg-muted/30 px-4 py-3">
-                          <div className="space-y-2">
-                            <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
-                              Full context
-                            </p>
-                            <p className="text-sm">{alert.message}</p>
-                            {alert.event_id && (
-                              <Link
-                                to={AppRoutes.events.detail(alert.event_id)}
-                                className="inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline"
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                <ExternalLink className="size-3" />
-                                View triggering event
-                              </Link>
-                            )}
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    )}
-                  </React.Fragment>
-                ))}
-              </TableBody>
-            </Table>
-        </div>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <SortableHead col="title" sort={sort} onSort={toggleSort}>Rule</SortableHead>
+              <SortableHead col="severity" className="w-[110px]" sort={sort} onSort={toggleSort}>Severity</SortableHead>
+              <TableHead className="hidden md:table-cell text-sm text-muted-foreground font-medium">Details</TableHead>
+              <SortableHead col="triggered_by" className="hidden lg:table-cell" sort={sort} onSort={toggleSort}>Triggered by</SortableHead>
+              <SortableHead col="project_name" className="hidden lg:table-cell" sort={sort} onSort={toggleSort}>Project</SortableHead>
+              <TableHead className="w-[180px] text-sm text-muted-foreground font-medium">Timestamp</TableHead>
+              <TableHead className="w-[110px] text-sm text-muted-foreground font-medium">Notification</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {sorted.map((alert) => (
+              <TableRow
+                key={alert.id}
+                className="cursor-pointer"
+                onClick={() => setSelectedAlert(alert)}
+              >
+                <TableCell className="py-5 text-sm text-muted-foreground">
+                  {alert.title}
+                </TableCell>
+                <TableCell className="py-5">
+                  <SeverityBadge severity={alert.severity} />
+                </TableCell>
+                <TableCell className="hidden md:table-cell py-5 max-w-[240px] truncate text-sm text-muted-foreground">
+                  {alert.message}
+                </TableCell>
+                <TableCell className="hidden lg:table-cell py-5 text-sm text-muted-foreground">
+                  {alert.triggered_by ?? "—"}
+                </TableCell>
+                <TableCell className="hidden lg:table-cell py-5 text-sm text-muted-foreground">
+                  {alert.project_name ?? "—"}
+                </TableCell>
+                <TableCell className="py-5 text-sm text-muted-foreground whitespace-nowrap">
+                  {formatDateTime(alert.created_at)}
+                </TableCell>
+                <TableCell className="py-5">
+                  <NotificationBadge status={alert.notification_status} />
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
       )}
+
+      <AlertDetailDialog alert={selectedAlert} onClose={() => setSelectedAlert(null)} />
     </div>
   );
 }

@@ -41,11 +41,16 @@ class OrganizationConnectorSerializer < BaseSerializer
   end
 
   attribute :seat_count do |connector|
-    connector.config&.dig("seat_count") if connector.copilot? || connector.cursor?
+    connector.config&.dig("seat_count") if connector.copilot? || connector.cursor? || connector.connector_type == "anthropic"
   end
 
   attribute :active_users_count do |connector|
-    connector.config&.dig("active_users") if connector.copilot?
+    connector.config&.dig("active_users") if connector.copilot? || connector.connector_type == "anthropic"
+  end
+
+  # claude.ai subscription seat rate (operator-entered; Anthropic exposes no price API).
+  attribute :price_per_seat_usd do |connector|
+    connector.config&.dig("price_per_seat_usd") if connector.connector_type == "anthropic"
   end
 
   attribute :metered_units_used do |connector|
@@ -82,6 +87,10 @@ class OrganizationConnectorSerializer < BaseSerializer
 
   attribute :overage_spend_cents do |connector|
     connector.config&.dig("overage_spend_cents") if connector.cursor?
+  end
+
+  attribute :included_spend_cents do |connector|
+    connector.config&.dig("included_spend_cents") if connector.cursor?
   end
 
   attribute :overall_spend_cents do |connector|
@@ -130,5 +139,63 @@ class OrganizationConnectorSerializer < BaseSerializer
 
   attribute :scope do |connector|
     connector.connector_scope
+  end
+
+  # Email-invoice inbox: the forwarding address the operator sets up, plus the
+  # human-readable prefix they optionally chose. webhook_token is never exposed.
+  #
+  # SECURITY: inbox_address embeds the secret routing token, which is the only
+  # authorization on ingest — anyone holding it can forward a message that ingests
+  # as this org's invoice. It is therefore owner-only (params[:can_manage]), like
+  # token reveal/regeneration. Members still see the connector exists and its
+  # counters; they just can't read the address. The prefix carries no secret.
+  attribute :inbox_address do |connector|
+    connector.inbox_address if connector.email_invoice? && params[:can_manage]
+  end
+
+  attribute :inbox_local_part do |connector|
+    connector.config&.dig("inbox_local_part") if connector.email_invoice?
+  end
+
+  # Email-invoice ingest counters for the connector card (single view only, to
+  # avoid N+1 across a list). Mirror repository_count/synced_event_count which are
+  # likewise skipped for collections.
+  attribute :invoice_count do |connector, params|
+    connector.invoice_count if connector.email_invoice? && !params&.[](:collection)
+  end
+
+  attribute :invoice_count_this_month do |connector, params|
+    connector.invoice_count_this_month if connector.email_invoice? && !params&.[](:collection)
+  end
+
+  attribute :last_invoice_received_at do |connector, params|
+    connector.last_invoice_received_at&.iso8601 if connector.email_invoice? && !params&.[](:collection)
+  end
+
+  # Owner-only: default-deny unless the controller opts in via params.
+  # Camel-cased inside the hash because transform_keys does not recurse.
+  attribute :rejection do |connector|
+    connector.rejection_summary if params[:show_rejection]
+  end
+
+  # Flow records Insights could not read (unsupported runtime or format), same owner-only
+  # gate as the rejection (FLOW-358). Aixle Flow connections only.
+  attribute :skipped do |connector|
+    connector.skipped_summary if params[:show_rejection] && connector.aixle_flow?
+  end
+
+  # `flow_deployments` (id => FlowDeployment) is preloaded by the list action; single-resource
+  # responses fall back to one lookup.
+  attribute :aixle_flow, if: proc { |connector| connector.aixle_flow? } do |connector|
+    preloaded = params&.[](:flow_deployments)
+    if preloaded
+      connector.aixle_flow_summary(deployment: preloaded[connector.config&.dig("flow_deployment_id")])
+    else
+      connector.aixle_flow_summary
+    end
+  end
+
+  attribute :token_set do |connector|
+    connector.token_hash.present? if connector.token_bearing?
   end
 end

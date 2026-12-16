@@ -1,22 +1,17 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { AppRoutes } from "@/lib/routes";
 import {
-  Settings,
-  ChevronDown,
-  LogOut,
   ChevronsUpDown,
   Plus,
   Check,
-  User,
   Star,
 } from "lucide-react";
 import { visibleSidebarNavItems } from "@/lib/nav-items";
-import { useAuth } from "@/contexts/AuthContext";
 import { useOrg } from "@/contexts/OrgContext";
-import { useImpersonation } from "@/contexts/ImpersonationContext";
 import { useCreateOrganization, useCurrentUser } from "@/hooks/useApi";
-import { useFavorites } from "@/hooks/useFavorites";
+import { useFavorites, type FavoriteProject } from "@/hooks/useFavorites";
+import { expectOrgSwitchTo } from "@/hooks/useOrgNavGuard";
 import {
   Sidebar,
   SidebarContent,
@@ -51,7 +46,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
-import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { roleIcons, roleColors } from "@/lib/role-display";
 
 function getOrgInitials(name: string | undefined | null) {
@@ -153,6 +147,9 @@ function OrgSwitcher() {
     useOrg();
   const { state } = useSidebar();
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
+  const { data: me } = useCurrentUser();
+  // Creating an organization is Super Admin only (US 9); everyone else joins by invitation.
+  const canCreateOrg = Boolean(me?.globalAdmin ?? me?.super_admin);
 
   if (!currentOrg) return null;
 
@@ -213,7 +210,7 @@ function OrgSwitcher() {
         <DropdownMenuContent
           className="w-[--radix-dropdown-menu-trigger-width] min-w-72"
           align="start"
-          side={isCollapsed ? "right" : "bottom"}
+          side={isCollapsed ? "right" : "top"}
           sideOffset={4}
         >
           <DropdownMenuLabel className="flex items-center justify-between">
@@ -270,129 +267,64 @@ function OrgSwitcher() {
               </DropdownMenuItem>
             );
           })}
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            onClick={() => setCreateDialogOpen(true)}
-            className="gap-3 p-2.5"
-          >
-            <div className="flex size-9 items-center justify-center rounded-md border-2 border-dashed border-muted-foreground/30">
-              <Plus className="size-4 text-muted-foreground" />
-            </div>
-            <div className="flex-1">
-              <span className="font-medium">Create Organization</span>
-              <p className="text-xs text-muted-foreground">
-                Start a new workspace
-              </p>
-            </div>
-          </DropdownMenuItem>
+          {canCreateOrg && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onClick={() => setCreateDialogOpen(true)}
+                className="gap-3 p-2.5"
+              >
+                <div className="flex size-9 items-center justify-center rounded-md border-2 border-dashed border-muted-foreground/30">
+                  <Plus className="size-4 text-muted-foreground" />
+                </div>
+                <div className="flex-1">
+                  <span className="font-medium">Create Organization</span>
+                  <p className="text-xs text-muted-foreground">
+                    Start a new workspace
+                  </p>
+                </div>
+              </DropdownMenuItem>
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
 
-      <CreateOrgDialog
-        open={createDialogOpen}
-        onOpenChange={setCreateDialogOpen}
-        onSuccess={refreshOrganizations}
-      />
+      {canCreateOrg && (
+        <CreateOrgDialog
+          open={createDialogOpen}
+          onOpenChange={setCreateDialogOpen}
+          onSuccess={refreshOrganizations}
+        />
+      )}
     </>
-  );
-}
-
-function UserMenu() {
-  const { profile, logout } = useAuth();
-  const { data: currentUser } = useCurrentUser();
-  const { currentRole } = useOrg();
-  const { state } = useSidebar();
-  const { isImpersonating } = useImpersonation();
-
-  // During impersonation, never fall back to the admin's Keycloak profile —
-  // that produces banner/identity desync when /users/me is still loading.
-  const displayName = isImpersonating
-    ? (currentUser?.name || "User")
-    : (currentUser?.name || profile?.name || "User");
-  const displayEmail = isImpersonating
-    ? currentUser?.email
-    : (currentUser?.email || profile?.email);
-    const avatarSrc = currentUser
-    ? currentUser.avatarUrl || undefined
-    : isImpersonating
-      ? undefined
-      : profile?.picture;
-
-  const getInitials = (name?: string, email?: string) => {
-    if (name) {
-      return name
-        .split(" ")
-        .map((word) => word[0])
-        .join("")
-        .toUpperCase()
-        .slice(0, 2);
-    }
-    return email?.slice(0, 2).toUpperCase() || "U";
-  };
-
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <SidebarMenuButton
-          size="lg"
-          className="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
-        >
-          <Avatar className="size-8">
-            {avatarSrc && <AvatarImage src={avatarSrc} alt={displayName} />}
-            <AvatarFallback className="bg-sidebar-accent text-sidebar-accent-foreground text-xs">
-              {getInitials(displayName, displayEmail)}
-            </AvatarFallback>
-          </Avatar>
-          <div className="grid flex-1 text-left text-sm leading-tight">
-            <span className="truncate font-semibold">{displayName}</span>
-            <span className="truncate text-xs text-sidebar-foreground/60">
-              {displayEmail}
-            </span>
-          </div>
-          <ChevronDown className="ml-auto size-4" />
-        </SidebarMenuButton>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent
-        className="w-[--radix-dropdown-menu-trigger-width] min-w-56"
-        align="start"
-        side={state === "collapsed" ? "right" : "top"}
-        sideOffset={4}
-      >
-        <DropdownMenuLabel className="font-normal">
-          <div className="flex flex-col space-y-1">
-            <p className="text-sm font-medium">{displayName}</p>
-            <p className="text-xs text-muted-foreground">{displayEmail}</p>
-          </div>
-        </DropdownMenuLabel>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem asChild>
-          <Link to={AppRoutes.profile.root}>
-            <User className="mr-2 size-4" />
-            My Profile
-          </Link>
-        </DropdownMenuItem>
-        {currentRole === "owner" && (
-          <DropdownMenuItem asChild>
-            <Link to={AppRoutes.settings.root}>
-              <Settings className="mr-2 size-4" />
-              Settings
-            </Link>
-          </DropdownMenuItem>
-        )}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={logout} className="text-destructive">
-          <LogOut className="mr-2 size-4" />
-          Sign out
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
   );
 }
 
 export function AppSidebar() {
   const location = useLocation();
-  const { currentRole } = useOrg();
+  const { currentRole, currentOrg, memberships, setCurrentOrg } = useOrg();
   const { favorites } = useFavorites();
+
+  // Split favorites by the selected organization. Nothing is shown until the org is known.
+  const { currentFavorites, otherFavorites } = useMemo(() => {
+    if (!currentOrg) return { currentFavorites: [], otherFavorites: [] };
+    const memberOrgIds = new Set(memberships.map((m) => m.organization.id));
+    const current: FavoriteProject[] = [];
+    const other: FavoriteProject[] = [];
+    for (const f of favorites) {
+      if (f.organization?.id === currentOrg.id) current.push(f);
+      else if (!f.organization || memberOrgIds.has(f.organization.id)) other.push(f);
+    }
+    return { currentFavorites: current, otherFavorites: other };
+  }, [favorites, currentOrg, memberships]);
+
+  const switchToOrg = (orgId: string) => {
+    if (orgId === currentOrg?.id) return;
+    const target = memberships.find((m) => m.organization.id === orgId)?.organization;
+    if (!target) return;
+    expectOrgSwitchTo(target.id);
+    setCurrentOrg(target);
+  };
 
   const visibleNavItems = visibleSidebarNavItems(currentRole);
 
@@ -406,14 +338,21 @@ export function AppSidebar() {
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton size="lg" asChild>
-              <Link to={AppRoutes.dashboard} className="flex items-center gap-2">
-                <div className="flex size-8 items-center justify-center rounded-lg bg-gradient-to-br from-primary to-primary/70">
+            <SidebarMenuButton
+              size="lg"
+              asChild
+              className="transition-none group-data-[collapsible=icon]:size-auto! group-data-[collapsible=icon]:h-9! group-data-[collapsible=icon]:w-10! group-data-[collapsible=icon]:px-0.5!"
+            >
+              <Link
+                to={AppRoutes.dashboard}
+                className="flex items-center gap-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0"
+              >
+                <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-primary to-primary/70 group-data-[collapsible=icon]:size-7">
                   <span className="font-mono-display text-sm font-bold text-primary-foreground">
                     AI
                   </span>
                 </div>
-                <div className="grid flex-1 text-left leading-tight">
+                <div className="grid flex-1 text-left leading-tight group-data-[collapsible=icon]:hidden">
                   <span className="truncate font-semibold tracking-tight">
                     Aixle Insights
                   </span>
@@ -427,17 +366,7 @@ export function AppSidebar() {
         </SidebarMenu>
       </SidebarHeader>
 
-      <SidebarContent>
-        <SidebarGroup>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              <SidebarMenuItem>
-                <OrgSwitcher />
-              </SidebarMenuItem>
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
-        <SidebarSeparator />
+      <SidebarContent className="pt-4">
         <SidebarGroup>
           <SidebarGroupContent>
             <SidebarMenu>
@@ -447,10 +376,13 @@ export function AppSidebar() {
                     asChild
                     isActive={isActive(item.href)}
                     tooltip={item.title}
+                    className="h-9 group-data-[collapsible=icon]:size-auto! group-data-[collapsible=icon]:h-9! group-data-[collapsible=icon]:w-10! group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0.5!"
                   >
                     <Link to={item.href}>
                       <item.icon className="size-4" />
-                      <span>{item.title}</span>
+                      <span className="group-data-[collapsible=icon]:hidden">
+                        {item.title}
+                      </span>
                     </Link>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
@@ -461,22 +393,26 @@ export function AppSidebar() {
       </SidebarContent>
 
       <SidebarFooter>
-        {favorites.length > 0 && (
+        {(currentFavorites.length > 0 || otherFavorites.length > 0) && (
           <>
+            {currentFavorites.length > 0 && (
             <SidebarGroup>
               <SidebarGroupLabel>Favorites</SidebarGroupLabel>
               <SidebarGroupContent>
                 <SidebarMenu>
-                  {favorites.map((p) => (
+                  {currentFavorites.map((p) => (
                     <SidebarMenuItem key={p.id}>
                       <SidebarMenuButton
                         asChild
                         isActive={isActive(AppRoutes.projects.detail(p.id))}
                         tooltip={p.name}
+                        className="h-9 group-data-[collapsible=icon]:size-auto! group-data-[collapsible=icon]:h-9! group-data-[collapsible=icon]:w-10! group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0.5!"
                       >
                         <Link to={AppRoutes.projects.detail(p.id)}>
                           <Star className="size-4" />
-                          <span>{p.name}</span>
+                          <span className="group-data-[collapsible=icon]:hidden">
+                            {p.name}
+                          </span>
                         </Link>
                       </SidebarMenuButton>
                     </SidebarMenuItem>
@@ -484,12 +420,48 @@ export function AppSidebar() {
                 </SidebarMenu>
               </SidebarGroupContent>
             </SidebarGroup>
+            )}
+            {otherFavorites.length > 0 && (
+              <SidebarGroup>
+                <SidebarGroupLabel>Favorites · other orgs</SidebarGroupLabel>
+                <SidebarGroupContent>
+                  <SidebarMenu>
+                    {otherFavorites.map((p) => {
+                      const orgName = p.organization?.name ?? "Personal";
+                      return (
+                        <SidebarMenuItem key={p.id}>
+                          <SidebarMenuButton
+                            asChild
+                            isActive={isActive(AppRoutes.projects.detail(p.id))}
+                            tooltip={`${p.name} · ${orgName}`}
+                            className="h-auto min-h-9 py-1 group-data-[collapsible=icon]:size-auto! group-data-[collapsible=icon]:h-9! group-data-[collapsible=icon]:w-10! group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0.5!"
+                          >
+                            <Link
+                              to={AppRoutes.projects.detail(p.id)}
+                              onClick={() => p.organization && switchToOrg(p.organization.id)}
+                            >
+                              <Star className="size-4 shrink-0" />
+                              <span className="flex min-w-0 flex-1 flex-col group-data-[collapsible=icon]:hidden">
+                                <span className="truncate" title={p.name}>{p.name}</span>
+                                <span className="truncate text-xs text-sidebar-foreground/60" title={orgName}>
+                                  {orgName}
+                                </span>
+                              </span>
+                            </Link>
+                          </SidebarMenuButton>
+                        </SidebarMenuItem>
+                      );
+                    })}
+                  </SidebarMenu>
+                </SidebarGroupContent>
+              </SidebarGroup>
+            )}
             <SidebarSeparator />
           </>
         )}
-        <SidebarMenu>
+        <SidebarMenu className="pt-3">
           <SidebarMenuItem>
-            <UserMenu />
+            <OrgSwitcher />
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarFooter>

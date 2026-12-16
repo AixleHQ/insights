@@ -5,7 +5,8 @@ module Api
     class ProjectsController < BaseController
       include TimezoneBucketing
 
-      before_action :set_project, only: %i[show update destroy settings update_setting destroy_setting stats daily_by_tool commits_by_user retention_policy update_retention_policy link_jira link_linear sync_issues favorite unfavorite]
+      before_action :resolve_organization_from_params!, only: %i[index create]
+      before_action :set_project, only: %i[show update destroy settings update_setting destroy_setting stats daily_by_tool commits_by_user stats_by_repository retention_policy update_retention_policy link_jira link_linear sync_issues unlink_issues favorite unfavorite]
 
       # GET /api/v1/projects
       # GET /api/v1/organizations/:organization_id/projects
@@ -15,7 +16,6 @@ module Api
         # Scope to organization if provided
         projects =
           if params[:organization_id].present?
-            require_organization!
             scope.where(organization_id: current_organization.id)
           elsif params[:personal] == "true"
             scope.where(owner_id: current_user.id)
@@ -33,11 +33,33 @@ module Api
           projects,
           ProjectSerializer,
           serializer_params: ->(paginated) {
+            memberships = current_user.project_memberships
+                                      .where(project_id: paginated.map(&:id))
+                                      .index_by(&:project_id)
+            org_membership = current_organization &&
+              current_user.organization_memberships.find_by(organization: current_organization)
+            is_org_owner = org_membership&.owner? || false
+
+            # Per-project aggregate scoping: org owners see full stats for all projects;
+            # project owners and project viewers see full stats only for projects they own/view
+            # (AIX-853, card #226). Export stays owner-only (AIX-819).
+            # Use the already-loaded memberships map to avoid N+1 policy queries per project.
+            full_view, restricted = paginated.partition { |p|
+              is_org_owner || memberships[p.id]&.owner? || p.owner_id == current_user.id ||
+                (org_membership.present? && memberships[p.id]&.role == "viewer")
+            }
+            full_stats = full_view.any? ? ProjectToolEventAggregates.for_project_ids(
+              full_view.map(&:id), **aggregate_scope_for_projects(full_view)
+            ) : {}
+            restricted_stats = restricted.any? ? ProjectToolEventAggregates.for_project_ids(
+              restricted.map(&:id), **aggregate_scope_for_projects(restricted),
+              restrict_to_user_id: current_user.id
+            ) : {}
+
             {
-              project_aggregate_stats: ProjectToolEventAggregates.for_project_ids(
-                paginated.map(&:id),
-                **aggregate_scope_for_projects(paginated)
-              )
+              project_aggregate_stats: full_stats.merge(restricted_stats),
+              user_project_roles: memberships,
+              is_org_owner: is_org_owner
             }
           }
         )
@@ -46,11 +68,24 @@ module Api
       # GET /api/v1/projects/:id
       def show
         authorize! @project
+        view_full = allowed_to?(:view_project_aggregates?, @project)
         stats = ProjectToolEventAggregates.for_project_ids(
           [ @project.id ],
-          **aggregate_scope_for_project(@project)
+          **aggregate_scope_for_project(@project),
+          restrict_to_user_id: (view_full ? nil : current_user.id)
         )
-        render_resource(@project, ProjectFullSerializer, serializer_params: { project_aggregate_stats: stats })
+        membership = current_user.project_memberships.find_by(project_id: @project.id)
+        org_membership = @project.organization &&
+          current_user.organization_memberships.find_by(organization_id: @project.organization_id)
+        render_resource(
+          @project,
+          ProjectFullSerializer,
+          serializer_params: {
+            project_aggregate_stats: stats,
+            user_project_roles: membership ? { @project.id => membership } : {},
+            is_org_owner: org_membership&.owner? || false
+          }
+        )
       end
 
       # POST /api/v1/projects
@@ -60,7 +95,6 @@ module Api
 
         # Set organization or owner based on context
         if params[:organization_id].present?
-          require_organization!
           @project.organization = current_organization
         else
           @project.owner = current_user
@@ -178,12 +212,14 @@ module Api
       # GET /api/v1/projects/:id/stats
       def stats
         authorize! @project, to: :show?
+        view_full = allowed_to?(:view_project_aggregates?, @project)
 
         days = (params[:days] || 30).to_i
         time_range_start = (client_zone.now - days.days).beginning_of_day
         time_range_end = Time.current
 
         events = @project.tool_events.where(occurred_at: time_range_start..time_range_end)
+        events = events.where(user: current_user) unless view_full
 
         daily_data = events
           .group(day_trunc_sql)
@@ -210,9 +246,13 @@ module Api
           Arel.sql("COALESCE(SUM(tokens_in), 0)"),
           Arel.sql("COALESCE(SUM(tokens_out), 0)")
         )
-        prev_count, prev_cost = @project.tool_events
-          .where(occurred_at: prev_start...prev_end)
-          .pick(Arel.sql("COUNT(*)"), Arel.sql("COALESCE(SUM(cost_usd), 0)"))
+
+        prev_scope = @project.tool_events.where(occurred_at: prev_start...prev_end)
+        prev_scope = prev_scope.where(user: current_user) unless view_full
+        prev_count, prev_cost = prev_scope.pick(
+          Arel.sql("COUNT(*)"),
+          Arel.sql("COALESCE(SUM(cost_usd), 0)")
+        )
 
         render json: {
           daily: daily_data,
@@ -230,6 +270,7 @@ module Api
       # GET /api/v1/projects/:id/stats/daily_by_tool
       def daily_by_tool
         authorize! @project, to: :show?
+        view_full = allowed_to?(:view_project_aggregates?, @project)
 
         granularity = params[:granularity].presence_in(%w[day month]) || "day"
         days = (params[:days] || 30).to_i.clamp(1, 365)
@@ -237,6 +278,7 @@ module Api
         time_range_end = client_zone.now
 
         events = @project.tool_events.where(occurred_at: time_range_start..time_range_end)
+        events = events.where(user: current_user) unless view_full
 
         # Get top tools by total event count
         top_tools = events
@@ -285,7 +327,7 @@ module Api
 
       # GET /api/v1/projects/:id/stats/commits_by_user
       def commits_by_user
-        authorize! @project, to: :show?
+        authorize! @project, to: :view_per_person_stats?
 
         days = (params[:days] || 30).to_i
         since = (client_zone.now - days.days).beginning_of_day
@@ -310,10 +352,70 @@ module Api
             commitCount: row.commit_count,
             lastCommitAt: row.last_commit_at&.iso8601
           }
-        end.sort_by { |d| -d[:commitCount] }
+        end
+
+        # AIX-861: commits authored by non-contributors collapse into Unattributed.
+        data = Projects::UnattributedFolder.call(
+          data, Projects::ContributorUserIds.call(@project),
+          user_id_key: :userId, sum_keys: %i[commitCount],
+          unattributed_overrides: { name: "Unattributed", email: nil, avatarUrl: nil, lastCommitAt: nil }
+        ).sort_by { |d| -d[:commitCount] }
 
         paged = paginate(Kaminari.paginate_array(data))
         render json: { data: paged, meta: pagination_meta(paged) }
+      end
+
+      # GET /api/v1/projects/:id/stats/by_repository
+      def stats_by_repository
+        authorize! @project, to: :view_project_usage?
+
+        days = (params[:days] || 30).to_i.clamp(1, 365)
+        range_start = (client_zone.now - days.days).beginning_of_day
+        range_end = client_zone.now
+
+        # Union of repos this project owns (primary) and repos linked for
+        # visibility only. Linked repos' events carry the primary project's id,
+        # so aggregate by repository_id rather than project_id.
+        repo_ids = (@project.repositories.pluck(:id) + @project.linked_repositories.pluck(:id)).uniq
+
+        stats = ProjectToolEventAggregates.by_repository_ids(
+          repository_ids: repo_ids,
+          range: range_start..range_end,
+          **aggregate_scope_for_project(@project)
+        )
+
+        primary_ids = @project.repositories.where(id: stats.map(&:repository_id)).pluck(:id).to_set
+        repos_by_id = Repository.where(id: stats.map(&:repository_id)).includes(:project).index_by(&:id)
+
+        data = stats.map do |stat|
+          repo = repos_by_id[stat.repository_id]
+          primary = primary_ids.include?(stat.repository_id)
+          {
+            repositoryId: stat.repository_id,
+            name: repo&.name,
+            fullName: repo&.full_name,
+            gitRemoteUrl: repo&.git_remote_url,
+            isPrimary: primary,
+            linked: !primary,
+            # Current primary project (see ProjectRepository counting rule).
+            primaryProject: repo&.project && { id: repo.project.id, name: repo.project.name },
+            eventCount: stat.event_count,
+            tokensTotal: stat.tokens_total,
+            costUsd: stat.total_cost_usd,
+            lastEventAt: stat.last_event_at&.iso8601
+          }
+        end
+
+        # Totals cover primary rows only: linked rows are visibility-only and
+        # are never added to this project's totals.
+        primary_rows = data.select { |r| r[:isPrimary] }
+        totals = {
+          eventCount: primary_rows.sum { |r| r[:eventCount] },
+          tokensTotal: primary_rows.sum { |r| r[:tokensTotal] },
+          costUsd: primary_rows.sum { |r| r[:costUsd] }
+        }
+
+        render json: { data: data, meta: { totals: totals } }
       end
 
       # POST /api/v1/projects/:id/link_jira
@@ -398,6 +500,25 @@ module Api
         render json: { error: e.message }, status: :unprocessable_content
       end
 
+      # DELETE /api/v1/projects/:id/unlink_issues
+      def unlink_issues
+        authorize! @project, to: :unlink_issues?
+
+        # TODO(AIX-791): In-flight sync race — a queued JiraSyncJob/LinearSyncJob that
+        # upserts after this transaction completes will re-create issues with no follow-up
+        # cleanup. The same race exists on re-link. Deferred; track in the next sync-hardening ticket.
+        ApplicationRecord.transaction do
+          @project.project_settings
+                  .where(key: %w[jira_connector_id jira_project_key
+                                 linear_connector_id linear_project_id linear_project_name])
+                  .destroy_all
+          @project.issues.delete_all
+          @project.update_column(:issues_synced_at, nil)
+        end
+
+        render json: { data: { unlinked: true } }
+      end
+
       # POST /api/v1/projects/:id/favorite
       def favorite
         authorize! @project, to: :show?
@@ -449,6 +570,30 @@ module Api
 
       private
 
+      # The org-scoped routes carry the org id (route segment or ?organization_id=), so the
+      # X-Organization-ID header is optional there. Without the header, resolve the org from
+      # the param through the user's memberships; with it, the two must agree. Rendering in a
+      # before_action halts the chain, so the action never runs without an organization.
+      def resolve_organization_from_params!
+        param_org_id = params[:organization_id].to_s
+        return if param_org_id.blank?
+
+        if current_organization
+          return if current_organization.id.to_s == param_org_id
+
+          return render json: {
+            error: "Organization mismatch",
+            message: "X-Organization-ID does not match organization_id"
+          }, status: :bad_request
+        end
+
+        org = current_user.organizations.find_by(id: param_org_id)
+        return render json: { error: "Organization not found or access denied" }, status: :forbidden unless org
+        return render json: { error: "Organization inactive or access denied" }, status: :forbidden unless org.is_active?
+
+        @current_organization = org
+      end
+
       # Action-scoped eager loading. Most actions don't need any associations preloaded
       # (favorite/unfavorite/destroy/sync_issues only touch the project row itself), so
       # the default is a bare find. Actions that read multiple settings or render the
@@ -461,6 +606,7 @@ module Api
         "link_jira" => [ :project_settings ],
         "link_linear" => [ :project_settings ],
         "sync_issues" => [ :project_settings ],
+        "unlink_issues" => [ :project_settings ],
         "retention_policy" => [ :retention_policy ],
         "update_retention_policy" => [ :retention_policy ]
       }.freeze
@@ -491,28 +637,9 @@ module Api
         has_personal_project = projects.any? { |p| p.organization_id.blank? }
 
         kwargs = {}
-        kwargs[:organization_id] = single_org_scope(org_ids) if org_ids.any?
+        kwargs[:organization_id] = org_ids if org_ids.any?
         kwargs[:user_id] = current_user.id if has_personal_project
         kwargs.compact
-      end
-
-      # Prefer the projects' actual org when unambiguous; fall back to the request's
-      # current_organization for the rare multi-org list (should not happen for the
-      # /organizations/:id/projects route, which is already org-filtered).
-      def single_org_scope(org_ids)
-        return org_ids.first if org_ids.one?
-
-        # This branch should never be reached — the route scopes projects to a single
-        # org before pagination. Raise loudly in dev/test so the invariant is visible;
-        # in production, fall back and report to the error tracker rather than 500ing.
-        raise ArgumentError, "aggregate_scope_for_projects: expected 1 org, got #{org_ids.size} — route filter missing?" unless Rails.env.production?
-
-        Rails.error.report(
-          ArgumentError.new("aggregate_scope_for_projects: multi-org list (#{org_ids.size} orgs)"),
-          context: { org_ids: org_ids, user_id: current_user.id },
-          handled: true
-        )
-        current_organization&.id
       end
 
       def log_project_created!

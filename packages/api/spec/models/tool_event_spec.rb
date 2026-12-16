@@ -6,14 +6,22 @@ RSpec.describe ToolEvent, type: :model do
       expected = %w[
         claude_code cursor windsurf github_copilot
         aider continue cody tabnine amazon_q
-        openrouter_api anthropic_api openai_api gemini_api
+        openrouter_api anthropic_api openai_api gemini_api bedrock_api
+        codex gemini_cli kiro grok antigravity copilot_cli
         custom jira linear github gitlab bitbucket
       ]
       expect(ToolEvent::TOOL_NAMES).to eq(expected)
     end
 
     it 'defines valid event types' do
-      expected = %w[chat completion edit commit review test debug refactor documentation other issue comment sprint tool_use]
+      expected = %w[
+        chat completion edit commit review test debug refactor documentation other
+        issue comment sprint tool_use tool_decision api_request user_prompt assistant_response
+        mcp_server_connection plugin_loaded hook_registered subagent_completed
+        api_error api_retries_exhausted compaction hook_execution_start
+        hook_execution_complete retention_sweep skill_activated transport
+        startup_phase turn_ttft semantic_duplicate model_routing
+      ]
       expect(ToolEvent::EVENT_TYPES).to eq(expected)
     end
 
@@ -29,7 +37,8 @@ RSpec.describe ToolEvent, type: :model do
         organization: org,
         tool_name: 'claude_code',
         event_type: 'tool_use',
-        occurred_at: Time.current
+        occurred_at: Time.current,
+        **ToolEvents::CanonicalColumns.for(ingest_channel: "package")
       )
 
       expect(event.reload.event_type).to eq('tool_use')
@@ -127,8 +136,10 @@ RSpec.describe ToolEvent, type: :model do
   end
 
   describe 'callbacks' do
-    describe 'after_create :auto_add_project_membership' do
-      it 'auto-creates a project membership on creation' do
+    # AIX-861: the author is attributed at read time; creating an event
+    # must not add them to the project.
+    describe 'project membership' do
+      it 'does not create a project membership on creation' do
         user = create(:user)
         org = create(:organization)
         project = create(:project, organization: org)
@@ -136,15 +147,6 @@ RSpec.describe ToolEvent, type: :model do
 
         expect {
           create(:tool_event, user: user, project: project, organization: org)
-        }.to change(ProjectMembership, :count).by(1)
-      end
-
-      it 'does not create membership when project_id is nil' do
-        user = create(:user)
-        org = create(:organization)
-
-        expect {
-          create(:tool_event, user: user, project: nil, organization: org)
         }.not_to change(ProjectMembership, :count)
       end
     end
@@ -166,6 +168,33 @@ RSpec.describe ToolEvent, type: :model do
         event = build(:tool_event, tokens_in: nil, tokens_out: nil, tokens_total: nil)
         event.valid?
         expect(event.tokens_total).to eq(0)
+      end
+
+      it 'keeps a NULL total on a stored cost-only row when it is updated' do
+        event = create(:tool_event, tokens_in: 10, tokens_out: 10)
+        ToolEvent.where(id: event.id).update_all(tokens_in: nil, tokens_out: nil, tokens_total: nil)
+
+        stored = ToolEvent.find(event.id)
+        stored.update!(cost_usd: 0.5)
+
+        expect(stored.reload.tokens_total).to be_nil
+        expect(stored.tokens_in).to be_nil
+      end
+    end
+
+    describe 'Aixle Flow values' do
+      it 'accepts the partner tool names and ingest channel' do
+        %w[grok antigravity copilot_cli].each do |tool|
+          expect(ToolEvent::TOOL_NAMES).to include(tool)
+        end
+        expect(ToolEvent::INGEST_CHANNELS).to include('partner')
+      end
+
+      it 'stores a row with NULL cache token counts' do
+        event = create(:tool_event, tool_name: 'grok', ingest_channel: 'partner')
+        ToolEvent.where(id: event.id).update_all(cache_read_tokens: nil, cache_write_tokens: nil)
+
+        expect(ToolEvent.find(event.id).cache_read_tokens).to be_nil
       end
     end
   end
@@ -226,6 +255,18 @@ RSpec.describe ToolEvent, type: :model do
 
         expect(ToolEvent.for_organization(org)).to include(org_event)
         expect(ToolEvent.for_organization(org)).not_to include(other_event)
+      end
+    end
+
+    describe '.for_repository' do
+      it 'returns events for the specified repository' do
+        repository = create(:repository, :local)
+        other_repository = create(:repository, :local)
+        repo_event = create(:tool_event, repository: repository)
+        other_event = create(:tool_event, repository: other_repository)
+
+        expect(ToolEvent.for_repository(repository)).to include(repo_event)
+        expect(ToolEvent.for_repository(repository)).not_to include(other_event)
       end
     end
   end

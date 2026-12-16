@@ -2,7 +2,7 @@
 
 class ImpersonationAuditService
   def self.log_started(user:, actor:, request:)
-    metadata = { impersonator_email: actor.email }
+    metadata = { impersonator_email: actor.email, target_name: user.name, target_email: user.email }
 
     user.organizations.each do |organization|
       OrganizationAuditLog.log(
@@ -28,7 +28,7 @@ class ImpersonationAuditService
   end
 
   def self.log_ended(user:, actor:, request:)
-    metadata = { impersonator_email: request.env["jwt.impersonator_email"] }
+    metadata = { impersonator_email: request.env["jwt.impersonator_email"], target_name: user.name, target_email: user.email }
 
     user.organizations.each do |organization|
       OrganizationAuditLog.log(

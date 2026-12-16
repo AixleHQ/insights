@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { Login } from "./Login";
 
 const mockLogin = vi.fn();
+const mockLoginWithEmail = vi.fn();
 const mockNavigate = vi.fn();
 let mockIsAuthenticated = false;
 
@@ -13,7 +14,7 @@ vi.mock("../contexts/AuthContext", () => ({
     isAuthenticated: mockIsAuthenticated,
     isLoading: false,
     login: mockLogin,
-    directLogin: vi.fn(),
+    loginWithEmail: mockLoginWithEmail,
   }),
 }));
 
@@ -25,6 +26,7 @@ vi.mock("react-router-dom", async (importOriginal) => {
 describe("Login (Landing)", () => {
   beforeEach(() => {
     mockLogin.mockReset();
+    mockLoginWithEmail.mockReset();
     mockNavigate.mockReset();
     mockIsAuthenticated = false;
   });
@@ -91,7 +93,7 @@ describe("Login (Landing)", () => {
     expect(mockLogin).toHaveBeenCalledWith(undefined);
   });
 
-  it("Continue with Email navigates to /login/email", async () => {
+  it("Continue with Email starts the Keycloak-hosted login", async () => {
     const user = userEvent.setup();
     render(
       <MemoryRouter initialEntries={["/login"]}>
@@ -101,7 +103,8 @@ describe("Login (Landing)", () => {
 
     await user.click(screen.getByRole("button", { name: /continue with email/i }));
 
-    expect(mockNavigate).toHaveBeenCalledWith("/login/email");
+    expect(mockLoginWithEmail).toHaveBeenCalledWith(undefined);
+    expect(mockNavigate).not.toHaveBeenCalled();
   });
 
   it("Sign Up link navigates to /signup", async () => {
@@ -131,5 +134,28 @@ describe("Login (Landing)", () => {
     expect(assignSpy).toHaveBeenCalledWith("/admin/login");
 
     vi.unstubAllGlobals();
+  });
+
+  it("shows Continue with Email for CLI device auth redirects and keeps the device return path", async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={["/login?redirect=%2Fdevice%3Fuser_code%3DABCD-1234"]}>
+        <Login />
+      </MemoryRouter>
+    );
+
+    await user.click(screen.getByRole("button", { name: /continue with email/i }));
+
+    expect(mockLoginWithEmail).toHaveBeenCalledWith("/device?user_code=ABCD-1234");
+  });
+
+  it("shows email option for non-device redirects", () => {
+    render(
+      <MemoryRouter initialEntries={["/login?redirect=/invitations/tok-123"]}>
+        <Login />
+      </MemoryRouter>
+    );
+
+    expect(screen.getByRole("button", { name: /continue with email/i })).toBeInTheDocument();
   });
 });

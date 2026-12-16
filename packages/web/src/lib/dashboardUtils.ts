@@ -1,11 +1,19 @@
 import type { DashboardPeriod } from "@/lib/types";
+import type { MemberPeriod } from "@/components/dashboard/memberPeriods";
+import { addCivilDays, formatBucketDate } from "@/lib/display-timezone";
 
 export function formatDateLabel(dateStr: string, granularity: "month" | "day"): string {
-  const date = new Date(dateStr + "T00:00:00");
   if (granularity === "month") {
-    return date.toLocaleDateString("en-US", { month: "short", year: "numeric" });
+    return formatBucketDate(dateStr, { month: "short", year: "numeric" });
   }
-  return date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  return formatBucketDate(dateStr, { month: "short", day: "numeric" });
+}
+
+/** 7d / 1y / other range labels for date-only stats buckets. Never `new Date(dateOnly)`. */
+export function bucketGroupLabel(dateOnly: string, timeRange: string): string {
+  if (timeRange === "7d") return formatBucketDate(dateOnly, { weekday: "short" });
+  if (timeRange === "1y") return formatBucketDate(dateOnly, { month: "short" });
+  return formatBucketDate(dateOnly, { month: "short", day: "numeric" });
 }
 
 /**
@@ -18,16 +26,13 @@ export function chartTickInterval(pointCount: number): 0 | "preserveStartEnd" {
 
 /** Mon-start week bucket → "Jul 6 - 12" or "Jun 29 - Jul 5" when the week crosses months. */
 export function formatWeekRange(dateStr: string): string {
-  const start = new Date(dateStr + "T00:00:00");
-  const end = new Date(start);
-  end.setDate(start.getDate() + 6);
+  const endStr = addCivilDays(dateStr, 6);
+  const startMonth = formatBucketDate(dateStr, { month: "short" });
+  const endMonth = formatBucketDate(endStr, { month: "short" });
+  const startDay = formatBucketDate(dateStr, { day: "numeric" });
+  const endDay = formatBucketDate(endStr, { day: "numeric" });
 
-  const startMonth = start.toLocaleDateString("en-US", { month: "short" });
-  const endMonth = end.toLocaleDateString("en-US", { month: "short" });
-  const startDay = start.getDate();
-  const endDay = end.getDate();
-
-  if (start.getMonth() === end.getMonth() && start.getFullYear() === end.getFullYear()) {
+  if (startMonth === endMonth) {
     return `${startMonth} ${startDay} - ${endDay}`;
   }
   return `${startMonth} ${startDay} - ${endMonth} ${endDay}`;
@@ -62,8 +67,8 @@ export function projectScopeLabel(
   projectId: string | undefined,
   projects: { id: string; name: string }[] | undefined,
   noun: string
-): string {
-  if (!projectId) return `${noun} across your organization`;
+): string | undefined {
+  if (!projectId) return undefined;
   if (projectId === "none") return `${noun} not assigned to a project`;
   const name = projects?.find((p) => p.id === projectId)?.name;
   return name ? `${noun} for ${name}` : `${noun} for the selected project`;
@@ -80,6 +85,35 @@ export function getLast12Months(): { value: string; label: string }[] {
     });
   }
   return months;
+}
+
+const MEMBER_PERIOD_DAYS: Record<Exclude<MemberPeriod, "all_time">, number> = {
+  "7d": 7,
+  "30d": 30,
+  "90d": 90,
+};
+
+/**
+ * BillingController#range defaults omitted dates to last 30 days — never unbounded.
+ * Send a far-past start so Personal "All Time" is not silently billed as 30 days.
+ */
+export const ALL_TIME_BILLING_START = "2010-01-01";
+
+/**
+ * Converts a MemberPeriod shorthand to ISO 8601 start/end dates for the billing API.
+ */
+export function memberPeriodToDateRange(period: MemberPeriod): { start: string; end: string } {
+  const end = new Date();
+  if (period === "all_time") {
+    return { start: ALL_TIME_BILLING_START, end: formatLocalDate(end) };
+  }
+  const days = MEMBER_PERIOD_DAYS[period];
+  const start = new Date(end);
+  start.setDate(start.getDate() - days);
+  return {
+    start: formatLocalDate(start),
+    end: formatLocalDate(end),
+  };
 }
 
 /**

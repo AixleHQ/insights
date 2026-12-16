@@ -237,6 +237,46 @@ RSpec.describe Invitation, type: :model do
       expect(membership.role).to eq('viewer')
     end
 
+    describe 'welcomed_at' do
+      it 'is set for a new viewer membership' do
+        viewer_invitation = create(:invitation, :viewer, organization: organization)
+
+        membership = viewer_invitation.accept!(user)
+
+        expect(membership.reload.welcomed_at).to be_present
+      end
+
+      it 'is set when an auto-joined member with no welcome is downgraded to viewer' do
+        create(:organization_membership, user: user, organization: organization, role: 'member', welcomed_at: nil)
+        viewer_invitation = create(:invitation, :viewer, organization: organization)
+
+        membership = viewer_invitation.accept!(user)
+
+        expect(membership.reload.role).to eq('viewer')
+        expect(membership.welcomed_at).to be_present
+      end
+
+      it 'keeps the original timestamp of an already welcomed membership' do
+        welcomed = 2.days.ago.change(usec: 0)
+        create(:organization_membership, user: user, organization: organization, role: 'member', welcomed_at: welcomed)
+        viewer_invitation = create(:invitation, :viewer, organization: organization)
+
+        membership = viewer_invitation.accept!(user)
+
+        expect(membership.reload.welcomed_at).to eq(welcomed)
+      end
+
+      it 'stays nil for a member invitation' do
+        expect(invitation.accept!(user).reload.welcomed_at).to be_nil
+      end
+
+      it 'stays nil for an owner invitation' do
+        owner_invitation = create(:invitation, organization: organization, role: 'owner')
+
+        expect(owner_invitation.accept!(user).reload.welcomed_at).to be_nil
+      end
+    end
+
     it 'overwrites an existing lower-privilege membership with the invited role' do
       # Simulates UserSyncService auto-assigning the user as "member" on login
       # before they ever accept the invitation.

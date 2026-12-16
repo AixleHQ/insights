@@ -6,6 +6,8 @@ RSpec.describe "Api::V1::UserExports", type: :request do
   let(:user)       { create(:user) }
   let(:other_user) { create(:user) }
   let(:org)        { create(:organization) }
+  let!(:membership)       { create(:organization_membership, user: user, organization: org, role: 'owner') }
+  let!(:other_membership) { create(:organization_membership, user: other_user, organization: org, role: 'owner') }
 
   let!(:my_event) do
     create(:tool_event, user: user, organization: org,
@@ -107,7 +109,7 @@ RSpec.describe "Api::V1::UserExports", type: :request do
                                     from: 30.days.ago.iso8601, to: Time.current.iso8601 }
         data = JSON.parse(response.body).dig("data")
         row  = data.first
-        expect(row.keys).to match_array(%w[tool_name input_tokens output_tokens total_tokens])
+        expect(row.keys).to match_array(%w[tool_name input_tokens output_tokens total_tokens cache_read_tokens cache_write_tokens])
         expect(row["total_tokens"]).to eq(my_event.tokens_in + my_event.tokens_out)
       end
 

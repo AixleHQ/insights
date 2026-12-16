@@ -70,4 +70,20 @@ describe("useFavorites", () => {
     const { result } = renderHook(() => useFavorites(), { wrapper });
     expect(result.current.favorites).toEqual([]);
   });
+
+  it("toggleFavorite forwards the organization so the optimistic row is classified correctly", () => {
+    vi.mocked(useFavoriteProjects).mockReturnValue({ data: [] } as ReturnType<typeof useFavoriteProjects>);
+    mockMutate.mockClear();
+
+    const { result } = renderHook(() => useFavorites(), { wrapper });
+    act(() => {
+      result.current.toggleFavorite({ id: "p5", name: "P5", organization: { id: "o1", name: "Org One" } });
+    });
+    expect(mockMutate).toHaveBeenCalledWith({
+      id: "p5",
+      name: "P5",
+      organization: { id: "o1", name: "Org One" },
+      favorited: false,
+    });
+  });
 });

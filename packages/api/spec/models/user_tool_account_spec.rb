@@ -7,9 +7,23 @@ RSpec.describe UserToolAccount, type: :model do
         claude_code cursor windsurf github_copilot
         aider continue cody tabnine amazon_q
         openrouter_api anthropic_api openai_api gemini_api
+        codex gemini_cli kiro
+        otel
+        github gitlab bitbucket jira linear
+        bedrock_api
         custom
       ]
       expect(UserToolAccount::TOOL_NAMES).to eq(expected)
+    end
+
+    it 'accepts bedrock_api as a valid tool_name (Bedrock ARN linking, AIX-719)' do
+      # Assert Ruby-level inclusion without a DB round-trip: the tool_name Postgres enum
+      # is staging-only (AIX-535) and absent from structure.sql, so build.valid? would
+      # hit the uniqueness validation's cast and raise. The inclusion validator is what
+      # gates the value at the app layer.
+      inclusion = UserToolAccount.validators_on(:tool_name)
+        .find { |v| v.is_a?(ActiveModel::Validations::InclusionValidator) }
+      expect(inclusion.options[:in]).to include('bedrock_api')
     end
   end
 
@@ -37,6 +51,61 @@ RSpec.describe UserToolAccount, type: :model do
     it { should allow_value('inactive').for(:connection_state) }
     it { should allow_value('active').for(:connection_state) }
     it { should allow_value('waiting_for_connection').for(:connection_state) }
+  end
+
+  describe 'connector identity uniqueness within an organization' do
+    let(:organization) { create(:organization) }
+    let(:membership_a) { create(:organization_membership, organization: organization) }
+    let(:membership_b) { create(:organization_membership, organization: organization) }
+
+    before { create(:user_tool_account, organization_membership: membership_a, tool_name: 'github', external_user_id: 'octocat') }
+
+    it 'rejects the same connector identity for another member of the same organization' do
+      duplicate = build(:user_tool_account, organization_membership: membership_b, tool_name: 'github', external_user_id: 'octocat')
+
+      expect(duplicate).not_to be_valid
+      expect(duplicate.errors.of_kind?(:external_user_id, :already_linked)).to be(true)
+    end
+
+    it 'rejects a github login that differs only in case (logins are case-insensitive)' do
+      duplicate = build(:user_tool_account, organization_membership: membership_b, tool_name: 'github', external_user_id: 'OctoCat')
+
+      expect(duplicate).not_to be_valid
+      expect(duplicate.errors.of_kind?(:external_user_id, :already_linked)).to be(true)
+    end
+
+    it 'keeps opaque ids of other connectors case-sensitive' do
+      create(:user_tool_account, organization_membership: membership_a, tool_name: 'jira', external_user_id: 'abc-ID')
+      other = build(:user_tool_account, organization_membership: membership_b, tool_name: 'jira', external_user_id: 'ABC-id')
+
+      expect(other).to be_valid
+    end
+
+    it 'allows the same connector identity in a different organization' do
+      other = build(:user_tool_account, organization_membership: create(:organization_membership), tool_name: 'github', external_user_id: 'octocat')
+
+      expect(other).to be_valid
+    end
+
+    it 'allows the same identifier under a different connector tool' do
+      other = build(:user_tool_account, organization_membership: membership_b, tool_name: 'gitlab', external_user_id: 'octocat')
+
+      expect(other).to be_valid
+    end
+
+    it 'does not apply to non-connector tools' do
+      create(:user_tool_account, organization_membership: membership_a, tool_name: 'windsurf', external_user_id: 'shared-id')
+      other = build(:user_tool_account, organization_membership: membership_b, tool_name: 'windsurf', external_user_id: 'shared-id')
+
+      expect(other).to be_valid
+    end
+
+    it 'keeps the existing record valid on update' do
+      existing = membership_a.user_tool_accounts.find_by(tool_name: 'github')
+      existing.external_username = 'renamed'
+
+      expect(existing).to be_valid
+    end
   end
 
   describe 'encryption' do
@@ -72,8 +141,24 @@ RSpec.describe UserToolAccount, type: :model do
   end
 
   describe 'INGEST_TOOLS' do
-    it 'includes claude_code and cursor' do
-      expect(UserToolAccount::INGEST_TOOLS).to contain_exactly('claude_code', 'cursor')
+    it 'includes claude_code, cursor, codex, gemini_cli, kiro, and otel' do
+      expect(UserToolAccount::INGEST_TOOLS).to contain_exactly('claude_code', 'cursor', 'codex', 'gemini_cli', 'kiro', 'otel')
+    end
+
+    it 'mints a token and waits for connection for a new kiro account' do
+      account = create(:user_tool_account, tool_name: 'kiro', connection_state: nil)
+
+      expect(account.plaintext_token).to start_with('aixle_')
+      expect(account.token_hash).to be_present
+      expect(account).to be_waiting_for_connection
+    end
+
+    it 'keeps one principal when a member has otel and another tool' do
+      membership = create(:organization_membership)
+      create(:user_tool_account, :otel, organization_membership: membership)
+      create(:user_tool_account, tool_name: 'claude_code', organization_membership: membership)
+
+      expect(UserToolAccount.where(organization_membership: membership).map(&:user).uniq.size).to eq(1)
     end
   end
 

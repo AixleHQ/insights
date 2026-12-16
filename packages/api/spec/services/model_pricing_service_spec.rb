@@ -50,28 +50,28 @@ RSpec.describe ModelPricingService do
       context 'dated Claude model IDs (AIX-349)' do
         it 'matches claude-opus-4-7-20260101 at $5/$25 (not $15/$75)' do
           result = described_class.pricing_for_model("claude-opus-4-7-20260101")
-          expect(result).to eq({ input: 5.00, output: 25.00 })
+          expect(result).to eq({ input: 5.00, output: 25.00, cache_write: 6.25, cache_read: 0.50 })
         end
 
         it 'matches claude-opus-4-6-20260315 at $5/$25' do
           result = described_class.pricing_for_model("claude-opus-4-6-20260315")
-          expect(result).to eq({ input: 5.00, output: 25.00 })
+          expect(result).to eq({ input: 5.00, output: 25.00, cache_write: 6.25, cache_read: 0.50 })
         end
 
         it 'matches claude-opus-4-5-20250901 at $5/$25' do
           result = described_class.pricing_for_model("claude-opus-4-5-20250901")
-          expect(result).to eq({ input: 5.00, output: 25.00 })
+          expect(result).to eq({ input: 5.00, output: 25.00, cache_write: 6.25, cache_read: 0.50 })
         end
 
         it 'matches claude-opus-4-1-20250601 at $15/$75 (distinct from opus-4-5 $5/$25)' do
           result = described_class.pricing_for_model("claude-opus-4-1-20250601")
-          expect(result).to eq({ input: 15.00, output: 75.00 })
+          expect(result).to eq({ input: 15.00, output: 75.00, cache_write: 18.75, cache_read: 1.50 })
           expect(result).not_to eq(described_class.pricing_for_model("claude-opus-4-5"))
         end
 
         it 'matches claude-sonnet-4-6-20260201 at $3/$15' do
           result = described_class.pricing_for_model("claude-sonnet-4-6-20260201")
-          expect(result).to eq({ input: 3.00, output: 15.00 })
+          expect(result).to eq({ input: 3.00, output: 15.00, cache_write: 3.75, cache_read: 0.30 })
         end
       end
 
@@ -84,6 +84,70 @@ RSpec.describe ModelPricingService do
         it 'matches gpt-4o-mini at $0.15/$0.60 (not gpt-4o $2.50/$10)' do
           result = described_class.pricing_for_model("gpt-4o-mini-2024-07-18")
           expect(result).to eq({ input: 0.15, output: 0.60 })
+        end
+
+        it 'matches gpt-5-mini at $0.25/$2.00 (not gpt-5 $1.25/$10)' do
+          result = described_class.pricing_for_model("gpt-5-mini")
+          expect(result).to eq({ input: 0.25, output: 2.00, cache_read: 0.025 })
+        end
+      end
+
+      context 'Codex CLI model slugs (AIX-774)' do
+        it 'prices gpt-5-codex off the gpt-5 family, not the default rate' do
+          result = described_class.pricing_for_model("gpt-5-codex")
+          expect(result).to eq({ input: 1.25, output: 10.00, cache_read: 0.125 })
+        end
+
+        it 'falls a newer gpt-5 slug back to the gpt-5 rate, not default' do
+          result = described_class.pricing_for_model("gpt-5.6-sol")
+          expect(result).to eq({ input: 1.25, output: 10.00, cache_read: 0.125 })
+          expect(result).not_to eq(ModelPricingService::MODEL_PRICING["default"])
+        end
+
+        it 'prices cached input separately at 10% of input' do
+          result = described_class.calculate_cost(
+            tokens_in: 1_000_000, tokens_out: 0,
+            cache_read_tokens: 1_000_000, model: "gpt-5-codex"
+          )
+          expect(result[:input_cost]).to eq(1.25)
+          expect(result[:cache_read_cost]).to eq(0.125)
+        end
+
+        it 'falls back to the codex tool rate when the model is unknown' do
+          expect(described_class.pricing_for_tool("codex")).to eq({ input: 1.25, output: 10.00 })
+        end
+      end
+
+      context 'Gemini CLI model slugs (AIX-775)' do
+        it 'prices gemini-3-pro at $2/$12, not the default rate' do
+          result = described_class.pricing_for_model("gemini-3-pro")
+          expect(result).to eq({ input: 2.00, output: 12.00 })
+        end
+
+        it 'prices gemini-3-pro-preview off the gemini-3-pro family' do
+          result = described_class.pricing_for_model("gemini-3-pro-preview")
+          expect(result).to eq({ input: 2.00, output: 12.00 })
+        end
+
+        it 'prices gemini-3.1-pro-preview off the gemini-3.1-pro family, distinct from gemini-3-flash' do
+          result = described_class.pricing_for_model("gemini-3.1-pro-preview")
+          expect(result).to eq({ input: 2.00, output: 12.00 })
+          expect(result).not_to eq(described_class.pricing_for_model("gemini-3-flash"))
+        end
+
+        it 'prices gemini-3-flash at $0.50/$3.00' do
+          result = described_class.pricing_for_model("gemini-3-flash")
+          expect(result).to eq({ input: 0.50, output: 3.00 })
+        end
+
+        it 'falls a dotted Gemini 3 Flash sub-version back to the gemini-3 catch-all, not default' do
+          result = described_class.pricing_for_model("gemini-3.7-flash")
+          expect(result).to eq({ input: 0.50, output: 3.00 })
+          expect(result).not_to eq(ModelPricingService::MODEL_PRICING["default"])
+        end
+
+        it 'falls back to the gemini_cli tool rate when the model is unknown' do
+          expect(described_class.pricing_for_tool("gemini_cli")).to eq({ input: 0.50, output: 3.00 })
         end
       end
     end
@@ -386,6 +450,61 @@ RSpec.describe ModelPricingService do
         expect(naive[:total_cost]).to eq(3.0)
         expect(accurate[:total_cost]).to eq(0.57)
       end
+    end
+
+    context 'with cache token breakdown for a previously-unpriced Claude model (AIX-752)' do
+      it 'prices claude-haiku-4-5 cache tokens above $0 instead of falling back to the nil-rate branch' do
+        result = described_class.calculate_cost(
+          tokens_in: 100_000,
+          tokens_out: 0,
+          cache_read_tokens: 900_000,
+          cache_write_tokens: 0,
+          model: "claude-haiku-4-5"
+        )
+        expect(result[:cache_read_cost]).to eq(0.09)
+        expect(result[:total_cost]).to eq(0.19)
+      end
+    end
+
+    context "with cache token breakdown for a completely unknown model (QA bug #1, AIX-752)" do
+      it "prices cache at the default fallback rate instead of $0" do
+        # QA repro: model not in MODEL_PRICING, no client cost_usd (server_estimated).
+        result = described_class.calculate_cost(
+          tokens_in: 50_000,
+          tokens_out: 100,
+          cache_read_tokens: 200_000,
+          cache_write_tokens: 1_000,
+          model: "claude-qa752-unknown-model"
+        )
+        # default: input $1/M, output $3/M, cache_read $0.10/M, cache_write $1.25/M
+        # in: 0.05M * $1 = $0.05 · out: 0.0001M * $3 = $0.0003
+        # read: 0.2M * $0.10 = $0.02 · write: 0.001M * $1.25 = $0.00125
+        expect(result[:cache_read_cost]).to eq(0.02)
+        expect(result[:cache_write_cost]).to eq(0.00125)
+        expect(result[:total_cost]).to eq(0.07155)
+        expect(result[:total_cost]).to be > (result[:input_cost] + result[:output_cost])
+      end
+    end
+  end
+
+  describe '.known_model?' do
+    it 'is true for an exact or pattern match' do
+      expect(described_class.known_model?('gpt-4o')).to be(true)
+      expect(described_class.known_model?('claude-3-5-sonnet-20241022')).to be(true)
+    end
+
+    it 'is false for blank, unknown and unrecognised models' do
+      expect(described_class.known_model?(nil)).to be(false)
+      expect(described_class.known_model?('unknown')).to be(false)
+      expect(described_class.known_model?('totally-made-up-model')).to be(false)
+    end
+
+    it 'is true for a model matched by an org override' do
+      org = create(:organization)
+      create(:model_pricing_override, organization: org, model_pattern: 'acme-llm')
+
+      expect(described_class.known_model?('acme-llm-2', organization: org)).to be(true)
+      expect(described_class.known_model?('acme-llm-2')).to be(false)
     end
   end
 end

@@ -1,7 +1,9 @@
 {
   "realm": "db90",
   "enabled": true,
-  "loginTheme": "db90",
+  "displayName": "Aixle Insights",
+  "displayNameHtml": "Aixle Insights",
+  "loginTheme": "aixle-insights",
   "sslRequired": "none",
   "registrationAllowed": false,
   "loginWithEmailAllowed": true,
@@ -30,6 +32,10 @@
   "actionTokenGeneratedByUserLifespan": 300,
   "oauth2DeviceCodeLifespan": 600,
   "oauth2DevicePollingInterval": 5,
+  "attributes": {
+    "shortVerificationUri": "${FRONTEND_URL}/device",
+    "frontendUrl": "${FRONTEND_URL}"
+  },
   "clients": [
     {
       "clientId": "db90-web",
@@ -37,9 +43,10 @@
       "description": "Frontend React application for Aixle Insights",
       "enabled": true,
       "publicClient": true,
+      "consentRequired": false,
       "standardFlowEnabled": true,
       "implicitFlowEnabled": false,
-      "directAccessGrantsEnabled": true,
+      "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": false,
       "authorizationServicesEnabled": false,
       "fullScopeAllowed": true,

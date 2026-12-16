@@ -1,10 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, within } from "@/test/utils";
+import { render, screen } from "@/test/utils";
 import userEvent from "@testing-library/user-event";
 import { OrgDashboard } from "./OrgDashboard";
 
 let mockSearchParams = new URLSearchParams();
-const mockSetSearchParams = vi.fn();
+const mockSetSearchParams = vi.fn((next: Record<string, string>) => {
+  mockSearchParams = new URLSearchParams(next);
+});
 
 vi.mock("react-router-dom", async () => {
   const actual = await vi.importActual("react-router-dom");
@@ -14,297 +16,315 @@ vi.mock("react-router-dom", async () => {
   };
 });
 
-let mockCurrentOrg: { id: string; name: string; slug: string } | undefined = {
-  id: "org-1",
-  name: "Org One",
-  slug: "org-one",
-};
+let mockHasRole = (_role: string | string[]) => true;
+let mockCurrentRole: string = "owner";
+
 
 vi.mock("@/contexts/OrgContext", () => ({
   useOrg: () => ({
-    currentOrg: mockCurrentOrg,
-    currentRole: "owner",
+    currentOrg: { id: "org-1", name: "Org One", slug: "org-one" },
+    currentRole: mockCurrentRole,
     isLoading: false,
-    hasRole: () => true,
+    hasRole: (role: string | string[]) => mockHasRole(role),
   }),
 }));
 
-const mockUseOverviewStats = vi.fn();
-const mockUseActiveUsers = vi.fn();
-const mockUseDailyStats = vi.fn();
-const mockUseEvents = vi.fn();
-const mockUseProjects = vi.fn();
-const mockUseOrganizationMembers = vi.fn();
+const mockUseBillingSummary = vi.fn(() => ({ data: undefined, isLoading: false }));
+const mockUseBillingByProvider = vi.fn((..._args: unknown[]) => ({ data: { data: [] }, isLoading: false }));
+const mockUseProjects = vi.fn(() => ({ data: [{ id: "proj-1", name: "Project One", currentUserRole: "owner" }] }));
 
 vi.mock("@/hooks/useApi", () => ({
-  clientTimezone: "America/Montevideo",
-  useOverviewStats: (...args: unknown[]) => mockUseOverviewStats(...args),
-  useActiveUsers: (...args: unknown[]) => mockUseActiveUsers(...args),
-  useDailyStats: (...args: unknown[]) => mockUseDailyStats(...args),
-  useEvents: (...args: unknown[]) => mockUseEvents(...args),
+  useBillingSummary: (...args: unknown[]) => mockUseBillingSummary(...args),
+  useBillingByProvider: (...args: unknown[]) => mockUseBillingByProvider(...args),
   useProjects: (...args: unknown[]) => mockUseProjects(...args),
-  useOrganizationMembers: (...args: unknown[]) => mockUseOrganizationMembers(...args),
+  useConnectors: () => ({ data: [{ id: "conn-1" }], isLoading: false }),
 }));
 
-vi.mock("@/components/dashboard", async () => {
-  const actual = await vi.importActual<typeof import("@/components/dashboard")>(
-    "@/components/dashboard"
-  );
-
-  return {
-    ...actual,
-    CostTrendChart: () => null,
-    ActivityFeed: (props: { viewAllTo?: string }) => (
-      <a data-testid="activity-view-all" href={props.viewAllTo}>
-        View all
-      </a>
-    ),
-    TopToolsChart: () => null,
-    ToolInsightsSection: () => null,
-    WeeklyToolUsageChart: () => null,
-    RiskAlertsTable: () => null,
-  };
-});
-
-vi.mock("@/components/events", () => ({
-  EventDrawer: () => null,
+// Team tab hosts the Insights layout (own tests); Personal tab hosts MemberDashboard.
+// Both are stubbed so the shell test only asserts the toggle + header chrome (AIX-719).
+vi.mock("@/pages/dashboard/insights/InsightsTab", () => ({
+  InsightsTab: ({ orgId }: { orgId: string }) => <div data-testid="insights-tab">{orgId}</div>,
 }));
 
 vi.mock("@/pages/MemberDashboard", () => ({
-  MemberDashboard: () => null,
+  MemberDashboard: () => <div data-testid="member-dashboard" />,
 }));
 
 function setupDefaultMocks() {
-  mockUseOverviewStats.mockReturnValue({ data: undefined, isLoading: false, isError: false, refetch: vi.fn() });
-  mockUseActiveUsers.mockReturnValue({ data: undefined });
-  mockUseDailyStats.mockReturnValue({ data: undefined, isLoading: false, isError: false, refetch: vi.fn() });
-  mockUseEvents.mockReturnValue({ data: { data: [] }, isLoading: false, isError: false, refetch: vi.fn() });
-  mockUseProjects.mockReturnValue({ data: [{ id: "proj-1", name: "Project One" }] });
-  mockUseOrganizationMembers.mockReturnValue({ data: [{ id: "m1" }, { id: "m2" }] });
+  mockUseBillingSummary.mockReturnValue({ data: undefined, isLoading: false });
+  mockUseProjects.mockReturnValue({ data: [{ id: "proj-1", name: "Project One", currentUserRole: "owner" }] });
 }
 
 describe("OrgDashboard", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
     mockSearchParams = new URLSearchParams();
+    mockHasRole = () => true;
+    mockCurrentRole = "owner";
     setupDefaultMocks();
-    mockCurrentOrg = { id: "org-1", name: "Org One", slug: "org-one" };
   });
 
-  it("clears a project selected under the previous org when the current org changes", async () => {
+  it("defaults to the Team tab: header + Insights layout for the current org", () => {
+    render(<OrgDashboard />);
+
+    expect(screen.getByRole("heading", { name: "Dashboard" })).toBeInTheDocument();
+    expect(screen.getByText(/Org One/)).toBeInTheDocument();
+    expect(screen.getByTestId("insights-tab")).toHaveTextContent("org-1");
+    expect(screen.queryByTestId("member-dashboard")).not.toBeInTheDocument();
+  });
+
+  it("exposes a Team/Personal toggle and an Export action", () => {
+    render(<OrgDashboard />);
+
+    expect(screen.getByRole("tab", { name: /team/i })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /personal/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /export/i })).toBeInTheDocument();
+  });
+
+  it("switches to the Personal member view", async () => {
     const user = userEvent.setup();
-    const { rerender, getAllByRole, findByRole } = render(<OrgDashboard />);
+    render(<OrgDashboard />);
 
-    await user.click(getAllByRole("combobox")[0]);
-    await user.click(await findByRole("option", { name: "Project One" }));
-
-    expect(mockUseOverviewStats).toHaveBeenLastCalledWith("org-1", "proj-1", expect.anything());
-
-    // AIX-530 regression: switching orgs must clear the stale project id,
-    // or dashboard requests keep scoping to a project the new org can't see.
-    mockCurrentOrg = { id: "org-2", name: "Org Two", slug: "org-two" };
-    rerender(<OrgDashboard />);
-
-    expect(mockUseOverviewStats).toHaveBeenLastCalledWith("org-2", undefined, expect.anything());
-    expect(mockUseActiveUsers).toHaveBeenLastCalledWith("org-2", undefined, 7);
+    await user.click(screen.getByRole("tab", { name: /personal/i }));
+    expect(mockSetSearchParams).toHaveBeenCalledWith({ tab: "personal" });
   });
 
-  it("renders Active Members as active/total with token Risk subtitle", () => {
-    mockUseActiveUsers.mockReturnValue({ data: { active_users: 80 } });
-    mockUseOverviewStats.mockReturnValue({
-      data: {
-        total_events: 1500,
-        total_cost_usd: 212.1,
-        risk_alerts: 0,
-        active_users: 80,
-        total_tokens_in: 1_240_000,
-        total_tokens_out: 1_780_000,
-        events_change_percent: null,
-        cost_change_percent: null,
-      },
-      isLoading: false,
-      isError: false,
-      refetch: vi.fn(),
-    });
-
+  it("renders the Personal member dashboard when tab=personal", () => {
+    mockSearchParams = new URLSearchParams({ tab: "personal" });
     render(<OrgDashboard />);
-    expect(screen.getByText("80/2")).toBeInTheDocument();
-    expect(screen.getByText("1.2M In · 1.8M Out")).toBeInTheDocument();
+
+    expect(screen.getByTestId("member-dashboard")).toBeInTheDocument();
+    expect(screen.queryByTestId("insights-tab")).not.toBeInTheDocument();
   });
 
-  // F4-S1 AC: Team tab project filter unscoped label is "All Projects"
-  it("renders All Projects as the Team tab project filter label", () => {
+  // Regression (Period totals project filter): the summary that feeds the Period totals
+  // cards must be called with the selected project id and provider, so switching the top
+  // project / provider filters re-scopes Billed / AI usage / Accrued / Coverage.
+  it("passes the project and provider filters through to the billing summary query", () => {
     render(<OrgDashboard />);
-    expect(screen.getByText("All Projects")).toBeInTheDocument();
-    expect(screen.queryByText("All Activity")).not.toBeInTheDocument();
+
+    expect(mockUseBillingSummary).toHaveBeenCalled();
+    const args = mockUseBillingSummary.mock.calls[0];
+    // (orgId, start_date, end_date, projectId, provider).
+    expect(args[0]).toBe("org-1");
+    expect(args).toHaveLength(5);
+    expect(args[3]).toBeUndefined(); // default: All Projects
+    expect(args[4]).toBeUndefined(); // default: All Providers
+  });
+
+  it("renders a Provider filter on the Team tab (no longer a disabled stub)", () => {
+    render(<OrgDashboard />);
+
+    expect(screen.getByRole("combobox", { name: /provider filter/i })).toBeEnabled();
+    expect(screen.getByText("All Providers")).toBeInTheDocument();
+  });
+
+  it("renders no Repository control on the Team tab (project is the only scope filter)", () => {
+    render(<OrgDashboard />);
+
+    expect(screen.queryByText(/repositor/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: /repositor/i })).not.toBeInTheDocument();
   });
 });
 
-// Helpers to read the project filter each hook last received.
-const lastEventsProjectId = () => mockUseEvents.mock.calls.at(-1)?.[1]?.project_id;
-const lastStatsProjectId = () => mockUseOverviewStats.mock.calls.at(-1)?.[1]; // useOverviewStats(orgId, projectId, period)
-
-describe("OrgDashboard — filter chrome parity Team ↔ Personal (AIX-607)", () => {
+describe("OrgDashboard — role-based tab visibility (AIX-843)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockSearchParams = new URLSearchParams();
-    mockCurrentOrg = { id: "org-1", name: "Org One", slug: "org-one" };
+    mockHasRole = () => true;
+    mockCurrentRole = "owner";
     setupDefaultMocks();
-    mockUseProjects.mockReturnValue({ data: [{ id: "proj-1", name: "Aixle Insights" }] });
   });
 
-  it("labels the Team project dropdown All Projects", async () => {
-    const user = userEvent.setup();
+  it("hides Team tab for an org member with no owned projects", async () => {
+    mockHasRole = () => false;
+    mockUseProjects.mockReturnValue({
+      data: [{ id: "proj-1", name: "Project One", currentUserRole: null }],
+    });
+
     render(<OrgDashboard />);
 
-    const [projectFilterTrigger] = screen.getAllByRole("combobox");
-    expect(projectFilterTrigger).toHaveTextContent("All Projects");
-
-    await user.click(projectFilterTrigger);
-    expect(screen.getByRole("option", { name: "All Projects" })).toBeInTheDocument();
+    // The entire Team/Personal toggle is hidden when canSeeTeamTab is false;
+    // the member lands directly on the Personal (MemberDashboard) view.
+    expect(screen.queryByRole("tab", { name: /team/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /personal/i })).not.toBeInTheDocument();
+    expect(screen.getByTestId("member-dashboard")).toBeInTheDocument();
   });
 
-  it("labels the Personal project dropdown All Projects with matching control order", async () => {
-    mockSearchParams = new URLSearchParams("tab=personal");
-    const user = userEvent.setup();
+  it("shows Team tab for a project owner (not org owner)", () => {
+    mockHasRole = () => false;
+    mockUseProjects.mockReturnValue({
+      data: [
+        { id: "proj-1", name: "My Project", currentUserRole: "owner" },
+        { id: "proj-2", name: "Other Project", currentUserRole: null },
+      ],
+    });
+
     render(<OrgDashboard />);
 
-    const comboboxes = screen.getAllByRole("combobox");
-    expect(comboboxes).toHaveLength(2);
-
-    const [projectFilterTrigger, periodTrigger] = comboboxes;
-    expect(projectFilterTrigger).toHaveTextContent("All Projects");
-    expect(periodTrigger).toHaveTextContent("30 days");
-
-    await user.click(projectFilterTrigger);
-    expect(screen.getByRole("option", { name: "All Projects" })).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: "No Project" })).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: "Aixle Insights" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /team/i })).toBeInTheDocument();
   });
 
-  it("keeps project → period → tabs in the same header row on both tabs", () => {
-    const { rerender } = render(<OrgDashboard />);
+  it("auto-selects the first owned project for a project owner on first render", () => {
+    mockHasRole = () => false;
+    mockUseProjects.mockReturnValue({
+      data: [{ id: "proj-42", name: "My Project", currentUserRole: "owner" }],
+    });
 
-    const teamHeader = screen.getByRole("heading", { name: "Dashboard" }).closest("div")!.parentElement!;
-    const teamComboboxes = within(teamHeader).getAllByRole("combobox");
-    expect(teamComboboxes).toHaveLength(2);
-    expect(within(teamHeader).getByRole("tablist")).toBeInTheDocument();
-    expect(within(teamHeader).getByRole("tab", { name: "Team" })).toBeInTheDocument();
-    expect(within(teamHeader).getByRole("tab", { name: "Personal" })).toBeInTheDocument();
+    render(<OrgDashboard />);
 
-    mockSearchParams = new URLSearchParams("tab=personal");
-    rerender(<OrgDashboard />);
+    // effectiveProjectId = proj-42 is passed to useBillingSummary as the 4th arg.
+    // start_date and end_date are undefined for the default "all_time" period.
+    expect(mockUseBillingSummary).toHaveBeenCalledWith(
+      "org-1",
+      undefined,
+      undefined,
+      "proj-42",
+      undefined,
+    );
+  });
 
-    const personalHeader = screen.getByRole("heading", { name: "Dashboard" }).closest("div")!.parentElement!;
-    const personalComboboxes = within(personalHeader).getAllByRole("combobox");
-    expect(personalComboboxes).toHaveLength(2);
-    expect(within(personalHeader).getByRole("tablist")).toBeInTheDocument();
-    // Project trigger still precedes period (same DOM order as Team).
-    expect(personalComboboxes[0]).toHaveTextContent("All Projects");
-    expect(personalComboboxes[1]).toHaveTextContent(/days/);
+  it("scopes the provider-options call to the project for a project owner", () => {
+    mockHasRole = () => false;
+    mockUseProjects.mockReturnValue({
+      data: [{ id: "proj-42", name: "My Project", currentUserRole: "owner" }],
+    });
+
+    render(<OrgDashboard />);
+
+    expect(mockUseBillingByProvider).toHaveBeenCalledWith("org-1", undefined, undefined, "proj-42");
+  });
+
+  it("keeps the provider-options call org-wide for an org owner with no project selected", () => {
+    mockHasRole = () => true;
+
+    render(<OrgDashboard />);
+
+    expect(mockUseBillingByProvider).toHaveBeenCalledWith("org-1", undefined, undefined, undefined);
+  });
+
+  it("shows full Team tab for an org owner", () => {
+    mockHasRole = () => true;
+    mockUseProjects.mockReturnValue({
+      data: [
+        { id: "proj-1", name: "Project One", currentUserRole: "owner" },
+        { id: "proj-2", name: "Project Two", currentUserRole: "member" },
+      ],
+    });
+
+    render(<OrgDashboard />);
+
+    expect(screen.getByRole("tab", { name: /team/i })).toBeInTheDocument();
   });
 });
 
-describe("OrgDashboard — Recent Activity filter (AIX-523)", () => {
+describe("OrgDashboard — viewers (FLOW-60)", () => {
+  const EMPTY = "Nothing to show for a viewer yet";
+
   beforeEach(() => {
     vi.clearAllMocks();
     mockSearchParams = new URLSearchParams();
-    mockCurrentOrg = { id: "org-1", name: "Org One", slug: "org-one" };
-    mockUseActiveUsers.mockReturnValue({ data: undefined });
-    mockUseDailyStats.mockReturnValue({ data: undefined, isLoading: false, isError: false, refetch: vi.fn() });
-    mockUseEvents.mockReturnValue({ data: { data: [] }, isLoading: false, isError: false, refetch: vi.fn() });
-    mockUseOverviewStats.mockReturnValue({ data: undefined, isLoading: false, isError: false, refetch: vi.fn() });
-    mockUseProjects.mockReturnValue({ data: [{ id: "proj-1", name: "Aixle Insights" }] });
-  });
-
-  it("sends the current-month range + tz to useEvents and matches the stats card's project filter", () => {
-    render(<OrgDashboard />);
-    const params = mockUseEvents.mock.calls.at(-1)?.[1];
-    expect(params).toMatchObject({ per_page: 10, tz: "America/Montevideo" });
-    expect(params.start_date).toMatch(/^\d{4}-\d{2}-01$/);
-    expect(params.end_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-    // Parity: Recent Activity and the stats cards start from the same (absent) project filter.
-    expect(lastEventsProjectId()).toBe(lastStatsProjectId()); // both undefined initially
-  });
-
-  it("keeps useEvents in lockstep with the stats card after selecting No Project", async () => {
-    const user = userEvent.setup();
-    render(<OrgDashboard />);
-    // Radix's combobox role has no "name from content" per ARIA spec, so the trigger's
-    // visible text isn't an accessible name — select by position instead. The project
-    // filter renders before the period selector (OrgDashboard.tsx render order).
-    const [projectFilterTrigger] = screen.getAllByRole("combobox");
-    await user.click(projectFilterTrigger);
-    await user.click(screen.getByRole("option", { name: /no project/i }));
-    await waitFor(() => {
-      expect(lastStatsProjectId()).toBe("none"); // stats card filtered (already worked)
-      expect(lastEventsProjectId()).toBe("none"); // Recent Activity now filtered too (the fix)
-    });
-  });
-});
-
-describe("OrgDashboard — Recent Activity 'View all' deep-link (AIX-565)", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockSearchParams = new URLSearchParams();
-    mockCurrentOrg = { id: "org-1", name: "Org One", slug: "org-one" };
+    mockHasRole = () => false;
+    mockCurrentRole = "viewer";
     setupDefaultMocks();
-    mockUseProjects.mockReturnValue({ data: [{ id: "proj-1", name: "Aixle Insights" }] });
-    // Selecting a project must not fall into the "no data for project" empty
-    // state (OrgDashboard.tsx), which would unmount ActivityFeed entirely.
-    mockUseOverviewStats.mockReturnValue({ data: { total_events: 5 }, isLoading: false, isError: false, refetch: vi.fn() });
   });
 
-  it("includes the current month's date range but no project_id when no project is selected", () => {
+  function expectViewerEmptyState() {
+    expect(screen.getByText(EMPTY)).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /personal/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /team/i })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("member-dashboard")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("insights-tab")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /export/i })).not.toBeInTheDocument();
+    expect(mockUseBillingSummary).not.toHaveBeenCalled();
+  }
+
+  it("org viewer sees the empty state, no tabs, no billing requests", () => {
     render(<OrgDashboard />);
-    const href = screen.getByTestId("activity-view-all").getAttribute("href")!;
-    const params = new URLSearchParams(href.split("?")[1]);
-    expect(href.startsWith("/events?")).toBe(true);
-    expect(params.get("project_id")).toBeNull();
-    expect(params.get("date_from")).toMatch(/^\d{4}-\d{2}-01$/);
-    expect(params.get("date_to")).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expectViewerEmptyState();
   });
 
-  it("carries project_id=none through to the View all link after selecting No Project", async () => {
-    const user = userEvent.setup();
+  it("org viewer opening ?tab=personal still gets the empty state", () => {
+    mockSearchParams = new URLSearchParams({ tab: "personal" });
     render(<OrgDashboard />);
-    const [projectFilterTrigger] = screen.getAllByRole("combobox");
-    await user.click(projectFilterTrigger);
-    await user.click(screen.getByRole("option", { name: /no project/i }));
+    expectViewerEmptyState();
+  });
 
-    await waitFor(() => {
-      const href = screen.getByTestId("activity-view-all").getAttribute("href")!;
-      const params = new URLSearchParams(href.split("?")[1]);
-      expect(params.get("project_id")).toBe("none");
+  it("project-level viewer (all project roles viewer) gets the empty state", () => {
+    mockCurrentRole = "member";
+    mockUseProjects.mockReturnValue({
+      data: [
+        { id: "p1", name: "A", currentUserRole: "viewer" },
+        { id: "p2", name: "B", currentUserRole: "viewer" },
+      ],
     });
+    render(<OrgDashboard />);
+    expectViewerEmptyState();
   });
 
-  it("carries the selected project's UUID through to the View all link", async () => {
-    const user = userEvent.setup();
-    render(<OrgDashboard />);
-    const [projectFilterTrigger] = screen.getAllByRole("combobox");
-    await user.click(projectFilterTrigger);
-    await user.click(screen.getByRole("option", { name: "Aixle Insights" }));
-
-    await waitFor(() => {
-      const href = screen.getByTestId("activity-view-all").getAttribute("href")!;
-      const params = new URLSearchParams(href.split("?")[1]);
-      expect(params.get("project_id")).toBe("proj-1");
+  it("mixed viewer/member roles is not a viewer: Personal view as today", () => {
+    mockCurrentRole = "member";
+    mockUseProjects.mockReturnValue({
+      data: [
+        { id: "p1", name: "A", currentUserRole: "viewer" },
+        { id: "p2", name: "B", currentUserRole: "member" },
+      ],
     });
+    render(<OrgDashboard />);
+    expect(screen.queryByText(EMPTY)).not.toBeInTheDocument();
+    expect(screen.getByTestId("member-dashboard")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /export/i })).not.toBeInTheDocument();
   });
 
-  it("omits date_from/date_to when All time is selected", async () => {
-    const user = userEvent.setup();
-    render(<OrgDashboard />);
-    const [, periodTrigger] = screen.getAllByRole("combobox");
-    await user.click(periodTrigger);
-    await user.click(screen.getByRole("option", { name: "All time" }));
-
-    await waitFor(() => {
-      const href = screen.getByTestId("activity-view-all").getAttribute("href")!;
-      const params = new URLSearchParams(href.split("?")[1]);
-      expect(params.get("date_from")).toBeNull();
-      expect(params.get("date_to")).toBeNull();
+  it("project owner who is a viewer elsewhere keeps Team and Personal tabs, no Export", () => {
+    mockCurrentRole = "member";
+    mockUseProjects.mockReturnValue({
+      data: [
+        { id: "p1", name: "A", currentUserRole: "owner" },
+        { id: "p2", name: "B", currentUserRole: "viewer" },
+      ],
     });
+    render(<OrgDashboard />);
+    expect(screen.getByRole("tab", { name: /team/i })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /personal/i })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /export/i })).not.toBeInTheDocument();
+  });
+
+  it("org owner who is a viewer in some projects is unchanged and keeps Export", () => {
+    mockHasRole = () => true;
+    mockCurrentRole = "owner";
+    mockUseProjects.mockReturnValue({
+      data: [{ id: "p1", name: "A", currentUserRole: "viewer" }],
+    });
+    render(<OrgDashboard />);
+    expect(screen.getByRole("tab", { name: /team/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /export/i })).toBeInTheDocument();
+  });
+
+  it("shows a skeleton, never Personal or the empty state, while projects load", () => {
+    mockCurrentRole = "member";
+    mockUseProjects.mockReturnValue({ data: undefined, isLoading: true } as never);
+    render(<OrgDashboard />);
+    expect(screen.getByTestId("dashboard-loading")).toBeInTheDocument();
+    expect(screen.queryByText(EMPTY)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("member-dashboard")).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /personal/i })).not.toBeInTheDocument();
+  });
+
+  it("plain member with zero projects keeps the Personal view", () => {
+    mockCurrentRole = "member";
+    mockUseProjects.mockReturnValue({ data: [] });
+    render(<OrgDashboard />);
+    expect(screen.getByTestId("member-dashboard")).toBeInTheDocument();
+    expect(screen.queryByText(EMPTY)).not.toBeInTheDocument();
+  });
+
+  it("plain member whose projects query is disabled or errored (no data, not loading) is not stuck on the skeleton", () => {
+    mockCurrentRole = "member";
+    mockUseProjects.mockReturnValue({ data: undefined, isLoading: false } as never);
+    render(<OrgDashboard />);
+    // Same as develop: without project data the body renders (Team view), not the skeleton or the viewer empty state.
+    expect(screen.getByRole("heading", { name: "Dashboard" })).toBeInTheDocument();
+    expect(screen.queryByTestId("dashboard-loading")).not.toBeInTheDocument();
+    expect(screen.queryByText(EMPTY)).not.toBeInTheDocument();
   });
 });

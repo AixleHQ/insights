@@ -20,6 +20,7 @@ class Api::V1::ProjectCreateForm
       if project.organization_project?
         project.project_memberships.create!(user: current_user, role: "owner")
       end
+      provision_repository_from_remote!
     end
     true
   rescue ActiveRecord::RecordInvalid => e
@@ -33,6 +34,33 @@ class Api::V1::ProjectCreateForm
   private
 
   attr_reader :current_user
+
+  # Create a primary local repository for the project's git remote so events are
+  # attributed through `repositories` (repository_id), not just the legacy
+  # projects.git_remote_url column. Skips creation when the remote is already
+  # tracked in scope so we never duplicate or silently steal another project's
+  # primary attribution — visibility linking is a separate, explicit action.
+  def provision_repository_from_remote!
+    remote = project.git_remote_url
+    return if remote.blank?
+
+    existing = Repositories::RemoteResolver.new(
+      organization_id: project.organization_id,
+      user_id: project.owner_id
+    ).call(remote)
+    return if existing
+
+    full_name = Project.git_remote_path(remote)
+    return if full_name.blank?
+
+    project.repositories.create!(
+      git_remote_url: remote,
+      full_name: full_name,
+      name: full_name.split("/").last,
+      organization_id: project.organization_id,
+      owner_id: project.owner_id
+    )
+  end
 
   def merge_errors!(other_errors)
     other_errors.each { |error| errors.add(error.attribute, error.message) }

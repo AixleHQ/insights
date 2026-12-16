@@ -3,15 +3,26 @@
 module Api
   module V1
     class TelemetryController < BaseController
+      # Ingest from the user's MCP tool, not the dashboard: it keeps its own volume (FLOW-356).
+      skip_before_action :throttle_user_requests!
+      # `user_id` is deliberately absent (FR-22): events are stored under the authenticated user.
+      PERMITTED_EVENT_FIELDS = %i[
+        tool_name event_type model tokens_in tokens_out cost_usd duration_ms
+        occurred_at project_id prompt response system_prompt
+      ].freeze
+      PERMITTED_EVENT_NESTED = { messages: %i[role content], metadata: {} }.freeze
+
       before_action :require_organization!
+      # Runs before the action bodies so a denial is a 403 from BaseController's
+      # rescue_from (never swallowed into ingest's 422) and wins over payload 400s.
+      before_action :authorize_create_event!
 
       # POST /api/v1/organizations/:organization_id/telemetry/ingest
       def ingest
-        authorize! current_organization, to: :create_event?
-
         event_params = telemetry_params
         event_params[:organization_id] = current_organization.id
-        event_params[:user_id] ||= current_user.id
+        # FR-22: the user is always the token owner; a body user_id is never permitted.
+        event_params[:user_id] = current_user.id
 
         # Store raw event in MinIO
         raw_key = store_raw_event(request.raw_post)
@@ -33,8 +44,6 @@ module Api
 
       # POST /api/v1/organizations/:organization_id/telemetry/batch
       def batch
-        authorize! current_organization, to: :create_event?
-
         events = params[:events] || []
         if events.empty?
           return render json: { error: "Bad Request", message: "No events provided" }, status: :bad_request
@@ -66,14 +75,12 @@ module Api
 
       private
 
+      def authorize_create_event!
+        authorize! current_organization, to: :create_event?
+      end
+
       def telemetry_params
-        params.permit(
-          :tool_name, :event_type, :model, :tokens_in, :tokens_out,
-          :cost_usd, :duration_ms, :occurred_at, :project_id, :user_id,
-          :prompt, :response, :system_prompt,
-          messages: [ :role, :content ],
-          metadata: {}
-        ).to_h.symbolize_keys
+        params.permit(*PERMITTED_EVENT_FIELDS, PERMITTED_EVENT_NESTED).to_h.symbolize_keys
       end
 
       def store_raw_event(raw_payload)
@@ -89,6 +96,10 @@ module Api
       end
 
       def start_ingestion_workflow(raw_key, event_params)
+        if raw_key.blank? || !Temporal::Client.accepting_workflows?
+          return fallback_direct_insert(event_params)
+        end
+
         workflow_id = "ingest-#{current_organization.id}-#{SecureRandom.uuid}"
 
         Temporal::Client.start_workflow(
@@ -111,7 +122,7 @@ module Api
       end
 
       def fallback_direct_insert(event_params)
-        event = current_organization.tool_events.create!(
+        attributes = {
           user_id: event_params[:user_id],
           project_id: event_params[:project_id],
           tool_name: event_params[:tool_name],
@@ -123,22 +134,20 @@ module Api
           duration_ms: event_params[:duration_ms],
           occurred_at: event_params[:occurred_at] || Time.current,
           metadata: event_params[:metadata] || {}
+        }
+        event = current_organization.tool_events.create!(
+          ToolEvents::CanonicalColumns.stamp(attributes, ingest_channel: "other")
         )
 
         { workflow_id: nil, tool_event_id: event.id, fallback: true }
       end
 
       def process_batch_event(event, index)
-        event_params = event.permit(
-          :tool_name, :event_type, :model, :tokens_in, :tokens_out,
-          :cost_usd, :duration_ms, :occurred_at, :project_id, :user_id,
-          :prompt, :response, :system_prompt,
-          messages: [ :role, :content ],
-          metadata: {}
-        ).to_h.symbolize_keys
+        event_params = event.permit(*PERMITTED_EVENT_FIELDS, PERMITTED_EVENT_NESTED).to_h.symbolize_keys
 
         event_params[:organization_id] = current_organization.id
-        event_params[:user_id] ||= current_user.id
+        # FR-22: the user is always the token owner; a body user_id is never permitted.
+        event_params[:user_id] = current_user.id
 
         raw_key = store_raw_event(event.to_json)
         result = start_ingestion_workflow(raw_key, event_params)

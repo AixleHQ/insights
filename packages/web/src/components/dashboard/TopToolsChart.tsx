@@ -30,13 +30,14 @@ interface TopToolsChartProps {
 }
 
 const chartConfig = {
+  // Bars are colored per tool (provider hue) via Cell; these only label tooltip rows.
   event_count: {
     label: "Events",
-    color: "var(--chart-1)",
+    color: "var(--color-chart-provider-other)",
   },
   total_cost: {
     label: "Cost",
-    color: "var(--chart-2)",
+    color: "var(--color-chart-money-estimate)",
   },
 } satisfies ChartConfig;
 
@@ -95,7 +96,7 @@ export function TopToolsChart({ data, isLoading, isError, onRetry, periodDesc, p
                   type="category"
                   tickLine={false}
                   axisLine={false}
-                  tick={{ fill: "currentColor", fontSize: 11 }}
+                  tick={{ fill: "var(--color-chart-axis)", fontSize: 11 }}
                   width={80}
                   tickFormatter={(value) =>
                     value.length > 12 ? `${value.slice(0, 12)}...` : value

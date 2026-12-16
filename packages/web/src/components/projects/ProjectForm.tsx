@@ -1,12 +1,12 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArrowLeft, Loader2 } from "lucide-react";
+import { ArrowLeft, Loader2, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { cn } from "@/lib/utils";
+import { cn, parseGitRemoteUrl } from "@/lib/utils";
 import { ApiError } from "@/lib/api";
 import { AppRoutes } from "@/lib/routes";
 
@@ -15,6 +15,12 @@ export interface ProjectFormData {
   description?: string;
   repository_url?: string;
   git_remote_url?: string;
+  /**
+   * Extra git remotes to link to the project after creation (create flow only).
+   * The first repository is the primary (`git_remote_url`); these become
+   * additional linked repositories via POST /projects/:id/repositories.
+   */
+  additional_git_remote_urls?: string[];
   is_active: boolean;
 }
 
@@ -39,6 +45,7 @@ export function ProjectForm({
       description: "",
       repository_url: "",
       git_remote_url: "",
+      additional_git_remote_urls: [],
       is_active: true,
     }
   );
@@ -57,6 +64,18 @@ export function ProjectForm({
     if (formData.repository_url && !isValidUrl(formData.repository_url)) {
       newErrors.repository_url = "Please enter a valid URL";
     }
+
+    if (formData.git_remote_url && formData.git_remote_url.trim() && !parseGitRemoteUrl(formData.git_remote_url)) {
+      newErrors.git_remote_url =
+        "Doesn't look like a git remote. Expected something like git@github.com:org/repo.git";
+    }
+
+    (formData.additional_git_remote_urls ?? []).forEach((remote, index) => {
+      if (remote.trim() && !parseGitRemoteUrl(remote)) {
+        newErrors[`additional_git_remote_urls.${index}`] =
+          "Doesn't look like a git remote. Expected something like git@github.com:org/repo.git";
+      }
+    });
 
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
@@ -79,7 +98,13 @@ export function ProjectForm({
     setIsSubmitting(true);
     setGeneralError(null);
     try {
-      await onSubmit(formData);
+      const cleaned: ProjectFormData = {
+        ...formData,
+        additional_git_remote_urls: (formData.additional_git_remote_urls ?? [])
+          .map((r) => r.trim())
+          .filter(Boolean),
+      };
+      await onSubmit(cleaned);
     } catch (error) {
       if (error instanceof ApiError && error.status === 422) {
         const data = error.data as { errors?: Record<string, string[]> } | null;
@@ -119,6 +144,43 @@ export function ProjectForm({
     if (errors[field]) {
       setErrors((prev) => ({ ...prev, [field]: "" }));
     }
+  };
+
+  const gitRemoteParsed = formData.git_remote_url?.trim()
+    ? parseGitRemoteUrl(formData.git_remote_url)
+    : null;
+
+  const additionalRemotes = formData.additional_git_remote_urls ?? [];
+
+  const addRemoteRow = () => {
+    setFormData((prev) => ({
+      ...prev,
+      additional_git_remote_urls: [...(prev.additional_git_remote_urls ?? []), ""],
+    }));
+  };
+
+  const updateRemoteRow = (index: number, value: string) => {
+    setFormData((prev) => {
+      const next = [...(prev.additional_git_remote_urls ?? [])];
+      next[index] = value;
+      return { ...prev, additional_git_remote_urls: next };
+    });
+    const key = `additional_git_remote_urls.${index}`;
+    if (errors[key]) {
+      setErrors((prev) => ({ ...prev, [key]: "" }));
+    }
+  };
+
+  const removeRemoteRow = (index: number) => {
+    setFormData((prev) => ({
+      ...prev,
+      additional_git_remote_urls: (prev.additional_git_remote_urls ?? []).filter((_, i) => i !== index),
+    }));
+    setErrors((prev) => {
+      const next = { ...prev };
+      delete next[`additional_git_remote_urls.${index}`];
+      return next;
+    });
   };
 
   return (
@@ -203,11 +265,74 @@ export function ProjectForm({
               {errors.git_remote_url && (
                 <p className="text-xs text-destructive">{errors.git_remote_url}</p>
               )}
-              <p className="type-caption text-muted-foreground">
-                Paste the output of <code className="font-mono">git remote get-url origin</code> from the repository where
-                developers run the CLI. When the CLI runs inside that repo, events are auto-attributed to this project.
-              </p>
+              {!errors.git_remote_url && gitRemoteParsed && (
+                <p className="type-caption text-muted-foreground" data-testid="git-remote-preview">
+                  Tracks repository{" "}
+                  <code className="font-mono text-foreground">{gitRemoteParsed.fullName}</code>. A repository is created
+                  for this project and per-repository usage is shown once the CLI syncs.
+                </p>
+              )}
+              {!gitRemoteParsed && (
+                <p className="type-caption text-muted-foreground">
+                  Paste the output of <code className="font-mono">git remote get-url origin</code> from the repository where
+                  developers run the CLI. When the CLI runs inside that repo, events are auto-attributed to this project.
+                </p>
+              )}
             </div>
+
+            {!isEditing && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <Label>Additional repositories</Label>
+                  <Button type="button" variant="ghost" size="sm" onClick={addRemoteRow}>
+                    <Plus className="mr-1 size-3.5" />
+                    Add repository
+                  </Button>
+                </div>
+                {additionalRemotes.length === 0 ? (
+                  <p className="type-caption text-muted-foreground">
+                    Optionally track more repositories in this project. Each one shows up in the per-repository breakdown.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {additionalRemotes.map((remote, index) => {
+                      const errorKey = `additional_git_remote_urls.${index}`;
+                      const rowError = errors[errorKey];
+                      const parsed = remote.trim() ? parseGitRemoteUrl(remote) : null;
+                      return (
+                        <div key={index} className="space-y-1">
+                          <div className="flex items-center gap-2">
+                            <Input
+                              aria-label={`Additional git remote URL ${index + 1}`}
+                              placeholder="git@github.com:org/another-repo.git"
+                              value={remote}
+                              onChange={(e) => updateRemoteRow(index, e.target.value)}
+                              className={cn(rowError && "border-destructive")}
+                              aria-invalid={!!rowError}
+                            />
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              onClick={() => removeRemoteRow(index)}
+                              aria-label={`Remove additional repository ${index + 1}`}
+                            >
+                              <Trash2 className="size-4" />
+                            </Button>
+                          </div>
+                          {rowError && <p className="text-xs text-destructive">{rowError}</p>}
+                          {!rowError && parsed && (
+                            <p className="type-caption text-muted-foreground">
+                              Links <code className="font-mono text-foreground">{parsed.fullName}</code> to this project.
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="flex items-center justify-between rounded-lg border p-3">
               <div className="space-y-0.5">

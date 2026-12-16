@@ -116,7 +116,6 @@ test.describe("Seeded Data Verification", () => {
     const settingsNav = page.getByRole("navigation").filter({ hasText: "Preferences" });
     await expect(settingsNav.getByRole("link", { name: /profile/i })).toBeVisible();
     await expect(settingsNav.getByRole("link", { name: /preferences/i })).toBeVisible();
-    await expect(settingsNav.getByRole("link", { name: /notifications/i })).toBeVisible();
     await expect(settingsNav.getByRole("link", { name: /security/i })).toBeVisible();
     await expect(settingsNav.getByRole("link", { name: /tools/i })).toBeVisible();
 

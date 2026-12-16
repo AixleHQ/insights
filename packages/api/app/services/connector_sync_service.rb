@@ -12,6 +12,7 @@ class ConnectorSyncService
     when "cursor"         then CursorSyncJob.perform_later(connector.id)
     when "openrouter", "anthropic", "openai", "gemini"
       AiUsageSyncJob.perform_async(connector.organization_id, connector.connector_type)
+      AnthropicSeatSyncJob.perform_later(connector.id) if connector.connector_type == "anthropic"
     end
   end
 end

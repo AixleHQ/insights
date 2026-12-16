@@ -99,6 +99,8 @@ describe("Claude transcript reader", () => {
         toolUses: [],
         navToolCalls: 0,
         totalToolCalls: 0,
+        messageIds: [],
+        requestIds: [],
       },
       { pricing: DEFAULT_PRICING }
     );
@@ -267,6 +269,245 @@ describe("Claude transcript reader", () => {
       navToolCalls: 1,
       totalToolCalls: 1,
     });
+  });
+
+  it("collects a distinct message id per Bedrock invocation folded into a tool-use round-trip turn", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "aixle-claude-reader-messageids-"));
+    mkdirSync(join(dir, "proj"), { recursive: true });
+    const filePath = join(dir, "proj", "session.jsonl");
+
+    const lines = [
+      JSON.stringify({
+        type: "user",
+        promptId: "prompt-1",
+        sessionId: "claude-session-3",
+        timestamp: "2026-05-21T10:00:00.000Z",
+        message: { content: [{ type: "text", text: "Please update this service" }] },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        sessionId: "claude-session-3",
+        timestamp: "2026-05-21T10:00:02.000Z",
+        requestId: "req_011Cfirst",
+        message: {
+          id: "msg_bdrk_first",
+          model: "claude-sonnet-4-6",
+          usage: { input_tokens: 2, output_tokens: 20 },
+          content: [{ type: "tool_use", name: "Read", input: { file_path: "/tmp/demo.rb" } }],
+        },
+      }),
+      JSON.stringify({
+        type: "user",
+        promptId: "prompt-1",
+        sessionId: "claude-session-3",
+        timestamp: "2026-05-21T10:00:03.000Z",
+        message: { content: [{ type: "tool_result", content: "file contents here" }] },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        sessionId: "claude-session-3",
+        timestamp: "2026-05-21T10:00:04.000Z",
+        requestId: "req_011Csecond",
+        message: {
+          id: "msg_bdrk_second",
+          model: "claude-sonnet-4-6",
+          usage: { input_tokens: 1, output_tokens: 12 },
+          content: [{ type: "text", text: "Now we should add a test." }],
+        },
+      }),
+    ].join("\n");
+
+    writeFileSync(filePath, `${lines}\n`, "utf-8");
+
+    const turns = await parseTranscriptFile(filePath);
+
+    expect(turns).toHaveLength(1);
+    expect(turns[0].messageIds).toEqual([ "msg_bdrk_first", "msg_bdrk_second" ]);
+  });
+
+  it("collects a distinct request id per API call folded into a tool-use round-trip turn", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "aixle-claude-reader-requestids-"));
+    mkdirSync(join(dir, "proj"), { recursive: true });
+    const filePath = join(dir, "proj", "session.jsonl");
+
+    const lines = [
+      JSON.stringify({
+        type: "user",
+        promptId: "prompt-1",
+        sessionId: "claude-session-3b",
+        timestamp: "2026-05-21T10:00:00.000Z",
+        message: { content: [{ type: "text", text: "Please update this service" }] },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        sessionId: "claude-session-3b",
+        timestamp: "2026-05-21T10:00:02.000Z",
+        requestId: "req_011Cfirst",
+        message: {
+          id: "msg_bdrk_first",
+          model: "claude-sonnet-4-6",
+          usage: { input_tokens: 2, output_tokens: 20 },
+          content: [{ type: "tool_use", name: "Read", input: { file_path: "/tmp/demo.rb" } }],
+        },
+      }),
+      JSON.stringify({
+        type: "user",
+        promptId: "prompt-1",
+        sessionId: "claude-session-3b",
+        timestamp: "2026-05-21T10:00:03.000Z",
+        message: { content: [{ type: "tool_result", content: "file contents here" }] },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        sessionId: "claude-session-3b",
+        timestamp: "2026-05-21T10:00:04.000Z",
+        requestId: "req_011Csecond",
+        message: {
+          id: "msg_bdrk_second",
+          model: "claude-sonnet-4-6",
+          usage: { input_tokens: 1, output_tokens: 12 },
+          content: [{ type: "text", text: "Now we should add a test." }],
+        },
+      }),
+    ].join("\n");
+
+    writeFileSync(filePath, `${lines}\n`, "utf-8");
+
+    const turns = await parseTranscriptFile(filePath);
+
+    expect(turns).toHaveLength(1);
+    expect(turns[0].requestIds).toEqual([ "req_011Cfirst", "req_011Csecond" ]);
+  });
+
+  it("omits request_ids from the payload metadata when no assistant line carries a requestId", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "aixle-claude-reader-no-requestid-"));
+    mkdirSync(join(dir, "proj"), { recursive: true });
+    const filePath = join(dir, "proj", "session.jsonl");
+
+    const lines = [
+      JSON.stringify({
+        type: "user",
+        sessionId: "claude-session-3c",
+        timestamp: "2026-05-21T10:00:00.000Z",
+        message: { content: [{ type: "text", text: "Hello" }] },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        sessionId: "claude-session-3c",
+        timestamp: "2026-05-21T10:00:01.000Z",
+        message: {
+          model: "claude-sonnet-4-6",
+          usage: { input_tokens: 2, output_tokens: 3 },
+          content: [{ type: "text", text: "Hi there" }],
+        },
+      }),
+    ].join("\n");
+
+    writeFileSync(filePath, `${lines}\n`, "utf-8");
+
+    const turns = await parseTranscriptFile(filePath);
+
+    expect(turns).toHaveLength(1);
+    expect(turns[0].requestIds).toEqual([]);
+    const [payload] = mapTranscriptTurn(turns[0]);
+    expect(payload.metadata.request_ids).toBeUndefined();
+  });
+
+  it("dedupes a message id that repeats across consecutive assistant JSONL lines within one turn", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "aixle-claude-reader-dedupe-"));
+    mkdirSync(join(dir, "proj"), { recursive: true });
+    const filePath = join(dir, "proj", "session.jsonl");
+
+    // Claude Code (Bedrock) splits one response into a thinking line then a text
+    // line, 12 ms apart, sharing one message.id. Both carry the FULL usage
+    // snapshot (not incremental deltas), so summing them doubles the invocation.
+    const fullUsage = {
+      input_tokens: 3,
+      output_tokens: 458,
+      cache_creation_input_tokens: 22258,
+      cache_read_input_tokens: 0,
+    };
+    const lines = [
+      JSON.stringify({
+        type: "user",
+        sessionId: "claude-session-4",
+        timestamp: "2026-05-21T11:00:00.000Z",
+        message: { content: [{ type: "text", text: "Explain this function" }] },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        sessionId: "claude-session-4",
+        timestamp: "2026-05-21T11:00:01.000Z",
+        requestId: "req_011Cstreamed",
+        message: {
+          id: "msg_bdrk_streamed",
+          model: "claude-sonnet-4-6",
+          usage: fullUsage,
+          content: [{ type: "thinking", thinking: "reasoning..." }],
+        },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        sessionId: "claude-session-4",
+        timestamp: "2026-05-21T11:00:01.012Z",
+        requestId: "req_011Cstreamed",
+        message: {
+          id: "msg_bdrk_streamed",
+          model: "claude-sonnet-4-6",
+          usage: fullUsage,
+          content: [{ type: "text", text: "It does X." }],
+        },
+      }),
+    ].join("\n");
+
+    writeFileSync(filePath, `${lines}\n`, "utf-8");
+
+    const turns = await parseTranscriptFile(filePath);
+
+    expect(turns).toHaveLength(1);
+    expect(turns[0].messageIds).toEqual([ "msg_bdrk_streamed" ]);
+    expect(turns[0].requestIds).toEqual([ "req_011Cstreamed" ]);
+    // Usage counted once, not 2x: tokensIn = base + cache_write + cache_read.
+    expect(turns[0].tokensIn).toBe(3 + 22258 + 0);
+    expect(turns[0].tokensOut).toBe(458);
+    expect(turns[0].cacheWriteTokens).toBe(22258);
+    expect(turns[0].cacheReadTokens).toBe(0);
+
+    const [payload] = mapTranscriptTurn(turns[0]);
+    expect(payload.metadata.base_input_tokens).toBe(3);
+    expect(payload.metadata.output_tokens).toBe(458);
+    expect(payload.metadata.cache_write_tokens).toBe(22258);
+  });
+
+  it("captures promptId when a turn starts from an assistant-type line with no preceding user line in scope", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "aixle-claude-reader-assistant-first-"));
+    mkdirSync(join(dir, "proj"), { recursive: true });
+    const filePath = join(dir, "proj", "session.jsonl");
+
+    const lines = [
+      JSON.stringify({
+        type: "assistant",
+        promptId: "prompt-assistant-first",
+        sessionId: "claude-session-5",
+        timestamp: "2026-05-21T12:00:01.000Z",
+        message: {
+          id: "msg_bdrk_assistant_first",
+          model: "claude-sonnet-4-6",
+          usage: { input_tokens: 2, output_tokens: 10 },
+          content: [{ type: "text", text: "Continuing." }],
+        },
+      }),
+    ].join("\n");
+
+    writeFileSync(filePath, `${lines}\n`, "utf-8");
+
+    const turns = await parseTranscriptFile(filePath);
+
+    expect(turns).toHaveLength(1);
+    expect(turns[0]?.promptId).toBe("prompt-assistant-first");
+
+    const [payload] = mapTranscriptTurn(turns[0]);
+    expect(payload.metadata.prompt_id).toBe("prompt-assistant-first");
   });
 
   it("does not emit turns for local-command noise prompts", async () => {

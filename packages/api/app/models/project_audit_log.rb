@@ -14,6 +14,10 @@ class ProjectAuditLog < ApplicationRecord
     connector.delete
     connector.test
     connector.sync
+    connector.reveal_token
+    repository.linked
+    repository.unlinked
+    repository.link_removed
     member.invited
     member.role_changed
     member.removed

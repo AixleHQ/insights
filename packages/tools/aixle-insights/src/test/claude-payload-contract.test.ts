@@ -41,6 +41,8 @@ function makeTurn(overrides: Partial<ClaudeTranscriptTurn> = {}): ClaudeTranscri
     toolUses: [],
     navToolCalls: 0,
     totalToolCalls: 0,
+    messageIds: [],
+    requestIds: [],
     ...overrides,
   };
 }
@@ -69,8 +71,8 @@ describe("Claude MCP payload contract (AIX-192)", () => {
 
   describe("data-completeness — when input has the field, payload MUST carry it", () => {
     it("project_id is set when a projectId is resolved upstream", () => {
-      const payload = mapChat(makeTurn(), { projectId: "proj-uuid-Aixle Insights" });
-      expect(payload.project_id).toBe("proj-uuid-Aixle Insights");
+      const payload = mapChat(makeTurn(), { projectId: "proj-uuid-DB90" });
+      expect(payload.project_id).toBe("proj-uuid-DB90");
     });
 
     it("model is set on the payload when the turn carries a model", () => {
@@ -119,6 +121,21 @@ describe("Claude MCP payload contract (AIX-192)", () => {
       const payload = mapChat(makeTurn({ turnId: "abc:42" }));
       expect(payload.metadata.session_id).toBe("abc:42");
     });
+
+    it("metadata.message_ids carries every Anthropic message id folded into the turn", () => {
+      const payload = mapChat(makeTurn({ messageIds: [ "msg_01abc", "msg_01def" ] }));
+      expect(payload.metadata.message_ids).toEqual([ "msg_01abc", "msg_01def" ]);
+    });
+
+    it("metadata.request_ids carries every Anthropic API request id folded into the turn (AIX-742)", () => {
+      const payload = mapChat(makeTurn({ requestIds: [ "req_011Cabc", "req_011Cdef" ] }));
+      expect(payload.metadata.request_ids).toEqual([ "req_011Cabc", "req_011Cdef" ]);
+    });
+
+    it("metadata.prompt_id carries the turn's promptId", () => {
+      const payload = mapChat(makeTurn({ promptId: "prompt-abc-123" }));
+      expect(payload.metadata.prompt_id).toBe("prompt-abc-123");
+    });
   });
 
   describe("absence-completeness — when input lacks the field, payload MUST omit it (don't send null/0 as data)", () => {
@@ -151,6 +168,21 @@ describe("Claude MCP payload contract (AIX-192)", () => {
       const payload = mapChat(makeTurn({ model: "" }));
       expect(payload.model).toBeUndefined();
       expect(payload.metadata.model).toBe("");
+    });
+
+    it("metadata.message_ids is omitted (not an empty array) when the turn has no message ids", () => {
+      const payload = mapChat(makeTurn({ messageIds: [] }));
+      expect(payload.metadata.message_ids).toBeUndefined();
+    });
+
+    it("metadata.request_ids is omitted (not an empty array) when the turn has no request ids", () => {
+      const payload = mapChat(makeTurn({ requestIds: [] }));
+      expect(payload.metadata.request_ids).toBeUndefined();
+    });
+
+    it("metadata.prompt_id is omitted when the turn has no promptId", () => {
+      const payload = mapChat(makeTurn({ promptId: undefined }));
+      expect(payload.metadata.prompt_id).toBeUndefined();
     });
   });
 

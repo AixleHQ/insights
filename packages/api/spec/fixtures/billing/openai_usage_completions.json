@@ -1,0 +1,55 @@
+{
+  "_fixture": {
+    "provider": "openai",
+    "call": "GET /v1/organization/usage/completions",
+    "request": {
+      "query": {
+        "start_time": 1744070400,
+        "end_time": 1744156800,
+        "bucket_width": "1d",
+        "limit": 31,
+        "group_by[0]": "model",
+        "group_by[1]": "user_id",
+        "group_by[2]": "project_id"
+      },
+      "headers": { "Authorization": "Bearer sk-admin-REDACTED" }
+    },
+    "credential_type": "Org Admin API key (sk-admin-…)",
+    "derived_from": "code (Oauth::OpenaiProvider#fetch_usage), not a captured live payload",
+    "redaction": "Synthetic. user_id/project_id use stable fake ids of the same prefix shape.",
+    "shape_notes": [
+      "group_by MUST be emitted as indexed keys group_by[0]=…&group_by[1]=…; the repeated group_by[]=a&group_by[]=b form serializes to group_by[][] which OpenAI rejects with HTTP 400 (AIX-719).",
+      "user_id is populated for API-key traffic in this org; carried as metadata.external_user_id for the correlation ladder.",
+      "project_id maps to an internal Project via ProjectSetting(openai_project_id).",
+      "input_cached_tokens exists and is a read tier only — there is no cache-write tier on OpenAI.",
+      "start_time/end_time are unix epoch seconds; end_time is exclusive (end_date + 1 day).",
+      "Pagination: has_more + next_page (page param); limit max observed = 31."
+    ]
+  },
+  "data": [
+    {
+      "start_time": 1744070400,
+      "end_time": 1744156800,
+      "results": [
+        {
+          "model": "gpt-4o",
+          "user_id": "user_FAKE_A",
+          "project_id": "proj_FAKE_X",
+          "input_tokens": 100,
+          "output_tokens": 50,
+          "input_cached_tokens": 0
+        },
+        {
+          "model": "gpt-4o",
+          "user_id": "user_FAKE_B",
+          "project_id": "proj_FAKE_X",
+          "input_tokens": 200,
+          "output_tokens": 80,
+          "input_cached_tokens": 0
+        }
+      ]
+    }
+  ],
+  "has_more": false,
+  "next_page": null
+}

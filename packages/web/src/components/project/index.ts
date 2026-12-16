@@ -1,5 +1,6 @@
 export { ProjectTeamSection } from "./ProjectTeamSection";
 export { ProjectReposSection } from "./ProjectReposSection";
+export { ProjectRepoBreakdown } from "./ProjectRepoBreakdown";
 export { ConnectRepoSheet } from "./ConnectRepoSheet";
 export { ProjectConnectorsTab } from "./ProjectConnectorsTab";
 export { ProjectSecurityTab } from "./ProjectSecurityTab";
@@ -11,4 +12,5 @@ export { ConnectJiraSheet } from "./ConnectJiraSheet";
 export { ConnectLinearSheet } from "./ConnectLinearSheet";
 export { ProjectIssuesTab } from "./ProjectIssuesTab";
 export { ProjectMembersTab } from "./ProjectMembersTab";
+export { ProjectFeaturesTab } from "./ProjectFeaturesTab";
 export { ProjectAlertsTab } from "./ProjectAlertsTab";

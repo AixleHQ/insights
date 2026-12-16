@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 class GitlabSyncJob < ApplicationJob
+  include ConnectorActivityFanout
+
   queue_as :connectors
   SYNC_WINDOW = 30.days
 
@@ -22,9 +24,9 @@ class GitlabSyncJob < ApplicationJob
     when "sync"
       @sync_started_at = Time.current
       @connector.update_column(:activity_sync_started_at, @sync_started_at)
-      fanout = sync_projects
-      # When fan-out is active, mark_synced! is deferred to the last child job.
-      return if fanout
+      fanned_out = sync_projects
+      # When child jobs were enqueued, mark_synced! is deferred to the last one.
+      return if fanned_out
     when "webhook"
       process_webhook
     else
@@ -50,11 +52,11 @@ class GitlabSyncJob < ApplicationJob
 
   private
 
-  # Returns true when fan-out mode is active (GITLAB_FANOUT=true env var).
-  # In fan-out mode, one GitlabRepositoryActivitySyncJob is enqueued per repo;
-  # mark_synced! is deferred to the last child via a counter on the connector.
+  # Fans out one GitlabRepositoryActivitySyncJob per repo onto the capped
+  # :repo_activity queue; mark_synced! is deferred to the last child via a
+  # counter on the connector. Returns true when child jobs were enqueued.
   def sync_projects
-    return unless @connector.sync_repositories?
+    return false unless @connector.sync_repositories?
 
     provider = Oauth::BaseProvider.for(@connector)
     projects = provider.fetch_repositories(all_pages: true)
@@ -63,31 +65,11 @@ class GitlabSyncJob < ApplicationJob
       sync_project(project_data)
     end
 
-    if fanout_enabled?
-      enqueue_activity_jobs
-      return true
-    end
-
-    sync_recent_activity(@connector)
-    false
+    enqueue_activity_jobs(@connector)
   end
 
-  def fanout_enabled?
-    ENV["GITLAB_FANOUT"].to_s.downcase == "true"
-  end
-
-  # Sets the pending counter and enqueues one child job per repository.
-  # The counter is set atomically before any child starts so no race is possible.
-  def enqueue_activity_jobs
-    repo_ids = @connector.repositories.pluck(:id)
-    return if repo_ids.empty?
-
-    @connector.update_column(:pending_activity_jobs, repo_ids.size)
-    Rails.logger.info("[GitlabSyncJob] Fan-out: enqueuing #{repo_ids.size} activity jobs for connector #{@connector.id}")
-
-    repo_ids.each do |repo_id|
-      GitlabRepositoryActivitySyncJob.perform_later(@connector.id, repo_id)
-    end
+  def activity_job_class
+    GitlabRepositoryActivitySyncJob
   end
 
   def sync_project(project_data)
@@ -106,50 +88,6 @@ class GitlabSyncJob < ApplicationJob
       is_private:     project_data[:is_private],
       description:    project_data[:description]
     )
-  end
-
-  def sync_recent_activity(connector)
-    member_by_email = load_member_by_email
-
-    connector.repositories.find_each do |repository|
-      sync_repository_activity(repository, member_by_email)
-      repository.mark_synced!
-    end
-  end
-
-  # Fetches commits, MRs, and pipelines for a single repository in parallel.
-  # Each fetch spawns its own GitlabProvider instance to avoid sharing the
-  # memoized Faraday connection across threads.
-  def sync_repository_activity(repository, member_by_email)
-    commits_future = Concurrent::Promises.future do
-      Oauth::GitlabProvider.new(@connector).fetch_commits(
-        repository.external_id,
-        ref_name: repository.default_branch,
-        since:    SYNC_WINDOW.ago
-      )
-    end
-
-    mrs_future = Concurrent::Promises.future do
-      Oauth::GitlabProvider.new(@connector).fetch_merge_requests(
-        repository.external_id,
-        updated_after: SYNC_WINDOW.ago
-      )
-    end
-
-    pipelines_future = Concurrent::Promises.future do
-      Oauth::GitlabProvider.new(@connector).fetch_pipelines(
-        repository.external_id,
-        updated_after: SYNC_WINDOW.ago
-      )
-    end
-
-    commits   = commits_future.value!
-    mrs       = mrs_future.value!
-    pipelines = pipelines_future.value!
-
-    commits.each { |commit| create_commit_event(repository, commit, member_by_email) }
-    persist_merge_requests(repository, mrs)
-    persist_pipelines(repository, pipelines)
   end
 
   def process_webhook
@@ -186,24 +124,36 @@ class GitlabSyncJob < ApplicationJob
     return unless repository
 
     mr = payload["object_attributes"]
+    # payload["user"] is whoever triggered the hook; object_attributes.author_id is the MR author.
+    actor = payload["user"] || {}
+    author_username = actor["username"] if actor["id"].present? && actor["id"].to_s == mr["author_id"].to_s
+    authors = Scm::AuthorResolver.build(
+      organization_id: @connector.organization_id, tool_name: "gitlab", member_by_email: load_member_by_email
+    )
 
-    ToolEvents::ConnectorUpsert.call(
+    Scm::PullRequestUpsert.call(
+      repository:      repository,
+      ingest_channel:   "webhook",
+      user_resolution: "inferred",
       unique_key:      "mr_iid",
-      unique_value:    mr["iid"],
+      number:          mr["iid"],
       organization_id: @connector.organization_id,
-      repository_id:   repository.id,
+      user_id:         authors.resolve(mr["author_id"], author_username)&.id,
       project_id:      repository.project_id,
       tool_name:       "gitlab",
       event_type:      "review",
-      occurred_at:     Time.parse(mr["updated_at"]),
+      occurred_at:     Scm::PullRequestUpsert.occurred_at(created_at: mr["created_at"], updated_at: mr["updated_at"]),
       metadata: {
         action:        mr["action"],
         mr_iid:        mr["iid"],
         mr_title:      mr["title"],
         mr_state:      mr["state"],
         repository_id: repository.id,
-        author:        payload.dig("user", "username"),
-        url:           mr["url"] || mr["last_commit"]&.dig("url")
+        author:        author_username,
+        url:           mr["url"] || mr["last_commit"]&.dig("url"),
+        created_at:    mr["created_at"],
+        merged_at:     mr["merged_at"],
+        closed_at:     mr["closed_at"]
       }
     )
   end
@@ -215,6 +165,8 @@ class GitlabSyncJob < ApplicationJob
     pipeline = payload["object_attributes"]
 
     ToolEvents::ConnectorUpsert.call(
+      ingest_channel:   "webhook",
+      user_resolution: "inferred",
       unique_key:      "pipeline_id",
       unique_value:    pipeline["id"],
       organization_id: @connector.organization_id,
@@ -247,6 +199,8 @@ class GitlabSyncJob < ApplicationJob
     user = member_by_email[author_email] if author_email
 
     ToolEvents::ConnectorUpsert.call(
+      ingest_channel:   "webhook",
+      user_resolution: "inferred",
       unique_key:      "sha",
       unique_value:    commit["id"],
       organization_id: @connector.organization_id,
@@ -264,58 +218,5 @@ class GitlabSyncJob < ApplicationJob
         url:              commit["url"]
       }
     )
-  end
-
-  def persist_merge_requests(repository, merge_requests)
-    return if merge_requests.empty? || !@connector.sync_pull_requests?
-
-    records = merge_requests.map do |mr|
-      {
-        unique_value:    mr[:iid].to_s,
-        organization_id: @connector.organization_id,
-        repository_id:   repository.id,
-        project_id:      repository.project_id,
-        tool_name:       "gitlab",
-        event_type:      "review",
-        occurred_at:     Time.parse(mr[:updated_at]),
-        metadata: {
-          mr_iid:        mr[:iid],
-          mr_title:      mr[:title],
-          mr_state:      mr[:state],
-          repository_id: repository.id,
-          author:        mr[:author_username],
-          url:           mr[:web_url]
-        }
-      }
-    end
-
-    ToolEvents::BatchConnectorUpsert.call(unique_key: "mr_iid", records:)
-  end
-
-  def persist_pipelines(repository, pipelines)
-    return if pipelines.empty?
-
-    records = pipelines.map do |pipeline|
-      {
-        unique_value:    pipeline[:id].to_s,
-        organization_id: @connector.organization_id,
-        repository_id:   repository.id,
-        project_id:      repository.project_id,
-        tool_name:       "gitlab",
-        event_type:      "other",
-        occurred_at:     Time.parse(pipeline[:updated_at]),
-        metadata: {
-          pipeline_id:   pipeline[:id],
-          status:        pipeline[:status],
-          ref:           pipeline[:ref],
-          repository_id: repository.id,
-          duration:      pipeline[:duration],
-          sha:           pipeline[:sha],
-          url:           pipeline[:web_url]
-        }
-      }
-    end
-
-    ToolEvents::BatchConnectorUpsert.call(unique_key: "pipeline_id", records:)
   end
 end

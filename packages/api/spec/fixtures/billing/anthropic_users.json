@@ -1,0 +1,27 @@
+{
+  "_fixture": {
+    "provider": "anthropic",
+    "call": "GET /v1/organizations/users",
+    "request": {
+      "query": { "limit": 1000, "page": null },
+      "headers": {
+        "x-api-key": "sk-ant-admin-REDACTED",
+        "anthropic-version": "2023-06-01"
+      }
+    },
+    "credential_type": "Admin API key (sk-ant-admin…)",
+    "derived_from": "code (Oauth::AnthropicProvider#fetch_user_emails / #fetch_member_count), not a captured live payload",
+    "redaction": "Synthetic. Emails use person-N@example.com placeholders, keeping the format the parser depends on.",
+    "shape_notes": [
+      "page/next_page + has_more pagination (same as usage_report).",
+      "id joins to api_keys.created_by.id; email feeds the CorrelationService email step.",
+      "Also used as the seat-count fallback source (counts every member) when analytics/summaries is unavailable."
+    ]
+  },
+  "data": [
+    { "id": "user_01FAKE0000000000000001", "email": "person-1@example.com" },
+    { "id": "user_01FAKE0000000000000002", "email": "person-2@example.com" }
+  ],
+  "has_more": false,
+  "next_page": null
+}

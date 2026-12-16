@@ -64,10 +64,10 @@ describe("CostTrendChart", () => {
     expect(screen.getByText(/^Total: /)).toBeInTheDocument();
   });
 
-  it("shows the org-wide scope label when no project is selected", () => {
+  it("does not show a scope label when no project is selected", () => {
     render(<CostTrendChart data={[]} projects={[{ id: "p1", name: "Aixle Insights" }]} />);
 
-    expect(screen.getByText(/^Cost data across your organization · Total: /)).toBeInTheDocument();
+    expect(screen.queryByText(/Cost data across your organization/)).not.toBeInTheDocument();
   });
 
   it("shows the selected project's name in the scope label", () => {

@@ -10,6 +10,7 @@ Rails.application.routes.draw do
 
   # Health check endpoint
   get "health", to: "health#show"
+  get "health/db", to: "health#db"
   get "up" => "rails/health#show", as: :rails_health_check
 
   direct :login do |options = {}|
@@ -34,9 +35,12 @@ Rails.application.routes.draw do
       get "users/me", to: "users#me"
       patch "users/me", to: "users#update"
       get "users/me/organizations", to: "users#organizations"
+      patch "users/me/organizations/welcome", to: "users#acknowledge_all_organization_welcomes"
+      patch "users/me/organizations/:id/welcome", to: "users#acknowledge_organization_welcome"
       get "users/me/favorites", to: "users#favorites"
       get "users/me/settings", to: "users#settings"
       get "users/me/tool_accounts", to: "users#tool_accounts"
+      get "users/me/tool_status", to: "users#tool_status"
       put "users/me/settings/:key", to: "users#update_setting"
       delete "users/me/settings/:key", to: "users#destroy_setting"
       get   "users/me/personal_settings", to: "user_personal_settings#show"
@@ -44,6 +48,8 @@ Rails.application.routes.draw do
       post "users/me/stop_impersonation", to: "users#stop_impersonation"
       resource :avatar, only: [ :create, :destroy ], controller: "user_avatars", path: "users/me/avatar"
       get "users/me/exports", to: "user_exports#show"
+
+      post "aixle_flow/pairing_codes", to: "aixle_flow_pairing_codes#create"
 
       # Organization routes
       resources :organizations do
@@ -68,9 +74,13 @@ Rails.application.routes.draw do
             get :stats
             get :events
             get :dashboard_stats
+            get :cost_profile
+            get :connected_principals
             get :prompt_insights
             get :removal_preview
             get "stats/heatmap", action: :member_heatmap
+            get "stats/daily_by_tool", action: :member_daily_by_tool
+            get "stats/daily_by_model", action: :member_daily_by_model
           end
         end
 
@@ -110,14 +120,33 @@ Rails.application.routes.draw do
           member do
             post :test
             post :sync
+            post :regenerate_token
+            get  :ingest_token
             get  :available_repos
             get  :available_projects
             get  :sync_status
+            post :send_test
+            get  :inbox_status
+            post :disable
+            post :enable
           end
           collection do
             get :health
             get "authorize/:type", action: :authorize_url
             post :callback
+          end
+        end
+
+        # Ingested provider invoices + data-source traceability (AIX-821).
+        resources :invoices, only: %i[index show], controller: "provider_invoices" do
+          collection do
+            get :seat_timeline
+            get :summary
+          end
+          member do
+            get :original
+            get "attachments/:index", action: :attachment
+            patch :verify
           end
         end
 
@@ -141,6 +170,10 @@ Rails.application.routes.draw do
             get  :unattributed
             get  :export
             post :attribute_bulk
+            get  :unmapped_actors
+            post :map_actor
+            get  :attribution_status
+            post :run_attribution
           end
           member do
             get  :audit_trail
@@ -168,6 +201,7 @@ Rails.application.routes.draw do
         get "stats/hourly", to: "stats#hourly"
         get "stats/daily", to: "stats#daily"
         get "stats/daily_by_tool", to: "stats#daily_by_tool"
+        get "stats/tokens_by_provider", to: "stats#tokens_by_provider"
         get "stats/heatmap", to: "stats#heatmap"
         get "stats/risk_alerts",    to: "stats#risk_alerts"
         get "stats/daily_by_model", to: "stats#daily_by_model"
@@ -180,12 +214,26 @@ Rails.application.routes.draw do
         get "stats/tools/:tool_name/daily",       to: "stats#tool_daily"
         get "stats/tools/:tool_name/event_types", to: "stats#tool_event_types"
 
-        # AI Gateway
-        scope "ai/:provider" do
-          post "completions", to: "ai_gateway#completions"
-          post "chat", to: "ai_gateway#chat"
-          get "models", to: "ai_gateway#models"
-        end
+        # Unified billing spend (normalized billing_line_items)
+        get "billing/summary",     to: "billing#summary"
+        get "billing/by_provider", to: "billing#by_provider"
+        get "billing/coverage_by_connector", to: "billing#coverage_by_connector"
+        get "billing/by_model",    to: "billing#by_model"
+        get "billing/by_user",     to: "billing#by_user"
+        get "billing/by_project",  to: "billing#by_project"
+        get "billing/commits",             to: "billing#commits"
+        get "billing/commits_by_project",  to: "billing#commits_by_project"
+        get "billing/commits_by_user",     to: "billing#commits_by_user"
+        get "billing/prs_by_project",      to: "billing#prs_by_project"
+        get "billing/prs_by_user",         to: "billing#prs_by_user"
+        get "billing/lines_by_project",    to: "billing#lines_by_project"
+        get "billing/lines_by_user",       to: "billing#lines_by_user"
+        get "billing/features_by_project",  to: "billing#features_by_project"
+        get "billing/cost_commit_series",  to: "billing#cost_commit_series"
+        get "billing/reconciliation", to: "billing#reconciliation"
+        get "billing/health",      to: "billing#health"
+        get "billing/trend",       to: "billing#trend"
+        get "billing/users/:user_id", to: "billing#user_detail"
       end
 
       # OpenRouter Broadcast Webhook — receives OTLP per-request traces.
@@ -199,6 +247,10 @@ Rails.application.routes.draw do
 
       # Public ingest endpoint — Bearer token auth, no JWT/org context
       post "ingest/events", to: "ingest#create"
+
+      post "otel/logs", to: "otel#logs"
+      post "otel/metrics", to: "otel#metrics"
+      post "otel/traces", to: "otel#traces"
 
       # MCP integration: exchanges an authenticated OIDC session for a fresh
       # UserToolAccount ingest token. Called once by the MCP client after a
@@ -220,11 +272,13 @@ Rails.application.routes.draw do
           get :stats
           get "stats/daily_by_tool", action: :daily_by_tool
           get "stats/commits_by_user", action: :commits_by_user
+          get "stats/by_repository", action: :stats_by_repository
           get :retention_policy
           patch :retention_policy, action: :update_retention_policy
           post :link_jira
           post :link_linear
           post :sync_issues
+          delete :unlink_issues
           post :favorite
           delete :favorite, action: :unfavorite
         end
@@ -246,6 +300,14 @@ Rails.application.routes.draw do
 
         # Project AI provider connectors
         resources :connectors, controller: "project_connectors" do
+          collection do
+            # Copy the org OTLP ingest token from the project-level setup instructions,
+            # gated by project role (owner/member yes, viewer no — AIX-864).
+            get :otel_ingest_token
+            post :sync_all
+            # Boolean-only "OTLP connected in the org" signal readable by any project reader.
+            get :otel_status
+          end
           member do
             post :test
             post :sync
@@ -274,5 +336,19 @@ Rails.application.routes.draw do
   mount Sidekiq::Web => "/admin/sidekiq", constraints: AdminConstraint.new
 
   # Draw admin routes from separate file
+  namespace :partner do
+    namespace :v1 do
+      post "connections/claim", to: "connections#claim"
+      post "aixle_flow/logs", to: "aixle_flow_logs#create"
+      post "aixle_flow/metrics", to: "aixle_flow_telemetry#metrics"
+      post "aixle_flow/traces", to: "aixle_flow_telemetry#traces"
+
+      resource :connection, only: :destroy, controller: "connection" do
+        post :rotate
+        get :projects
+      end
+    end
+  end
+
   draw :admin_routes
 end

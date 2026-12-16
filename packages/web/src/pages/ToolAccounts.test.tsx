@@ -60,7 +60,7 @@ const mockAccount = (overrides: Partial<ToolAccount> = {}): ToolAccount => ({
   toolName: "claude_code",
   connectionState: "active",
   externalUserId: "user-123",
-  externalUsername: "anaure",
+  externalUsername: "edsgerd",
   externalEmail: null,
   organizationMembershipId: "mem-1",
   tokenExpired: false,
@@ -184,6 +184,16 @@ describe("ToolAccounts", () => {
       expect(screen.getByText("Connected")).toBeInTheDocument();
     });
 
+    it("renders the status badge as a prominent pill div with size-4 icon", () => {
+      mockUseToolAccounts.mockReturnValue({ data: [mockAccount({ connectionState: "active" })], isLoading: false });
+      renderToolAccounts();
+      const pill = screen.getByTestId("tool-status-pill-claude_code");
+      expect(pill.tagName).toBe("DIV");
+      expect(pill).toHaveTextContent("Connected");
+      const icon = pill.querySelector("svg");
+      expect(icon).toHaveClass("size-4");
+    });
+
     it("shows Setup required badge when ingest account has not sent its first event yet", () => {
       mockUseToolAccounts.mockReturnValue({
         data: [mockAccount({ connectionState: "waiting_for_connection" })],
@@ -222,11 +232,11 @@ describe("ToolAccounts", () => {
 
     it("shows linked username below provider name", () => {
       mockUseToolAccounts.mockReturnValue({
-        data: [mockAccount({ externalUsername: "anaure" })],
+        data: [mockAccount({ externalUsername: "edsgerd" })],
         isLoading: false,
       });
       renderToolAccounts();
-      expect(screen.getByText("Linked as anaure")).toBeInTheDocument();
+      expect(screen.getByText("Linked as edsgerd")).toBeInTheDocument();
     });
 
     it("falls back to externalUserId when externalUsername is null", () => {
@@ -259,10 +269,10 @@ describe("ToolAccounts", () => {
       expect(screen.getByText("All available tools are connected.")).toBeInTheDocument();
     });
 
-    it("shows Personal scope badge on connected cards", () => {
+    it("does not show Personal scope badge on connected cards", () => {
       mockUseToolAccounts.mockReturnValue({ data: [mockAccount()], isLoading: false });
       renderToolAccounts();
-      expect(screen.getByText("Personal")).toBeInTheDocument();
+      expect(screen.queryByText("Personal")).not.toBeInTheDocument();
     });
 
     it("shows actions dropdown trigger for connected accounts", () => {
@@ -502,6 +512,13 @@ describe("ToolAccounts", () => {
     it("hides the provider tabs for viewers", () => {
       renderToolAccounts();
       expect(screen.queryByRole("tab", { name: /available/i })).not.toBeInTheDocument();
+    });
+
+    it("shows no actions menu or Disconnect control for a viewer with a linked account", () => {
+      mockUseToolAccounts.mockReturnValue({ data: [mockAccount()], isLoading: false });
+      renderToolAccounts();
+      expect(screen.queryByRole("button", { name: "Actions" })).not.toBeInTheDocument();
+      expect(screen.queryByText("Disconnect")).not.toBeInTheDocument();
     });
   });
 });

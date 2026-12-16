@@ -100,6 +100,53 @@ module Backfills
       end
 
       log_ambiguous_users(org, ambiguous_user_ids)
+      stamp_repository_ids(org)
+    end
+
+    # After project attribution, stamp repository_id on events whose project has
+    # exactly one linked repository (unambiguous). Idempotent: only touches rows
+    # where repository_id IS NULL.
+    def stamp_repository_ids(org)
+      single_repo_projects(org).each do |project_id, repository_id|
+        scope = with_occurred_at_floor(
+          ToolEvent.where(organization_id: org.id, project_id: project_id, repository_id: nil)
+        )
+
+        if @dry_run
+          n = scope.count
+          next if n.zero?
+
+          msg = "[db90:backfill_project_attribution] [DRY RUN] org=#{org.slug} project_id=#{project_id} " \
+                "repository_id=#{repository_id} would_stamp_events=#{n}"
+          Rails.logger.info(msg)
+          puts msg
+        else
+          stamp_repository_in_batches(org.id, project_id, repository_id)
+        end
+      end
+    end
+
+    # @return [Array<[project_id, repository_id]>] projects with exactly one repo.
+    def single_repo_projects(org)
+      Repository
+        .where(organization_id: org.id)
+        .where.not(project_id: nil)
+        .group(:project_id)
+        .having("COUNT(*) = 1")
+        .pluck(:project_id, Arel.sql("(ARRAY_AGG(id))[1]"))
+    end
+
+    def stamp_repository_in_batches(organization_id, project_id, repository_id)
+      loop do
+        base = with_occurred_at_floor(
+          ToolEvent.where(organization_id: organization_id, project_id: project_id, repository_id: nil)
+        )
+        ids = base.limit(BATCH_SIZE).pluck(:id)
+        break if ids.empty?
+
+        updated = ToolEvent.where(id: ids, repository_id: nil).update_all(repository_id: repository_id)
+        break if updated.zero?
+      end
     end
 
     # One grouped scan of project memberships per org; splits users by distinct project count.

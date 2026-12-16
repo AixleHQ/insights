@@ -288,6 +288,27 @@ RSpec.describe 'Api::V1::PublicInvitations', type: :request do
       expect(membership.role).to eq('viewer')
     end
 
+    it 'persists the welcome acknowledgement for a viewer invitation' do
+      viewer_invitation = create(:invitation, :viewer, organization: organization, invited_by: inviter)
+      viewer_user = create(:user, email: viewer_invitation.email)
+
+      authenticated_post "/api/v1/invitations/#{viewer_invitation.token}/accept",
+                         user: viewer_user
+
+      expect_success
+      membership = viewer_user.organization_memberships.find_by(organization: organization)
+      expect(membership.welcomed_at).to be_present
+    end
+
+    it 'leaves the welcome unacknowledged for a member invitation' do
+      authenticated_post "/api/v1/invitations/#{invitation.token}/accept",
+                         user: accepting_user
+
+      expect_success
+      membership = accepting_user.organization_memberships.find_by(organization: organization)
+      expect(membership.welcomed_at).to be_nil
+    end
+
     it 'requires authentication' do
       post "/api/v1/invitations/#{invitation.token}/accept"
 
@@ -302,6 +323,16 @@ RSpec.describe 'Api::V1::PublicInvitations', type: :request do
 
       expect_unprocessable
       expect(json_response[:message]).to include('revoked')
+    end
+
+    it 'returns a clear error for an already accepted invitation' do
+      invitation.update!(status: 'accepted')
+
+      authenticated_post "/api/v1/invitations/#{invitation.token}/accept",
+                         user: accepting_user
+
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(json_response[:message]).to eq('This invitation has already been accepted')
     end
 
     it 'returns error for expired invitation' do

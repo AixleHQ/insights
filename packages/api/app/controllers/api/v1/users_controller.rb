@@ -57,8 +57,11 @@ module Api
       # GET /api/v1/users/me/favorites
       def favorites
         projects = authorized_scope(current_user.favorited_projects)
-                                   .pluck(:id, :name)
-                                   .map { |id, name| { id:, name: } }
+                                   .includes(:organization)
+                                   .map do |project|
+          org = project.organization
+          { id: project.id, name: project.name, organization: org && { id: org.id, name: org.name } }
+        end
         render json: { data: projects }
       end
 
@@ -66,7 +69,7 @@ module Api
       def organizations
         authorize! current_user, to: :organizations?
 
-        active_orgs   = current_user.organizations.active.order(:name)
+        active_orgs   = current_user.organizations.active.includes(:organization_settings).order(:name)
         active_count  = active_orgs.count
         all_count     = current_user.organizations.count
         has_inactive  = active_count.zero? && all_count.positive?
@@ -77,6 +80,30 @@ module Api
           data: ::OrganizationWithMembershipSerializer.new(orgs, params: { user: current_user }).serialize,
           meta: pagination_meta(orgs).merge(has_inactive_organizations: has_inactive)
         }
+      end
+
+      # PATCH /api/v1/users/me/organizations/:id/welcome
+      def acknowledge_organization_welcome
+        authorize! current_user, to: :acknowledge_organization_welcome?
+
+        membership = current_user.organization_memberships.find_by(organization_id: params[:id])
+        return render_no_content unless membership
+
+        membership.update!(welcomed_at: Time.current) if membership.welcomed_at.nil?
+
+        render json: {
+          data: ::OrganizationWithMembershipSerializer.new(membership.organization, params: { user: current_user }).serialize
+        }
+      end
+
+      # PATCH /api/v1/users/me/organizations/welcome
+      def acknowledge_all_organization_welcomes
+        authorize! current_user, to: :acknowledge_organization_welcome?
+
+        welcomed_at = Time.current
+        current_user.organization_memberships.where(welcomed_at: nil).update_all(welcomed_at: welcomed_at)
+
+        render json: { data: { welcomedAt: welcomed_at } }
       end
 
       # GET /api/v1/users/me/settings
@@ -107,8 +134,19 @@ module Api
             user_id: current_user.id,
             tool_name: UserToolAccount::INGEST_TOOLS
           )
+          .not_ingested_via_otlp
           .group(:tool_name)
           .maximum(:occurred_at)
+
+        otlp_last_used_at = ToolEvent
+          .where(
+            organization_id: current_organization.id,
+            user_id: current_user.id,
+            tool_name: "claude_code"
+          )
+          .ingested_via_otlp
+          .maximum(:occurred_at)
+        last_used_by_tool = last_used_by_tool.merge("otel" => otlp_last_used_at)
 
         render json: {
           data: MeToolAccountMetadataSerializer.new(
@@ -116,6 +154,39 @@ module Api
             params: { last_used_by_tool: last_used_by_tool }
           ).serialize
         }
+      end
+
+      # GET /api/v1/users/me/tool_status
+      # Requires X-Organization-ID. One entry per supported tool with the account state and the
+      # latest event the current user sent from it in this org (any ingest channel).
+      def tool_status
+        authorize! current_user, to: :tool_accounts?
+        require_organization!
+        return unless current_organization
+
+        membership = current_user.organization_memberships.find_by!(organization: current_organization)
+        account_states = membership.user_tool_accounts
+                                   .where(tool_name: MeToolStatusSerializer::TOOLS.keys)
+                                   .pluck(:tool_name, :connection_state)
+                                   .to_h
+        last_event_by_tool = ToolEvent
+          .where(
+            organization_id: current_organization.id,
+            user_id: current_user.id,
+            tool_name: MeToolStatusSerializer::TOOLS.keys
+          )
+          .group(:tool_name)
+          .maximum(:occurred_at)
+
+        rows = MeToolStatusSerializer::TOOLS.keys.map do |tool_name|
+          {
+            tool_name: tool_name,
+            account_state: account_states[tool_name],
+            last_event_at: last_event_by_tool[tool_name]
+          }
+        end
+
+        render json: { data: MeToolStatusSerializer.new(rows).serialize }
       end
 
       # PUT /api/v1/users/me/settings/:key

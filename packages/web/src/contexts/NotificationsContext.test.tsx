@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { renderHook, act } from "@testing-library/react";
+import { renderHook, act, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
 import { NotificationsProvider, useNotifications } from "./NotificationsContext";
 
 // Mock OrgContext
@@ -46,7 +47,11 @@ Object.defineProperty(window, "localStorage", {
 });
 
 function wrapper({ children }: { children: ReactNode }) {
-  return <NotificationsProvider>{children}</NotificationsProvider>;
+  return (
+    <MemoryRouter>
+      <NotificationsProvider>{children}</NotificationsProvider>
+    </MemoryRouter>
+  );
 }
 
 describe("NotificationsContext", () => {
@@ -153,5 +158,66 @@ describe("NotificationsContext", () => {
     });
 
     expect(result.current.notifications.length).toBe(0);
+  });
+
+  it("migrates legacy stored rows onto the four kinds", () => {
+    localStorageMock.setItem(
+      "db90_notifications_test-org-id",
+      JSON.stringify([
+        {
+          id: "legacy",
+          title: "Old alert",
+          description: "Legacy shape",
+          time: "Just now",
+          read: false,
+          type: "alert",
+          timestamp: Date.now(),
+        },
+      ]),
+    );
+
+    const { result } = renderHook(() => useNotifications(), { wrapper });
+
+    expect(result.current.notifications[0]).toMatchObject({
+      id: "legacy",
+      kind: "risk_alert",
+      scopeLabel: "Org-wide",
+      read: false,
+    });
+    expect(result.current.status).toBe("success");
+  });
+
+  it("seeds demo rows when demoNotifications=1 is in the URL", async () => {
+    function demoWrapper({ children }: { children: ReactNode }) {
+      return (
+        <MemoryRouter initialEntries={["/notifications?demoNotifications=1"]}>
+          <NotificationsProvider>{children}</NotificationsProvider>
+        </MemoryRouter>
+      );
+    }
+
+    const { result } = renderHook(() => useNotifications(), { wrapper: demoWrapper });
+
+    await waitFor(() => {
+      expect(result.current.notifications.length).toBeGreaterThan(5);
+    });
+    expect(result.current.notifications.some((n) => n.id === "demo-risk-atlas")).toBe(true);
+    expect(result.current.status).toBe("success");
+  });
+
+  it("forces the load-error state when demoNotifications=error is in the URL", async () => {
+    function errorWrapper({ children }: { children: ReactNode }) {
+      return (
+        <MemoryRouter initialEntries={["/notifications?demoNotifications=error"]}>
+          <NotificationsProvider>{children}</NotificationsProvider>
+        </MemoryRouter>
+      );
+    }
+
+    const { result } = renderHook(() => useNotifications(), { wrapper: errorWrapper });
+
+    await waitFor(() => {
+      expect(result.current.status).toBe("error");
+    });
   });
 });

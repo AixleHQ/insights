@@ -20,8 +20,9 @@ module ToolEvents
   class ConnectorUpsert
     IMMUTABLE_LOOKUP_FIELDS = %i[organization_id repository_id tool_name event_type occurred_at].freeze
 
-    def self.call(unique_key:, unique_value:, **attributes)
-      new(unique_key:, unique_value:, attributes: attributes.deep_symbolize_keys).call
+    def self.call(unique_key:, unique_value:, ingest_channel:, user_resolution: "native", **attributes)
+      stamped = CanonicalColumns.stamp(attributes.deep_symbolize_keys, ingest_channel:, user_resolution:)
+      new(unique_key:, unique_value:, attributes: stamped).call
     end
 
     def initialize(unique_key:, unique_value:, attributes:)
@@ -80,7 +81,6 @@ module ToolEvents
           # Existing event — update mutable fields.
           event = ToolEvent.find_by(id: existing_event_id)
           event&.update!(mutable_attributes)
-          ToolEvents::AutoMembershipService.call(event) if event
           event
         end
       end
@@ -89,7 +89,7 @@ module ToolEvents
     private
 
     def mutable_attributes
-      @attributes.except(*IMMUTABLE_LOOKUP_FIELDS)
+      @attributes.except(*IMMUTABLE_LOOKUP_FIELDS, *CanonicalColumns::KEYS)
     end
   end
 end

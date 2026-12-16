@@ -16,7 +16,21 @@ class JwtAuth
     "/api/internal",
     "/api/v1/ingest",
     "/api/v1/projects/lookup",
-    "/rails/active_storage"
+    "/rails/active_storage",
+    # Inbound-email ingress (provider invoices → InvoicesMailbox). The mail provider
+    # POSTs raw MIME authenticated with the Action Mailbox ingress password (HTTP
+    # Basic for relay/postmark/sendgrid; provider signature for amazon SES), never a
+    # Bearer JWT — so it must bypass this middleware or no mail can ever be delivered.
+    # Transport auth is enforced downstream by ActionMailbox::BaseController#password
+    # (RAILS_INBOUND_EMAIL_PASSWORD / credentials.action_mailbox.ingress_password).
+    "/rails/action_mailbox",
+    # OTEL ingest (logs/metrics/traces). OtelController does its own ingest-token auth +
+    # connector check + rate limiting, so no Bearer JWT applies. NOTE: excluded_path?
+    # matches this prefix AND anything under /api/v1/otel/*. Any future path added under
+    # this prefix bypasses JWT auth automatically — verify that is intentional (and that
+    # the controller enforces its own auth) before adding it.
+    "/api/v1/otel",
+    "/partner/v1"
   ].freeze
 
   EXCLUDED_PATTERNS = [

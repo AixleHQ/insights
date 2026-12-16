@@ -10,8 +10,11 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState } from "@/components/ui/error-state";
 import { formatCost, formatTokens, formatCount } from "@/lib/formatters";
+import { cn } from "@/lib/utils";
 import { AppRoutes } from "@/lib/routes";
 import type { ToolUserStat } from "@/lib/types";
+
+const HEAD_CLASS = "type-caption text-muted-foreground font-normal";
 
 interface ToolUsersTableProps {
   users: ToolUserStat[];
@@ -24,10 +27,7 @@ function SkeletonRow() {
   return (
     <TableRow>
       <TableCell>
-        <div className="space-y-1">
-          <Skeleton className="h-4 w-28" />
-          <Skeleton className="h-3 w-36" />
-        </div>
+        <Skeleton className="h-4 w-28" />
       </TableCell>
       <TableCell className="text-right"><Skeleton className="h-4 w-12 ml-auto" /></TableCell>
       <TableCell className="hidden sm:table-cell text-right"><Skeleton className="h-4 w-16 ml-auto" /></TableCell>
@@ -36,16 +36,21 @@ function SkeletonRow() {
   );
 }
 
-export function ToolUsersTable({ users, isLoading, isError, onRetry }: ToolUsersTableProps) {
+export function ToolUsersTable({
+  users,
+  isLoading,
+  isError,
+  onRetry,
+}: ToolUsersTableProps) {
   return (
-    <div className="rounded-md border">
+    <div>
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead>User</TableHead>
-            <TableHead className="text-right">Events</TableHead>
-            <TableHead className="hidden sm:table-cell text-right">Total Tokens</TableHead>
-            <TableHead className="text-right">Cost</TableHead>
+            <TableHead className={HEAD_CLASS}>User</TableHead>
+            <TableHead className={cn(HEAD_CLASS, "text-right")}>Events</TableHead>
+            <TableHead className={cn(HEAD_CLASS, "hidden sm:table-cell text-right")}>Total Tokens</TableHead>
+            <TableHead className={cn(HEAD_CLASS, "text-right")}>Cost</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -78,17 +83,14 @@ export function ToolUsersTable({ users, isLoading, isError, onRetry }: ToolUsers
                   >
                     {user.name}
                   </Link>
-                  {user.email && (
-                    <div className="text-xs text-muted-foreground">{user.email}</div>
-                  )}
                 </TableCell>
-                <TableCell className="text-right font-mono text-sm">
+                <TableCell className="text-right font-mono text-sm text-muted-foreground">
                   {formatCount(user.eventCount)}
                 </TableCell>
                 <TableCell className="hidden sm:table-cell text-right font-mono text-sm text-muted-foreground">
                   {formatTokens(user.totalTokens)}
                 </TableCell>
-                <TableCell className="text-right font-mono text-sm">
+                <TableCell className="text-right font-mono text-sm text-muted-foreground">
                   {formatCost(user.costUsd)}
                 </TableCell>
               </TableRow>

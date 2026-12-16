@@ -1,6 +1,9 @@
 class ApplicationController < ActionController::API
   include ActionController::HttpAuthentication::Token::ControllerMethods
+  include UserRequestRateLimiter
 
+  # Before authentication: a throttled request must not touch the database (FLOW-356).
+  before_action :throttle_user_requests!
   before_action :authenticate_user!
   before_action :set_current_organization
   before_action :set_active_storage_url_options

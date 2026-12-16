@@ -117,4 +117,60 @@ RSpec.describe 'Api::InternalController', type: :request do
       expect(json_response.dig(:data, :status)).to eq('sent')
     end
   end
+
+  describe 'POST /api/internal/tool_events — repository_id (AIX-859)' do
+    let(:repository) { create(:repository, project: project) }
+
+    it 'persists the repository_id sent by the Temporal persistence activity' do
+      post '/api/internal/tool_events', params: {
+        tool_event: {
+          organization_id: organization.id,
+          project_id: project.id,
+          repository_id: repository.id,
+          tool_name: 'claude_code',
+          ingest_channel: 'otlp',
+          event_type: 'api_request',
+          occurred_at: Time.current.iso8601,
+          metadata: { session_id: SecureRandom.uuid }
+        }
+      }
+
+      expect(response).to have_http_status(:created)
+      expect(ToolEvent.find(json_response.dig(:data, :id)).repository_id).to eq(repository.id)
+    end
+  end
+  # AIX-858 — a PG::OutOfMemory in the dedup lookup must not escape as an
+  # uncaught 500 that Rollbar-reports on every connector re-send.
+  describe 'POST /api/internal/tool_events — StatementInvalid handling' do
+    let(:tool_event_payload) do
+      {
+        tool_event: {
+          organization_id: organization.id,
+          tool_name: 'claude_code',
+          event_type: 'tool_use',
+          occurred_at: Time.current.iso8601,
+          metadata: { session_id: SecureRandom.uuid }
+        }
+      }
+    end
+
+    before do
+      allow(ToolEvents::Upsert).to receive(:call)
+        .and_raise(ActiveRecord::StatementInvalid.new('PG::OutOfMemory: out of memory'))
+    end
+
+    it 'returns a retryable 503 instead of a 500' do
+      post '/api/internal/tool_events', params: tool_event_payload
+
+      expect(response).to have_http_status(:service_unavailable)
+      expect(json_response[:error]).to eq('Service temporarily unavailable')
+    end
+
+    it 'reports to Rollbar once at warning level' do
+      expect(Rollbar).to receive(:warning)
+        .with(instance_of(ActiveRecord::StatementInvalid), context: 'api/internal#create_tool_event')
+
+      post '/api/internal/tool_events', params: tool_event_payload
+    end
+  end
 end

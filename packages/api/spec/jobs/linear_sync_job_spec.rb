@@ -70,6 +70,7 @@ RSpec.describe LinearSyncJob, type: :job do
     expect(connector.config['cycles'].keys).to include('cycle-1')
 
     event = organization.tool_events.find_by(tool_name: 'linear', event_type: 'issue')
+    expect(event).to have_attributes(ingest_channel: 'webhook', schema_version: 'v2')
     expect(event).to be_present
     expect(event.user_id).to eq(member.id)
     expect(event.metadata['issue_identifier']).to eq('ENG-101')

@@ -18,9 +18,6 @@ import { ProviderLogo } from "@/components/icons";
 import type { ProviderInfo } from "./IntegrationCard";
 import {
   buildAixleInsightsInitCommand,
-  defaultAixleChannel,
-  isAixleChannelSelectable,
-  type AixleChannel,
 } from "@/lib/aixle-cli";
 
 interface IngestTokenConnectSheetProps {
@@ -74,7 +71,7 @@ function buildClaudeCodeSettingsSnippet(token: string): string {
         "hooks": [
           {
             "type": "command",
-            "command": "tee /tmp/cc_stop_payload.json | python3 -c \\"import sys,json,os,urllib.request as R,collections as C\\np=json.load(sys.stdin);s=p.get('session_id','');f=p.get('transcript_path','');ti=to=cw=cr=0;mc=C.Counter()\\nfor l in (open(f) if f and os.path.exists(f) else []):\\n try:e=json.loads(l)\\n except:continue\\n if e.get('type')!='assistant' or 'message' not in e:continue\\n msg=e['message'];mc[msg.get('model','')]+=1;u=msg.get('usage',{})\\n w=u.get('cache_creation_input_tokens',0);r2=u.get('cache_read_input_tokens',0)\\n ti+=u.get('input_tokens',0)+w+r2;to+=u.get('output_tokens',0);cw+=w;cr+=r2\\npm=mc.most_common(1)[0][0] if mc else None\\nev={k:v for k,v in {'event_type':'chat','tokens_in':ti or None,'tokens_out':to or None,'tokens_total':(ti+to) or None,'model':pm,'metadata':{k:v for k,v in {'session_id':s,'cache_write_tokens':cw or None,'cache_read_tokens':cr or None}.items() if v}}.items() if v is not None}\\nreq=R.Request('${ingestUrl}',json.dumps(ev).encode(),{'Authorization':'Bearer ${token}','Content-Type':'application/json'},method='POST')\\ntry:R.urlopen(req,timeout=5)\\nexcept:pass\\""
+            "command": "tee /tmp/cc_stop_payload.json | python3 -c \\"import sys,json,os,urllib.request as R,collections as C\\np=json.load(sys.stdin);s=p.get('session_id','');f=p.get('transcript_path','');ti=to=cw=cr=0;mc=C.Counter()\\nfor l in (open(f) if f and os.path.exists(f) else []):\\n try:e=json.loads(l)\\n except:continue\\n if e.get('type')!='assistant' or 'message' not in e:continue\\n msg=e['message'];mc[msg.get('model','')]+=1;u=msg.get('usage',{})\\n w=u.get('cache_creation_input_tokens',0);r2=u.get('cache_read_input_tokens',0)\\n ti+=u.get('input_tokens',0);to+=u.get('output_tokens',0);cw+=w;cr+=r2\\npm=mc.most_common(1)[0][0] if mc else None\\nev={k:v for k,v in {'event_type':'chat','tokens_in':ti or None,'tokens_out':to or None,'tokens_total':(ti+to) or None,'model':pm,'metadata':{k:v for k,v in {'session_id':s,'base_input_tokens':ti or None,'cache_write_tokens':cw or None,'cache_read_tokens':cr or None}.items() if v}}.items() if v is not None}\\nreq=R.Request('${ingestUrl}',json.dumps(ev).encode(),{'Authorization':'Bearer ${token}','Content-Type':'application/json'},method='POST')\\ntry:R.urlopen(req,timeout=5)\\nexcept:pass\\""
           }
         ]
       }
@@ -83,76 +80,9 @@ function buildClaudeCodeSettingsSnippet(token: string): string {
 }`;
 }
 
-/**
- * Stable / Staging selector for the npm release channel (AIX-614).
- *
- * Only the npm package spec differs today — both channels target the environment
- * serving this sheet. See `resolveAixleChannelTarget` for why host is duplicated
- * rather than hoisted.
- *
- * Renders nothing on production (AIX-618): production users always want stable, so
- * the control and its explanatory copy are removed outright rather than disabled — a
- * disabled toggle still makes the reader stop and consider a choice they don't have.
- * The surrounding `init` instructions already say everything they need.
- *
- * Callers keep passing `channel`/`onChange` unconditionally; the state defaults to
- * `stable` on production anyway, so with the control gone the value simply never changes.
- */
-function ChannelSelector({
-  channel,
-  onChange,
-}: {
-  channel: AixleChannel;
-  onChange: (next: AixleChannel) => void;
-}) {
-  if (!isAixleChannelSelectable()) return null;
-
-  // Deliberately NOT a Tabs control: this is a mutually-exclusive choice, not tabbed
-  // panels, so radiogroup is the correct role. It also keeps the Cursor path free of
-  // `role="tab"` elements, which a test asserts (that path has no MCP/hooks tabs).
-  return (
-    <div className="space-y-1.5">
-      <div
-        role="radiogroup"
-        aria-label="npm release channel"
-        className="inline-flex rounded-md border p-0.5 gap-0.5"
-      >
-        {(["stable", "staging"] as const).map((value) => (
-          <Button
-            key={value}
-            type="button"
-            role="radio"
-            aria-checked={channel === value}
-            variant={channel === value ? "secondary" : "ghost"}
-            size="sm"
-            onClick={() => onChange(value)}
-            className="text-xs h-auto py-1 px-2.5"
-          >
-            {value === "stable" ? "Stable" : "Staging"}
-          </Button>
-        ))}
-      </div>
-      <p className="text-[11px] text-muted-foreground">
-        {channel === "stable" ? (
-          <>
-            <strong>Stable</strong> is what everyone runs — a plain version with no suffix.
-          </>
-        ) : (
-          <>
-            <strong>Staging</strong> installs an unreleased QA build (version ends in{" "}
-            <code className="bg-muted px-1 rounded">-staging</code>). It may change or break
-            without notice.
-          </>
-        )}
-      </p>
-    </div>
-  );
-}
-
-function ClaudeCodeSetupInstructions({ token }: { token: string }) {
+function ClaudeCodeSetupInstructions({ token, organizationId }: { token: string; organizationId: string }) {
   const [copiedInit, setCopiedInit] = useState(false);
   const [copiedSettings, setCopiedSettings] = useState(false);
-  const [channel, setChannel] = useState<AixleChannel>(defaultAixleChannel);
   const initTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const settingsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -161,7 +91,7 @@ function ClaudeCodeSetupInstructions({ token }: { token: string }) {
     if (settingsTimerRef.current) clearTimeout(settingsTimerRef.current);
   }, []);
 
-  const initCommand = buildAixleInsightsInitCommand(channel);
+  const initCommand = buildAixleInsightsInitCommand(organizationId);
   const settingsSnippet = buildClaudeCodeSettingsSnippet(token);
 
   const handleCopyInit = async () => {
@@ -197,7 +127,6 @@ function ClaudeCodeSetupInstructions({ token }: { token: string }) {
         </TabsList>
 
         <TabsContent value="mcp-recommended" className="space-y-2 pt-2">
-          <ChannelSelector channel={channel} onChange={setChannel} />
           <p className="text-xs text-muted-foreground">
             One-time Keycloak device login installs the MCP entry in <code className="bg-muted px-1 rounded whitespace-pre-wrap break-all">~/.claude.json</code>.
             Omit <code className="bg-muted px-1 rounded">--tool-name</code> during <code className="bg-muted px-1 rounded">init</code> so both Claude Code and Cursor accounts can auto-forward telemetry when Integration Connect has provisioned them — no pasted ingest token needed for this path.
@@ -251,16 +180,15 @@ function ClaudeCodeSetupInstructions({ token }: { token: string }) {
   );
 }
 
-function CursorSetupInstructions() {
+function CursorSetupInstructions({ organizationId }: { organizationId: string }) {
   const [copiedInit, setCopiedInit] = useState(false);
-  const [channel, setChannel] = useState<AixleChannel>(defaultAixleChannel);
   const initTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => () => {
     if (initTimerRef.current) clearTimeout(initTimerRef.current);
   }, []);
 
-  const initCommand = buildAixleInsightsInitCommand(channel);
+  const initCommand = buildAixleInsightsInitCommand(organizationId);
 
   const handleCopyInit = async () => {
     try {
@@ -274,7 +202,6 @@ function CursorSetupInstructions() {
 
   return (
     <div className="space-y-2">
-      <ChannelSelector channel={channel} onChange={setChannel} />
       <p className="text-xs text-muted-foreground">
         One-time Keycloak device login stores credentials in{" "}
         <code className="bg-muted px-1 rounded whitespace-pre-wrap break-all">~/.aixle-insights</code>.
@@ -316,13 +243,15 @@ function CursorSetupInstructions() {
   );
 }
 
-function SetupInstructions({ providerId, token }: { providerId: string; token: string }) {
+// OTLP is absent by design (AIX-788): it authenticates with the organization's connector
+// token, issued once under Integrations, not with a personal token minted here.
+function SetupInstructions({ providerId, token, organizationId }: { providerId: string; token: string; organizationId: string }) {
   if (providerId === "claude-code") {
-    return <ClaudeCodeSetupInstructions token={token} />;
+    return <ClaudeCodeSetupInstructions token={token} organizationId={organizationId} />;
   }
 
   if (providerId === "cursor") {
-    return <CursorSetupInstructions />;
+    return <CursorSetupInstructions organizationId={organizationId} />;
   }
 
   return null;
@@ -475,7 +404,7 @@ export function IngestTokenConnectSheet({
                 </p>
               </div>
 
-              {provider && <SetupInstructions providerId={provider.id} token={token} />}
+              {provider && <SetupInstructions providerId={provider.id} token={token} organizationId={currentOrg?.id ?? ""} />}
             </div>
           )}
         </div>

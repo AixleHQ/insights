@@ -151,6 +151,36 @@ unless Rails.env.production?
   OrganizationSetting.set(org, 'sanitize_api_keys', 'true')
   OrganizationSetting.set(org, 'sanitize_secrets', 'true')
   puts "Created organization settings"
+
+  # FLOW-45 e2e fixtures (packages/web/e2e/member-profile-guard.spec.ts). Opt-in so staging
+  # does not gain fake users: development always, other non-production envs with E2E_SEED=1.
+  # Keycloak logins for these users come from keycloak/dev-e2e-users.sh (dev compose only).
+  if Rails.env.development? || ENV["E2E_SEED"].present?
+    e2e_user = lambda do |key, name|
+      email = "e2e.#{key}@example.com"
+      user = User.find_or_create_by!(email: email) do |u|
+        u.keycloak_sub = email
+        u.name = name
+      end
+      OrganizationMembership.find_or_create_by!(user: user, organization: org) { |m| m.role = "member" }
+      user
+    end
+    e2e_po = e2e_user.call("po", "E2E Project Owner")
+    e2e_pm = e2e_user.call("pm", "E2E Project Member")
+    e2e_target = e2e_user.call("target", "E2E Target Member")
+
+    # PO owns a project that contains the target; PM is only a plain member of another project.
+    owned = Project.find_or_create_by!(organization: org, slug: "e2e-po-owned") { |p| p.name = "E2E PO Owned" }
+    other = Project.find_or_create_by!(organization: org, slug: "e2e-pm-other") { |p| p.name = "E2E PM Other" }
+    [
+      [ e2e_po, owned, "owner" ],
+      [ e2e_target, owned, "member" ],
+      [ e2e_pm, other, "member" ]
+    ].each do |user, project, role|
+      ProjectMembership.find_or_create_by!(user: user, project: project) { |m| m.role = role }
+    end
+    puts "Created e2e role fixtures (PO, PM, target)"
+  end
 end
 
 # Heavy simulation seed: 100 engineers, ~50k ToolEvents, 7 projects, GitHub connector.
@@ -396,7 +426,8 @@ if heavy_seed_enabled?
           tokens_out: tokens_out,
           cost_usd: cost,
           duration_ms: duration_ms,
-          occurred_at: date.to_time + rand(8..20).hours + rand(0..3600).seconds
+          occurred_at: date.to_time + rand(8..20).hours + rand(0..3600).seconds,
+          **ToolEvents::CanonicalColumns.for(ingest_channel: "package", user_id: engineer.id)
         )
         total_events += 1
       end
@@ -562,7 +593,8 @@ if heavy_seed_enabled? && org
         cost_usd: (0.003 + (i * 0.0007)).round(6),
         duration_ms: 600 + (i * 40),
         metadata: row[:metadata],
-        occurred_at: scenario_time - (i * 90).minutes - i.hours
+        occurred_at: scenario_time - (i * 90).minutes - i.hours,
+        **ToolEvents::CanonicalColumns.for(ingest_channel: "package")
       )
     end
     puts "  Created #{scenarios.size} unattributed events for #{org.slug}"
