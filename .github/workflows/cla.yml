@@ -48,7 +48,16 @@ jobs:
     # both sides before comparing, and understands `recheck`); matching the sentence in
     # this condition would be case-sensitive and could silently drop a signature typed in
     # a different case.
-    if: github.event_name == 'pull_request_target' || github.event.issue.pull_request
+    #
+    # Bot-opened pull requests skip the job outright (same as AixleHQ/flow). The Aixle Flow
+    # agents open PRs through the aixle-com[bot] GitHub App and commit as a service identity
+    # with no GitHub account, which the allowlist below cannot name; a bot cannot comment a
+    # signature, and Dependabot events get a read-only token that cannot write the
+    # signature branch. `user.type` is set by GitHub, so an outside contributor cannot
+    # claim it.
+    if: >-
+      (github.event_name == 'pull_request_target' && github.event.pull_request.user.type != 'Bot')
+      || (github.event_name == 'issue_comment' && github.event.issue.pull_request && github.event.issue.user.type != 'Bot')
     steps:
       - name: Check CLA signature
         # Pinned to a commit SHA: this is a third-party action running in a
