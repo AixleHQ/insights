@@ -24,7 +24,7 @@ test.describe("keycloak-hosted email login", () => {
     await expect(page.getByText("Aixle Insights", { exact: true }).first()).toBeVisible();
     await expect(page.getByText(/Aixle Insights © 2026/)).toBeVisible();
     await expect(page.locator("#kc-login")).toBeVisible();
-    await expect(page.getByText(/dual boot partners/i)).toHaveCount(0);
+    await expect(page.getByText(/acme corp/i)).toHaveCount(0);
   });
 
   test("wrong password shows the themed error with no account-state hint", async ({ page }) => {
