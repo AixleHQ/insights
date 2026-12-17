@@ -85,7 +85,11 @@ jobs:
           # TODO (maintainers): as organizations execute the cCLA, add their designated
           # contributors here (cCLA § 6 makes Schedule A administrative, not a condition
           # of the grant — this list is only what tells the bot to stop asking).
-          allowlist: dependabot[bot],renovate[bot],github-actions[bot],aixle-bot
+          # aixle-com[bot] is our own GitHub App — the account
+          # the Aixle Flow agents open pull requests and commit through. It cannot reply
+          # to a pull request to sign, and its output is covered by the company's own
+          # grant. Same list as AixleHQ/flow.
+          allowlist: dependabot[bot],renovate[bot],github-actions[bot],aixle-bot,aixle-com[bot],aixle-developer-agent
           lock-pullrequest-aftermerge: false
           # Contributors can re-run the check by commenting `recheck`.
           suggest-recheck: true
