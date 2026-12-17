@@ -288,7 +288,7 @@ See **`packages/web/README.md → Browser Automation & UI Review`** for full det
 # In the main repo
 claude
 # Inside Claude:
-/manage-worktrees create a worktree for AIX-XX
+/manage-worktrees create a worktree for FLOW-<n>
 # Then open a new terminal at the worktree path and run `claude` there.
 ```
 
@@ -362,32 +362,33 @@ For direct Ruby commands (`bundle exec`, `rails runner`, `rspec`), run from `pac
 **Branch naming.** Branch from `develop` (never `staging` or `main`):
 
 ```
-<prefix>/AIX-XX-short-description
+<prefix>/FLOW-<n>-short-description
 ```
 
 - `<prefix>` — `feature/` for new functionality, `bugfix/` for bug fixes (also `hotfix/`, `chore/`)
-- `AIX-XX` — Linear ticket ID
+- `FLOW-<n>` — Aixle Flow board card id (older `AIX-<n>` ids come from the previous tracker; do not create new ones)
 - `short-description` — kebab-case, 2–4 words
-- Examples: `feature/AIX-61-user-auth`, `bugfix/AIX-319-google-sign-in`
+- Examples: `feature/FLOW-214-viewer-team-tab`, `bugfix/FLOW-358-copilot-traces`
 
 **Commit messages.** Conventional Commits are mandatory:
 
 ```
-<type>(<scope>): [AIX-XX] short imperative description
+<type>(<scope>): [FLOW-<n>] short imperative description
 ```
 
 - `<type>` — one of `feat`, `fix`, `refactor`, `test`, `docs`, `chore`, `perf`, `ci`
 - `<scope>` — optional but encouraged (e.g. `api`, `web`, `aixle-insights`)
-- `[AIX-XX]` — Linear ticket ID, required in the subject (not the footer)
+- `[FLOW-<n>]` — Flow card id, in the subject (not the footer); external contributors may use the GitHub issue (`#123`) or omit it
+- `Signed-off-by:` trailer (DCO) on every commit: `git commit -s`, or `make hooks` once
 - Imperative mood: "Add", "Fix", "Update", "Remove" — not "Added"
 - Subject line under 72 characters
 - Examples:
-  - `feat(api): [AIX-184] Add project route guard and token refresh`
-  - `fix(aixle-insights): [AIX-338] Pass resolved path to sqlite open helper`
+  - `feat(web): [FLOW-214] Scope the Team tab for viewers`
+  - `fix(api): [FLOW-358] Read Gemini's reply off the record itself`
 
 See [CLAUDE.md](CLAUDE.md#git--worktree-integrity) for the authoritative rule.
 
-**Flow.** Feature branches merge to `develop` via PR. `staging` deploys to staging (auto via CI). `main` deploys to production. CI runs: RSpec, RuboCop, Brakeman, Vitest, ESLint, TypeScript typecheck.
+**Flow.** Feature branches merge to `develop` via PR. Releases are `vX.Y.Z` tags. Deployments of the hosted service run from a separate private operations repository, never from this one; nothing here holds cloud credentials. CI runs: RSpec, RuboCop, Brakeman, Vitest, ESLint, TypeScript typecheck.
 
 ---
 

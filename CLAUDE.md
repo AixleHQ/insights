@@ -62,17 +62,23 @@ Decision hierarchy: standard Rails patterns first → existing codebase patterns
 
 ## Git & Worktree Integrity
 
-**Branch naming:** always branch from `develop` (never `staging` or `main`). Format: `<prefix>/AIX-XX-short-description`. Prefixes: `feature/` for new functionality, `bugfix/` for bug fixes (e.g. `feature/AIX-61-user-auth`, `bugfix/AIX-319-google-sign-in`).
+**Reference (`<ref>`).** Work is tracked as cards on the Aixle Flow board: use the card id `FLOW-<number>`.
+`AIX-<number>` references in older commits and docs come from the previous tracker; do not create new ones.
+External contributors without a card reference the GitHub issue instead (`#123`) or leave the reference out.
 
-**Commit messages:** Conventional Commits are mandatory. Format: `<type>(<scope>): [AIX-XX] short imperative description`. Subject under 72 chars.
+**Branch naming:** always branch from `develop` (never `staging` or `main`). Format: `<prefix>/FLOW-<n>-short-description`. Prefixes: `feature/` for new functionality, `bugfix/` for bug fixes (e.g. `feature/FLOW-214-viewer-team-tab`, `bugfix/FLOW-358-copilot-traces`).
+
+**Commit messages:** Conventional Commits are mandatory. Format: `<type>(<scope>): [FLOW-<n>] short imperative description`. Subject under 72 chars. Every commit carries a DCO `Signed-off-by:` (`git commit -s`, or `make hooks` once).
 
 Valid types: `feat`, `fix`, `refactor`, `test`, `docs`, `chore`, `perf`, `ci`. Scope is optional but encouraged for package-scoped changes (e.g. `api`, `web`, `aixle-insights`, `temporal-worker`).
 
 Examples:
-- `feat(api): [AIX-184] Add project route guard and token refresh`
-- `fix(aixle-insights): [AIX-338] Pass resolved path to sqlite open helper`
+- `feat(web): [FLOW-214] Scope the Team tab for viewers`
+- `fix(api): [FLOW-358] Read Gemini's reply off the record itself`
 
-The `[AIX-XX]` ticket prefix is required in the subject (not the footer). Conventional Commits enable automated CHANGELOG generation and clear release notes.
+The `[FLOW-<n>]` reference goes in the subject (not the footer). PR titles follow the same format. Conventional Commits enable automated CHANGELOG generation and clear release notes.
+
+**Public repository.** Everything pushed here is public. Before committing, check the diff for secrets, real people, internal hosts, cloud account ids, links into internal tools and real customer or billing data; use the canonical fakes (`example.com`, `123456789012`, `Acme Corp`).
 
 - Branch from `develop`. Full git conventions also in [AGENTS.md](AGENTS.md#git-conventions).
 - **Before every commit, run linters**: `make lint-api` (RuboCop) and/or `make lint-web` (ESLint) for what changed. Errors must be resolved; warnings are acceptable.
